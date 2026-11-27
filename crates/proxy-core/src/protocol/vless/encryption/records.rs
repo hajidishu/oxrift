@@ -113,7 +113,10 @@ impl Records {
         };
         while resume.context_read < resume.context.len() {
             let mut buffer = ReadBuf::new(&mut resume.context[resume.context_read..]);
-            ready!(Pin::new(&mut self.io).poll_read(cx, &mut buffer))?;
+            if let Err(error) = ready!(Pin::new(&mut self.io).poll_read(cx, &mut buffer)) {
+                resume.cache.discard(resume.ticket);
+                return Poll::Ready(Err(error));
+            }
             if buffer.filled().is_empty() {
                 resume.cache.discard(resume.ticket);
                 return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
@@ -131,10 +134,17 @@ impl Records {
 
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.write_offset < self.write_record.len() {
-            let count = ready!(
+            let count = match ready!(
                 Pin::new(&mut self.io).poll_write(cx, &self.write_record[self.write_offset..])
-            )?;
+            ) {
+                Ok(count) => count,
+                Err(error) => {
+                    self.reject_resume();
+                    return Poll::Ready(Err(error));
+                }
+            };
             if count == 0 {
+                self.reject_resume();
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
             }
             self.write_offset += count;
@@ -169,7 +179,10 @@ impl AsyncRead for Records {
             }
             while this.header_read < HEADER {
                 let mut buffer = ReadBuf::new(&mut this.read_header[this.header_read..]);
-                ready!(Pin::new(&mut this.io).poll_read(cx, &mut buffer))?;
+                if let Err(error) = ready!(Pin::new(&mut this.io).poll_read(cx, &mut buffer)) {
+                    this.reject_resume();
+                    return Poll::Ready(Err(error));
+                }
                 let len = buffer.filled().len();
                 if len == 0 {
                     this.reject_resume();
@@ -198,9 +211,13 @@ impl AsyncRead for Records {
             }
             while this.record_read < this.read_record.len() {
                 let mut buffer = ReadBuf::new(&mut this.read_record[this.record_read..]);
-                ready!(Pin::new(&mut this.io).poll_read(cx, &mut buffer))?;
+                if let Err(error) = ready!(Pin::new(&mut this.io).poll_read(cx, &mut buffer)) {
+                    this.reject_resume();
+                    return Poll::Ready(Err(error));
+                }
                 let len = buffer.filled().len();
                 if len == 0 {
+                    this.reject_resume();
                     return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                 }
                 this.record_read += len;
@@ -260,7 +277,11 @@ impl AsyncWrite for Records {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(self.drain(cx))?;
-        Pin::new(&mut self.io).poll_flush(cx)
+        let result = Pin::new(&mut self.io).poll_flush(cx);
+        if matches!(result, Poll::Ready(Err(_))) {
+            self.reject_resume();
+        }
+        result
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

@@ -264,8 +264,8 @@ fn vless_decryption(scheme: Option<&str>, settings: Value) -> Result<Option<Encr
         "mlkem768x25519plus" => {}
         _ => bail!("unsupported managed VLESS Encryption scheme"),
     }
-    let settings: EncryptionSettings =
-        serde_json::from_value(settings).context("invalid managed VLESS encryption_settings")?;
+    let settings: EncryptionSettings = serde_json::from_value(settings)
+        .map_err(|_| anyhow::anyhow!("invalid managed VLESS encryption_settings"))?;
     let mode = settings.mode.as_deref().unwrap_or("native");
     let duration = match settings.rtt.as_deref() {
         Some("1rtt") => "0s",
