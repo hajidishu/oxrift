@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 use super::{
     cipher::{Cipher, FINAL_NONCE, Suite, TAG, between, fill, random},
     records::Records,
+    tickets::{ClientCache, ForwardSecret, Resume, ServerCache},
 };
 use crate::Stream;
 
@@ -20,11 +21,13 @@ const CURVE: usize = 32;
 pub struct Client {
     key: [u8; CURVE],
     padding: Vec<PaddingRange>,
+    tickets: Option<ClientCache>,
 }
 
 pub struct Server {
     key: Zeroizing<[u8; CURVE]>,
     padding: Vec<PaddingRange>,
+    tickets: Option<(u16, u16, ServerCache)>,
 }
 
 impl Client {
@@ -33,6 +36,7 @@ impl Client {
         Ok(Self {
             key,
             padding: profile.padding,
+            tickets: (profile.resumption == Resumption::Client).then(ClientCache::default),
         })
     }
 
@@ -42,6 +46,28 @@ impl Client {
         let route_secret = Zeroizing::new(random::<CURVE>()?);
         let shared = agreement(&route_secret, &self.key)?;
         let mut initial = Cipher::new(&nonce, &*shared, suite);
+        let mut hello = Vec::new();
+        hello.extend(nonce);
+        hello.extend(x25519(*route_secret, X25519_BASEPOINT_BYTES));
+        if let Some(cache) = &self.tickets
+            && let Some(ticket) = cache.get()
+        {
+            write_length(&mut initial, &mut hello, 32)?;
+            let ticket_offset = hello.len();
+            hello.extend(ticket.id);
+            initial.seal(&mut hello, ticket_offset, &[])?;
+            let material = united(&ticket.secret, &shared);
+            let outgoing = Cipher::new(&hello[ticket_offset..], &*material, suite);
+            return Ok(Records::resume(
+                stream,
+                outgoing,
+                hello,
+                material,
+                suite,
+                cache.clone(),
+                ticket.id,
+            ));
+        }
         let kem = DecapsulationKey::generate(&ML_KEM_768).map_err(|_| crypto_error())?;
         let kem_key = kem
             .encapsulation_key()
@@ -52,9 +78,6 @@ impl Client {
         public.extend_from_slice(kem_key.as_ref());
         public.extend(x25519(*curve, X25519_BASEPOINT_BYTES));
 
-        let mut hello = Vec::new();
-        hello.extend(nonce);
-        hello.extend(x25519(*route_secret, X25519_BASEPOINT_BYTES));
         write_length(&mut initial, &mut hello, public.len() + TAG)?;
         let payload_offset = hello.len();
         hello.extend_from_slice(&public);
@@ -69,11 +92,15 @@ impl Client {
                 .decapsulate(reply[..KEM_RESPONSE].into())
                 .map_err(|_| crypto_error())?;
             let curve = agreement(&curve, reply[KEM_RESPONSE..].try_into()?)?;
-            let material = combined(post_quantum.as_ref(), &curve, &shared);
+            let forward = forward_secret(post_quantum.as_ref(), &curve);
+            let material = united(&forward, &shared);
             let mut incoming = Cipher::new(reply, &*material, suite);
             let mut ticket = [0; 32];
             reader.read_exact(&mut ticket).await?;
-            incoming.open(&mut ticket, &[])?;
+            let ticket = incoming.open(&mut ticket, &[])?;
+            if let Some(cache) = &self.tickets {
+                cache.remember(ticket.try_into()?, forward);
+            }
             discard_padding(&mut reader, &mut incoming).await?;
             Ok::<_, anyhow::Error>((incoming, Cipher::new(&public, &*material, suite)))
         };
@@ -89,6 +116,10 @@ impl Server {
         Ok(Self {
             key,
             padding: profile.padding,
+            tickets: match profile.resumption {
+                Resumption::Server { min, max } => Some((min, max, ServerCache::default())),
+                _ => None,
+            },
         })
     }
 
@@ -99,6 +130,9 @@ impl Server {
         stream.read_exact(&mut public).await?;
         let shared = agreement(&self.key, &public)?;
         let (suite, mut initial, length) = receive_first(&mut stream, &nonce, &*shared).await?;
+        if length == 32 {
+            return self.resume(stream, &mut initial, &shared, suite).await;
+        }
         ensure!(
             length == PUBLIC_KEM + CURVE + TAG,
             "unsupported VLESS Encryption hello length"
@@ -111,7 +145,8 @@ impl Server {
         let (ciphertext, post_quantum) = kem.encapsulate().map_err(|_| crypto_error())?;
         let curve_secret = Zeroizing::new(random::<CURVE>()?);
         let curve = agreement(&curve_secret, public[PUBLIC_KEM..].try_into()?)?;
-        let material = combined(post_quantum.as_ref(), &curve, &shared);
+        let forward = forward_secret(post_quantum.as_ref(), &curve);
+        let material = united(&forward, &shared);
 
         let mut hello = Vec::new();
         hello.extend_from_slice(ciphertext.as_ref());
@@ -120,8 +155,14 @@ impl Server {
         let incoming = Cipher::new(public, &*material, suite);
         initial.seal_at(FINAL_NONCE, &mut hello, 0, &[])?;
         let ticket_start = hello.len();
-        let mut ticket = random::<16>()?;
-        ticket[..2].fill(0);
+        let ticket = if let Some((min, max, cache)) = &self.tickets {
+            let seconds = between(u32::from(*min), u32::from(*max))? as u16;
+            cache.issue(seconds, forward)?
+        } else {
+            let mut ticket = random::<16>()?;
+            ticket[..2].fill(0);
+            ticket
+        };
         hello.extend(ticket);
         outgoing.seal(&mut hello, ticket_start, &[])?;
         let padding = PadPlan::append(&self.padding, &mut outgoing, &mut hello)?;
@@ -133,12 +174,50 @@ impl Server {
         )?;
         Ok(Records::stream(reader.unsplit(writer), incoming, outgoing))
     }
+
+    async fn resume(
+        &self,
+        mut stream: Stream,
+        initial: &mut Cipher,
+        shared: &[u8; 32],
+        suite: Suite,
+    ) -> Result<Stream> {
+        let Some((_, _, cache)) = &self.tickets else {
+            anyhow::bail!("VLESS Encryption 0-RTT is disabled");
+        };
+        let mut context = [0; 32];
+        stream.read_exact(&mut context).await?;
+        let mut encoded = context;
+        let ticket = initial.open(&mut encoded, &[])?;
+        let forward = match cache.claim(ticket.try_into()?, shared) {
+            Resume::Accepted(secret) => secret,
+            Resume::Duplicate => anyhow::bail!("VLESS Encryption replay rejected"),
+            Resume::Stale => {
+                // The client treats an invalid first record as a request for a fresh handshake.
+                let mut response = random::<1280>()?;
+                response[16] = 0;
+                stream.write_all(&response).await?;
+                stream.flush().await?;
+                anyhow::bail!("VLESS Encryption ticket expired or exhausted");
+            }
+        };
+        let material = united(&forward, shared);
+        let prefix = random::<16>()?;
+        let outgoing = Cipher::new(&prefix, &*material, suite);
+        let incoming = Cipher::new(&context, &*material, suite);
+        Ok(Records::with_prefix(
+            stream,
+            incoming,
+            outgoing,
+            prefix.to_vec(),
+        ))
+    }
 }
 
 fn check_profile(profile: &EncryptionProfile) -> Result<[u8; CURVE]> {
     ensure!(
-        profile.appearance == Appearance::Native && profile.resumption == Resumption::Disabled,
-        "VLESS Encryption currently supports native 1-RTT"
+        profile.appearance == Appearance::Native,
+        "VLESS Encryption currently supports native appearance"
     );
     ensure!(
         profile.keys.len() == 1 && profile.keys[0].len() == CURVE,
@@ -162,10 +241,16 @@ fn agreement(secret: &[u8; CURVE], public: &[u8; CURVE]) -> io::Result<Zeroizing
     Ok(key)
 }
 
-fn combined(quantum: &[u8], curve: &[u8; CURVE], shared: &[u8; CURVE]) -> Zeroizing<[u8; 96]> {
-    let mut material = Zeroizing::new([0; 96]);
+fn forward_secret(quantum: &[u8], curve: &[u8; CURVE]) -> ForwardSecret {
+    let mut material = Zeroizing::new([0; 64]);
     material[..32].copy_from_slice(quantum);
-    material[32..64].copy_from_slice(curve);
+    material[32..].copy_from_slice(curve);
+    material
+}
+
+fn united(forward: &ForwardSecret, shared: &[u8; CURVE]) -> Zeroizing<[u8; 96]> {
+    let mut material = Zeroizing::new([0; 96]);
+    material[..64].copy_from_slice(&**forward);
     material[64..].copy_from_slice(shared);
     material
 }
