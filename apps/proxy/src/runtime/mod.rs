@@ -96,6 +96,22 @@ fn prepare_local(
     router: Arc<Router>,
     base: &Path,
 ) -> Result<NodeState> {
+    ensure!(
+        spec.protocol == Protocol::Vless || spec.decryption.is_none(),
+        "decryption requires VLESS"
+    );
+    let vless_encryption = spec
+        .decryption
+        .as_ref()
+        .map(|secret| {
+            let value = secret.read(base)?;
+            proxy_config::vless_encryption::EncryptionProfile::inbound(&value)?
+                .map(proxy_core::protocol::vless::encryption::Server::from_profile)
+                .transpose()
+        })
+        .transpose()?
+        .flatten()
+        .map(Arc::new);
     let users = Arc::new(Users::default());
     let mut shadowsocks = None;
     match spec.protocol {
@@ -191,6 +207,7 @@ fn prepare_local(
     let ingress = Ingress::new(spec.transport, &spec.security, base)?;
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
     state.shadowsocks = shadowsocks;
+    state.vless_encryption = vless_encryption;
     Ok(state)
 }
 

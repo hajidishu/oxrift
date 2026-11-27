@@ -86,6 +86,7 @@ pub struct Inbound {
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,
     pub server_key: Option<SecretValue>,
+    pub decryption: Option<SecretValue>,
     #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
@@ -99,6 +100,7 @@ pub struct Outbound {
     pub server: Option<String>,
     pub port: Option<u16>,
     pub uuid: Option<SecretValue>,
+    pub encryption: Option<SecretValue>,
     pub flow: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,

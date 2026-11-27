@@ -40,6 +40,9 @@ pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
             if let Some(secret) = &mut node.server_key {
                 secret.make_absolute(local_base);
             }
+            if let Some(secret) = &mut node.decryption {
+                secret.make_absolute(local_base);
+            }
         }
         for users in manual.user_sets.values_mut() {
             for user in users.values_mut() {

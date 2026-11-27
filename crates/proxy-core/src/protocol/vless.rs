@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::Destination;
 use crate::Stream;
 
+pub mod encryption;
 pub mod xudp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

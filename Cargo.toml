@@ -11,6 +11,7 @@ rust-version = "1.92"
 anyhow = "1"
 aws-lc-rs = "1"
 base64 = "0.22"
+blake3 = "1"
 bytes = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 h2 = "0.4"

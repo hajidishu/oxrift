@@ -40,6 +40,7 @@ pub struct NodeState {
     pub users: Arc<Users>,
     pub router: Arc<Router>,
     pub shadowsocks: Option<shadowsocks::Server>,
+    pub vless_encryption: Option<Arc<vless::encryption::Server>>,
     pub staleness: Option<(Arc<Mutex<Instant>>, Duration)>,
 }
 
@@ -58,6 +59,7 @@ impl NodeState {
             users,
             router,
             shadowsocks: None,
+            vless_encryption: None,
             staleness: None,
         }
     }
@@ -111,7 +113,15 @@ pub async fn connection(
             }
         }
         Protocol::Vless => {
-            let request = timeout(shared.handshake, vless::read_request(&mut stream)).await??;
+            let (mut stream, request) = timeout(shared.handshake, async {
+                let mut stream = match &node.vless_encryption {
+                    Some(server) => server.accept(stream).await?,
+                    None => stream,
+                };
+                let request = vless::read_request(&mut stream).await?;
+                Ok::<_, anyhow::Error>((stream, request))
+            })
+            .await??;
             let session = node.users.connect(request.user, address)?;
             match request.command {
                 vless::Command::Tcp => {

@@ -18,13 +18,28 @@ pub struct Router {
 enum RouteOutbound {
     Direct,
     Reject,
-    Vless {
-        server: String,
-        port: u16,
-        uuid: Uuid,
-        transport: Box<Egress>,
-    },
+    Vless(Box<VlessOutbound>),
     Shadowsocks(Box<shadowsocks::Client>),
+}
+
+struct VlessOutbound {
+    server: String,
+    port: u16,
+    uuid: Uuid,
+    transport: Egress,
+    encryption: Option<vless::encryption::Client>,
+}
+
+impl VlessOutbound {
+    async fn open(&self, target: &Destination, command: vless::Command) -> Result<Stream> {
+        let stream = self.transport.connect(&self.server, self.port).await?;
+        let mut stream = match &self.encryption {
+            Some(client) => client.connect(stream).await?,
+            None => stream,
+        };
+        vless::write_request(&mut *stream, self.uuid, target, command).await?;
+        Ok(vless::response_stream(stream))
+    }
 }
 
 impl Router {
@@ -70,16 +85,7 @@ impl Router {
             RouteOutbound::Direct => connect_direct(target).await,
             RouteOutbound::Reject => bail!("rejected by routing"),
             RouteOutbound::Shadowsocks(client) => client.connect(target).await,
-            RouteOutbound::Vless {
-                server,
-                port,
-                uuid,
-                transport,
-            } => {
-                let mut stream = transport.connect(server, *port).await?;
-                vless::write_request(&mut *stream, *uuid, target, vless::Command::Tcp).await?;
-                Ok(vless::response_stream(stream))
-            }
+            RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
         }
     }
 
@@ -90,19 +96,10 @@ impl Router {
             RouteOutbound::Shadowsocks(client) => {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
-            RouteOutbound::Vless {
-                server,
-                port,
-                uuid,
-                transport,
-            } => {
-                let mut stream = transport.connect(server, *port).await?;
-                vless::write_request(&mut *stream, *uuid, target, vless::Command::Udp).await?;
-                Ok(DatagramLink::Vless {
-                    stream: vless::response_stream(stream),
-                    input: Default::default(),
-                })
-            }
+            RouteOutbound::Vless(outbound) => Ok(DatagramLink::Vless {
+                stream: outbound.open(target, vless::Command::Udp).await?,
+                input: Default::default(),
+            }),
         }
     }
 
@@ -131,6 +128,10 @@ impl Router {
 
 impl RouteOutbound {
     fn new(config: Outbound, base: &Path) -> Result<Self> {
+        ensure!(
+            config.protocol == Protocol::Vless || config.encryption.is_none(),
+            "encryption requires VLESS"
+        );
         match config.protocol {
             Protocol::Direct => Ok(Self::Direct),
             Protocol::Reject => Ok(Self::Reject),
@@ -165,12 +166,24 @@ impl RouteOutbound {
                     .parse()
                     .context("invalid outbound UUID")?;
                 let transport = Egress::new(config.transport, &config.security, &server, base)?;
-                Ok(Self::Vless {
+                let encryption = config
+                    .encryption
+                    .as_ref()
+                    .map(|secret| {
+                        let value = secret.read(base)?;
+                        proxy_config::vless_encryption::EncryptionProfile::outbound(&value)?
+                            .map(vless::encryption::Client::from_profile)
+                            .transpose()
+                    })
+                    .transpose()?
+                    .flatten();
+                Ok(Self::Vless(Box::new(VlessOutbound {
                     server,
                     port,
                     uuid,
-                    transport: Box::new(transport),
-                })
+                    transport,
+                    encryption,
+                })))
             }
             _ => bail!("unsupported outbound protocol"),
         }

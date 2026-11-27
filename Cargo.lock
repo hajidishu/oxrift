@@ -1289,6 +1289,7 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "base64 0.22.1",
+ "blake3",
  "bytes",
  "futures-util",
  "h2",

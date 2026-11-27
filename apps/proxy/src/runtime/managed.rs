@@ -212,6 +212,7 @@ async fn apply(
         users: users.clone(),
         router: Arc::new(Router::direct()),
         shadowsocks,
+        vless_encryption: None,
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
     if let Some(current) = running
