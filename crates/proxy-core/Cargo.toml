@@ -5,14 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+aes.workspace = true
 anyhow.workspace = true
 aws-lc-rs.workspace = true
 base64.workspace = true
 blake3.workspace = true
 bytes.workspace = true
+ctr.workspace = true
 futures-util.workspace = true
 h2.workspace = true
 http.workspace = true
+ml-kem.workspace = true
 proxy-config = { path = "../proxy-config" }
 rcgen.workspace = true
 ring.workspace = true

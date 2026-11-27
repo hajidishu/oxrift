@@ -9,7 +9,8 @@ use zeroize::Zeroizing;
 
 use super::{
     cipher::{Cipher, FINAL_NONCE, Suite, TAG, between, fill, random},
-    records::Records,
+    records::{Records, ResumeInput},
+    relays::{ClientRelays, ServerRelays},
     tickets::{ClientCache, ForwardSecret, Resume, ServerCache},
 };
 use crate::Stream;
@@ -19,22 +20,24 @@ const KEM_RESPONSE: usize = 1088;
 const CURVE: usize = 32;
 
 pub struct Client {
-    key: [u8; CURVE],
+    relays: ClientRelays,
+    appearance: Appearance,
     padding: Vec<PaddingRange>,
     tickets: Option<ClientCache>,
 }
 
 pub struct Server {
-    key: Zeroizing<[u8; CURVE]>,
+    relays: ServerRelays,
+    appearance: Appearance,
     padding: Vec<PaddingRange>,
     tickets: Option<(u16, u16, ServerCache)>,
 }
 
 impl Client {
     pub fn from_profile(profile: EncryptionProfile) -> Result<Self> {
-        let key = check_profile(&profile)?;
         Ok(Self {
-            key,
+            relays: ClientRelays::new(profile.keys)?,
+            appearance: profile.appearance,
             padding: profile.padding,
             tickets: (profile.resumption == Resumption::Client).then(ClientCache::default),
         })
@@ -43,12 +46,14 @@ impl Client {
     pub async fn connect(&self, stream: Stream) -> Result<Stream> {
         let suite = Suite::preferred();
         let nonce = random::<16>()?;
-        let route_secret = Zeroizing::new(random::<CURVE>()?);
-        let shared = agreement(&route_secret, &self.key)?;
+        let (relays, shared) = self
+            .relays
+            .start(&nonce, self.appearance != Appearance::Native)?;
+        let mask_headers = self.appearance == Appearance::Random;
         let mut initial = Cipher::new(&nonce, &*shared, suite);
         let mut hello = Vec::new();
         hello.extend(nonce);
-        hello.extend(x25519(*route_secret, X25519_BASEPOINT_BYTES));
+        hello.extend(relays);
         if let Some(cache) = &self.tickets
             && let Some(ticket) = cache.get()
         {
@@ -57,16 +62,12 @@ impl Client {
             hello.extend(ticket.id);
             initial.seal(&mut hello, ticket_offset, &[])?;
             let material = united(&ticket.secret, &shared);
-            let outgoing = Cipher::new(&hello[ticket_offset..], &*material, suite);
-            return Ok(Records::resume(
-                stream,
-                outgoing,
-                hello,
-                material,
-                suite,
-                cache.clone(),
-                ticket.id,
-            ));
+            let mut outgoing = Cipher::new(&hello[ticket_offset..], &*material, suite);
+            if mask_headers {
+                outgoing.set_header_mask(&*material, &nonce);
+            }
+            let state = ResumeInput::new(material, suite, cache.clone(), ticket.id, mask_headers);
+            return Ok(Records::resume(stream, outgoing, hello, state));
         }
         let kem = DecapsulationKey::generate(&ML_KEM_768).map_err(|_| crypto_error())?;
         let kem_key = kem
@@ -97,12 +98,17 @@ impl Client {
             let mut incoming = Cipher::new(reply, &*material, suite);
             let mut ticket = [0; 32];
             reader.read_exact(&mut ticket).await?;
-            let ticket = incoming.open(&mut ticket, &[])?;
-            if let Some(cache) = &self.tickets {
-                cache.remember(ticket.try_into()?, forward);
-            }
+            let ticket: [u8; 16] = incoming.open(&mut ticket, &[])?.try_into()?;
             discard_padding(&mut reader, &mut incoming).await?;
-            Ok::<_, anyhow::Error>((incoming, Cipher::new(&public, &*material, suite)))
+            if let Some(cache) = &self.tickets {
+                cache.remember(ticket, forward);
+            }
+            let mut outgoing = Cipher::new(&public, &*material, suite);
+            if mask_headers {
+                incoming.set_header_mask(&*material, &ticket);
+                outgoing.set_header_mask(&*material, &nonce);
+            }
+            Ok::<_, anyhow::Error>((incoming, outgoing))
         };
         let ((), (incoming, outgoing)) =
             tokio::try_join!(padding.send(&mut writer, &hello), exchange)?;
@@ -112,9 +118,9 @@ impl Client {
 
 impl Server {
     pub fn from_profile(profile: EncryptionProfile) -> Result<Self> {
-        let key = Zeroizing::new(check_profile(&profile)?);
         Ok(Self {
-            key,
+            relays: ServerRelays::new(profile.keys)?,
+            appearance: profile.appearance,
             padding: profile.padding,
             tickets: match profile.resumption {
                 Resumption::Server { min, max } => Some((min, max, ServerCache::default())),
@@ -126,12 +132,15 @@ impl Server {
     pub async fn accept(&self, mut stream: Stream) -> Result<Stream> {
         let mut nonce = [0; 16];
         stream.read_exact(&mut nonce).await?;
-        let mut public = [0; CURVE];
-        stream.read_exact(&mut public).await?;
-        let shared = agreement(&self.key, &public)?;
+        let shared = self
+            .relays
+            .accept(&mut stream, &nonce, self.appearance != Appearance::Native)
+            .await?;
         let (suite, mut initial, length) = receive_first(&mut stream, &nonce, &*shared).await?;
         if length == 32 {
-            return self.resume(stream, &mut initial, &shared, suite).await;
+            return self
+                .resume(stream, &mut initial, &shared, suite, &nonce)
+                .await;
         }
         ensure!(
             length == PUBLIC_KEM + CURVE + TAG,
@@ -152,7 +161,7 @@ impl Server {
         hello.extend_from_slice(ciphertext.as_ref());
         hello.extend(x25519(*curve_secret, X25519_BASEPOINT_BYTES));
         let mut outgoing = Cipher::new(&hello, &*material, suite);
-        let incoming = Cipher::new(public, &*material, suite);
+        let mut incoming = Cipher::new(public, &*material, suite);
         initial.seal_at(FINAL_NONCE, &mut hello, 0, &[])?;
         let ticket_start = hello.len();
         let ticket = if let Some((min, max, cache)) = &self.tickets {
@@ -172,6 +181,10 @@ impl Server {
             discard_padding(&mut reader, &mut initial),
             padding.send(&mut writer, &hello)
         )?;
+        if self.appearance == Appearance::Random {
+            incoming.set_header_mask(&*material, &nonce);
+            outgoing.set_header_mask(&*material, &ticket);
+        }
         Ok(Records::stream(reader.unsplit(writer), incoming, outgoing))
     }
 
@@ -181,6 +194,7 @@ impl Server {
         initial: &mut Cipher,
         shared: &[u8; 32],
         suite: Suite,
+        nonce: &[u8; 16],
     ) -> Result<Stream> {
         let Some((_, _, cache)) = &self.tickets else {
             anyhow::bail!("VLESS Encryption 0-RTT is disabled");
@@ -203,8 +217,12 @@ impl Server {
         };
         let material = united(&forward, shared);
         let prefix = random::<16>()?;
-        let outgoing = Cipher::new(&prefix, &*material, suite);
-        let incoming = Cipher::new(&context, &*material, suite);
+        let mut outgoing = Cipher::new(&prefix, &*material, suite);
+        let mut incoming = Cipher::new(&context, &*material, suite);
+        if self.appearance == Appearance::Random {
+            incoming.set_header_mask(&*material, nonce);
+            outgoing.set_header_mask(&*material, &prefix);
+        }
         Ok(Records::with_prefix(
             stream,
             incoming,
@@ -214,26 +232,17 @@ impl Server {
     }
 }
 
-fn check_profile(profile: &EncryptionProfile) -> Result<[u8; CURVE]> {
-    ensure!(
-        profile.appearance == Appearance::Native,
-        "VLESS Encryption currently supports native appearance"
-    );
-    ensure!(
-        profile.keys.len() == 1 && profile.keys[0].len() == CURVE,
-        "VLESS Encryption currently requires one X25519 relay key"
-    );
-    Ok(profile.keys[0].as_slice().try_into()?)
-}
-
-fn crypto_error() -> io::Error {
+pub(super) fn crypto_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         "VLESS Encryption key agreement failed",
     )
 }
 
-fn agreement(secret: &[u8; CURVE], public: &[u8; CURVE]) -> io::Result<Zeroizing<[u8; CURVE]>> {
+pub(super) fn agreement(
+    secret: &[u8; CURVE],
+    public: &[u8; CURVE],
+) -> io::Result<Zeroizing<[u8; CURVE]>> {
     let key = Zeroizing::new(x25519(*secret, *public));
     if *key == [0; CURVE] {
         return Err(crypto_error());

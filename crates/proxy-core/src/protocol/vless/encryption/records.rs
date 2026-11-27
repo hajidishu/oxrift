@@ -33,13 +33,34 @@ pub struct Records {
     prefix: Vec<u8>,
 }
 
-struct ResumeInput {
+pub struct ResumeInput {
     material: Zeroizing<[u8; 96]>,
     suite: Suite,
     cache: ClientCache,
     ticket: TicketId,
     context: [u8; 16],
     context_read: usize,
+    mask_headers: bool,
+}
+
+impl ResumeInput {
+    pub fn new(
+        material: Zeroizing<[u8; 96]>,
+        suite: Suite,
+        cache: ClientCache,
+        ticket: TicketId,
+        mask_headers: bool,
+    ) -> Self {
+        Self {
+            material,
+            suite,
+            cache,
+            ticket,
+            context: [0; 16],
+            context_read: 0,
+            mask_headers,
+        }
+    }
 }
 
 impl Records {
@@ -56,24 +77,9 @@ impl Records {
         Box::new(Self::new(io, Some(read_cipher), write_cipher, prefix))
     }
 
-    pub fn resume(
-        io: Stream,
-        write_cipher: Cipher,
-        prefix: Vec<u8>,
-        material: Zeroizing<[u8; 96]>,
-        suite: Suite,
-        cache: ClientCache,
-        ticket: TicketId,
-    ) -> Stream {
+    pub fn resume(io: Stream, write_cipher: Cipher, prefix: Vec<u8>, state: ResumeInput) -> Stream {
         let mut stream = Self::new(io, None, write_cipher, prefix);
-        stream.resume = Some(Box::new(ResumeInput {
-            material,
-            suite,
-            cache,
-            ticket,
-            context: [0; 16],
-            context_read: 0,
-        }));
+        stream.resume = Some(Box::new(state));
         Box::new(stream)
     }
 
@@ -114,11 +120,11 @@ impl Records {
             }
             resume.context_read += buffer.filled().len();
         }
-        self.read_cipher = Some(Cipher::new(
-            &resume.context,
-            &*resume.material,
-            resume.suite,
-        ));
+        let mut cipher = Cipher::new(&resume.context, &*resume.material, resume.suite);
+        if resume.mask_headers {
+            cipher.set_header_mask(&*resume.material, &resume.context);
+        }
+        self.read_cipher = Some(cipher);
         resume.material = Zeroizing::new([0; 96]);
         Poll::Ready(Ok(()))
     }
@@ -176,6 +182,10 @@ impl AsyncRead for Records {
                 this.header_read += len;
             }
             if this.read_record.is_empty() {
+                this.read_cipher
+                    .as_mut()
+                    .expect("read cipher initialized")
+                    .mask_header(&mut this.read_header);
                 let size = u16::from_be_bytes([this.read_header[3], this.read_header[4]]) as usize;
                 if this.read_header[..3] != [23, 3, 3] || !(TAG + 1..=MAX_RECORD).contains(&size) {
                     this.reject_resume();
@@ -242,6 +252,8 @@ impl AsyncWrite for Records {
         record.extend_from_slice(&input[..len]);
         this.write_cipher
             .seal(&mut record, offset + HEADER, &header)?;
+        this.write_cipher
+            .mask_header(&mut record[offset..offset + HEADER]);
         this.write_record = record;
         Poll::Ready(Ok(len))
     }

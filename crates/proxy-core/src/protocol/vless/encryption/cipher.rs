@@ -4,7 +4,7 @@ use ring::{
 };
 use std::io;
 
-use super::derive;
+use super::{derive, mask::Mask};
 
 pub const TAG: usize = 16;
 pub const FINAL_NONCE: [u8; 12] = [255; 12];
@@ -41,6 +41,7 @@ impl Suite {
 pub struct Cipher {
     key: aead::LessSafeKey,
     nonce: [u8; 12],
+    header_mask: Option<Box<Mask>>,
 }
 
 impl Cipher {
@@ -55,6 +56,17 @@ impl Cipher {
                 aead::UnboundKey::new(algorithm, &*key).expect("fixed key length"),
             ),
             nonce: [0; 12],
+            header_mask: None,
+        }
+    }
+
+    pub fn set_header_mask(&mut self, material: &[u8], iv: &[u8; 16]) {
+        self.header_mask = Some(Box::new(Mask::new(material, iv)));
+    }
+
+    pub fn mask_header(&mut self, header: &mut [u8]) {
+        if let Some(mask) = &mut self.header_mask {
+            mask.apply(header);
         }
     }
 
