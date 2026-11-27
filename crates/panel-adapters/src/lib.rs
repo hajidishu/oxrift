@@ -9,7 +9,7 @@ use std::{
 };
 
 use anyhow::Result;
-use proxy_config::Transport;
+use proxy_config::{Transport, vless_encryption::EncryptionProfile};
 use proxy_core::users::UserSpec;
 
 pub use v2node::V2Node;
@@ -50,8 +50,13 @@ pub enum NodeSecurity {
 
 #[derive(Clone)]
 pub enum NodeProtocol {
-    Vless,
-    Shadowsocks2022 { cipher: String, server_key: String },
+    Vless {
+        decryption: Option<EncryptionProfile>,
+    },
+    Shadowsocks2022 {
+        cipher: String,
+        server_key: String,
+    },
 }
 
 pub type PanelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;

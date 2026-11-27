@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use proxy_config::Transport;
+use proxy_config::vless_encryption::EncryptionProfile;
 use proxy_core::users::UserSpec;
 use reqwest::{Client, Method, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -234,6 +235,8 @@ struct NodeResponse {
     flow: Option<String>,
     encryption: Option<String>,
     #[serde(default)]
+    encryption_settings: Value,
+    #[serde(default)]
     routes: Vec<Value>,
     base_config: BaseConfig,
 }
@@ -246,10 +249,56 @@ struct BaseConfig {
     node_report_min_traffic: u64,
 }
 
+#[derive(Deserialize)]
+struct EncryptionSettings {
+    mode: Option<String>,
+    rtt: Option<String>,
+    ticket: Option<String>,
+    server_padding: Option<String>,
+    private_key: Option<String>,
+}
+
+fn vless_decryption(scheme: Option<&str>, settings: Value) -> Result<Option<EncryptionProfile>> {
+    match scheme.unwrap_or("none") {
+        "" | "none" => return Ok(None),
+        "mlkem768x25519plus" => {}
+        _ => bail!("unsupported managed VLESS Encryption scheme"),
+    }
+    let settings: EncryptionSettings =
+        serde_json::from_value(settings).context("invalid managed VLESS encryption_settings")?;
+    let mode = settings.mode.as_deref().unwrap_or("native");
+    let duration = match settings.rtt.as_deref() {
+        Some("1rtt") => "0s",
+        Some("0rtt") => settings.ticket.as_deref().unwrap_or("600s"),
+        None => settings.ticket.as_deref().unwrap_or("0s"),
+        _ => bail!("invalid managed VLESS Encryption RTT mode"),
+    };
+    let private_key = settings
+        .private_key
+        .context("missing managed VLESS Encryption private key")?;
+    ensure!(
+        !private_key.is_empty(),
+        "empty managed VLESS Encryption private key"
+    );
+    let prefix = format!("mlkem768x25519plus.{mode}.{duration}");
+    let specification = match settings
+        .server_padding
+        .as_deref()
+        .filter(|padding| !padding.is_empty())
+    {
+        Some(padding) => format!("{prefix}.{padding}.{private_key}"),
+        None => format!("{prefix}.{private_key}"),
+    };
+    EncryptionProfile::inbound(&specification)
+        .context("invalid managed VLESS Encryption configuration")
+}
+
 impl NodeResponse {
     fn decode(self) -> Result<Node> {
         let protocol = match self.protocol.as_str() {
-            "vless" => NodeProtocol::Vless,
+            "vless" => NodeProtocol::Vless {
+                decryption: vless_decryption(self.encryption.as_deref(), self.encryption_settings)?,
+            },
             "shadowsocks" => {
                 let cipher = self
                     .cipher
@@ -270,12 +319,6 @@ impl NodeResponse {
         ensure!(
             self.flow.as_deref().is_none_or(str::is_empty),
             "managed VLESS Vision is not implemented"
-        );
-        ensure!(
-            self.encryption
-                .as_deref()
-                .is_none_or(|value| value.is_empty() || value == "none"),
-            "managed VLESS encryption is not implemented"
         );
         ensure!(
             self.routes.is_empty(),

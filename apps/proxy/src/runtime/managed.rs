@@ -179,8 +179,15 @@ async fn apply(
             std::path::Path::new("."),
         )?,
     };
-    let (protocol, shadowsocks) = match &node.protocol {
-        NodeProtocol::Vless => (Protocol::Vless, None),
+    let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
+        NodeProtocol::Vless { decryption } => {
+            let encryption = decryption
+                .clone()
+                .map(proxy_core::protocol::vless::encryption::Server::from_profile)
+                .transpose()?
+                .map(Arc::new);
+            (Protocol::Vless, None, encryption)
+        }
         NodeProtocol::Shadowsocks2022 { cipher, server_key } => {
             let size = if cipher == "2022-blake3-aes-128-gcm" {
                 16
@@ -202,7 +209,7 @@ async fn apply(
                 server_key.clone(),
                 keys,
             )?;
-            (Protocol::Shadowsocks, Some(server))
+            (Protocol::Shadowsocks, Some(server), None)
         }
     };
     let state = Arc::new(NodeState {
@@ -212,7 +219,7 @@ async fn apply(
         users: users.clone(),
         router: Arc::new(Router::direct()),
         shadowsocks,
-        vless_encryption: None,
+        vless_encryption,
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
     if let Some(current) = running
