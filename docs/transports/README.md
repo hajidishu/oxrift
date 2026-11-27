@@ -1,0 +1,23 @@
+# 传输配置
+
+`transport` 定义代理协议在网络上的传输方式。`protocol`、`transport.type` 和 `security.type` 各自选择，三者需要组成有效配置。省略 `transport` 时，通用传输默认使用 RAW。
+
+| `type` | 页面 |
+| --- | --- |
+| `raw` | [RAW (TCP)](raw.md) |
+| `ws` | [WebSocket](websocket.md) |
+| `h2` | [HTTP/2](h2.md) |
+| `grpc` | [gRPC](grpc.md) |
+| `xhttp` | [XHTTP](xhttp.md) |
+
+## VLESS 组合
+
+| 传输 | 可搭配的外层安全设置 |
+| --- | --- |
+| RAW (TCP) | [TLS](../security/tls.md)、[REALITY](../security/reality.md)，或省略 |
+| WebSocket | TLS，或省略 |
+| HTTP/2 | TLS |
+| gRPC | TLS、REALITY，或省略 |
+| XHTTP | 按 HTTP 版本选择，见 [XHTTP](xhttp.md#http-版本) |
+
+VLESS 使用 `xtls-rprx-vision` 时选择 RAW 加 TLS 或 REALITY。AnyTLS 和 Shadowsocks 使用自己的传输，参见对应的[入站协议](../inbounds/README.md#协议)或[出站协议](../outbounds/README.md#协议)。

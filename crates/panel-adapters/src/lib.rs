@@ -1,0 +1,68 @@
+mod v2node;
+
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    net::{IpAddr, SocketAddr},
+    pin::Pin,
+    time::Duration,
+};
+
+use anyhow::Result;
+use proxy_config::Transport;
+use proxy_core::users::UserSpec;
+
+pub use v2node::V2Node;
+
+pub enum Update<T> {
+    Unchanged,
+    Changed { value: T, etag: Option<String> },
+}
+
+#[derive(Clone)]
+pub struct Node {
+    pub listen: SocketAddr,
+    pub transport: Transport,
+    pub security: NodeSecurity,
+    pub protocol: NodeProtocol,
+    pub pull_interval: Duration,
+    pub push_interval: Duration,
+    pub report_min_bytes: u64,
+}
+
+#[derive(Clone)]
+pub struct PemIdentity {
+    pub certificate: String,
+    pub private_key: String,
+}
+
+#[derive(Clone)]
+pub enum NodeSecurity {
+    None,
+    Tls(PemIdentity),
+    Reality {
+        target: String,
+        server_names: Vec<String>,
+        private_key: String,
+        short_ids: Vec<String>,
+    },
+}
+
+#[derive(Clone)]
+pub enum NodeProtocol {
+    Vless,
+    Shadowsocks2022 { cipher: String, server_key: String },
+}
+
+pub type PanelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+pub trait Panel: Send + Sync {
+    fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>>;
+    fn users<'a>(
+        &'a self,
+        id: u64,
+        etag: Option<&'a str>,
+    ) -> PanelFuture<'a, Update<Vec<UserSpec>>>;
+    fn traffic<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, [u64; 2]>) -> PanelFuture<'a, ()>;
+    fn online<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()>;
+}

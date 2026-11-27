@@ -1,0 +1,352 @@
+use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use shadowsocks::{
+    config::{ServerAddr, ServerConfig, ServerType, ServerUser, ServerUserManager},
+    context::{Context, SharedContext},
+    crypto::CipherKind,
+    relay::{
+        Address,
+        tcprelay::{ProxyClientStream, ProxyServerStream},
+        udprelay::{ProxySocket, options::UdpSocketControlData},
+    },
+};
+use tokio::{io::AsyncWriteExt, net::TcpStream};
+use uuid::Uuid;
+
+use crate::{
+    Stream,
+    protocol::{Destination, address::Host},
+};
+
+#[derive(Clone)]
+pub struct Server {
+    context: SharedContext,
+    config: Arc<ServerConfig>,
+    users: HashMap<Vec<u8>, Uuid>,
+    multi_user: bool,
+}
+
+pub struct Client {
+    context: SharedContext,
+    config: ServerConfig,
+}
+
+pub struct UdpClient {
+    socket: ProxySocket<shadowsocks::net::UdpSocket>,
+    control: UdpSocketControlData,
+    replay: HashMap<u64, PacketWindow>,
+}
+
+#[derive(Default)]
+pub struct PacketWindow {
+    last: u64,
+    seen: u128,
+}
+
+impl PacketWindow {
+    pub fn accept(&mut self, id: u64) -> bool {
+        if id > self.last {
+            let delta = id - self.last;
+            self.seen = if delta >= 128 { 0 } else { self.seen << delta };
+            self.last = id;
+        }
+        let offset = self.last - id;
+        if offset >= 128 || self.seen & 1u128 << offset != 0 {
+            return false;
+        }
+        self.seen |= 1u128 << offset;
+        true
+    }
+}
+
+pub struct UdpServer {
+    socket: ProxySocket<shadowsocks::net::UdpSocket>,
+    server: Server,
+}
+
+pub struct ServerDatagram {
+    pub len: usize,
+    pub peer: SocketAddr,
+    pub destination: Destination,
+    pub user: Option<Uuid>,
+    control: Option<UdpSocketControlData>,
+}
+
+impl ServerDatagram {
+    pub fn packet_id(&self) -> Option<u64> {
+        self.control.as_ref().map(|control| control.packet_id)
+    }
+    pub fn client_session_id(&self) -> u64 {
+        self.control
+            .as_ref()
+            .map_or(0, |control| control.client_session_id)
+    }
+}
+
+impl Server {
+    pub async fn bind_udp(&self) -> Result<UdpServer> {
+        let socket = ProxySocket::bind(self.context.clone(), &self.config).await?;
+        Ok(UdpServer {
+            socket,
+            server: self.clone(),
+        })
+    }
+
+    pub fn new(
+        listen: SocketAddr,
+        cipher: &str,
+        password: String,
+        user_keys: Vec<(Uuid, String)>,
+    ) -> Result<Self> {
+        let method = cipher_kind(cipher)?;
+        let mut config = ServerConfig::new(listen, password, method)
+            .map_err(|_| anyhow::anyhow!("invalid Shadowsocks server credentials"))?;
+        let mut users = HashMap::with_capacity(user_keys.len());
+        let multi_user = cipher.starts_with("2022-");
+        ensure!(
+            multi_user || user_keys.is_empty(),
+            "Shadowsocks users require an AEAD-2022 cipher"
+        );
+        if multi_user {
+            let mut manager = ServerUserManager::new();
+            for (uid, value) in user_keys {
+                let user = ServerUser::with_encoded_key(uid.to_string(), &value)
+                    .map_err(|_| anyhow::anyhow!("invalid Shadowsocks user key"))?;
+                ensure!(
+                    user.key().len() == config.key().len(),
+                    "Shadowsocks user key length differs from cipher key length"
+                );
+                ensure!(
+                    users.insert(user.key().to_vec(), uid).is_none(),
+                    "duplicate Shadowsocks user key"
+                );
+                manager.add_user(user);
+            }
+            config.set_user_manager(manager);
+        }
+        Ok(Self {
+            context: Context::new_shared(ServerType::Server),
+            config: Arc::new(config),
+            users,
+            multi_user,
+        })
+    }
+
+    pub async fn accept(&self, stream: Stream) -> Result<(Stream, Destination, Option<Uuid>)> {
+        let mut stream = ProxyServerStream::from_stream_with_user_manager(
+            self.context.clone(),
+            stream,
+            self.config.method(),
+            self.config.key(),
+            self.config.clone_user_manager(),
+        );
+        let target = stream.handshake().await?;
+        let uid = stream
+            .user_key()
+            .and_then(|key| self.users.get(key))
+            .copied();
+        ensure!(
+            !self.multi_user || uid.is_some(),
+            "missing Shadowsocks authenticated user"
+        );
+        Ok((Box::new(stream), from_address(target), uid))
+    }
+}
+
+impl UdpServer {
+    pub async fn recv(&self, output: &mut [u8]) -> Result<ServerDatagram> {
+        let (len, peer, target, _, control) = self.socket.recv_from_with_ctrl(output).await?;
+        let uid = control
+            .as_ref()
+            .and_then(|control| control.user.as_ref())
+            .and_then(|user| self.server.users.get(user.key()))
+            .copied();
+        ensure!(
+            !self.server.multi_user || uid.is_some(),
+            "missing Shadowsocks authenticated user"
+        );
+        Ok(ServerDatagram {
+            len,
+            peer,
+            destination: from_address(target),
+            user: uid,
+            control,
+        })
+    }
+
+    pub fn reply_control(&self, packet: &ServerDatagram) -> Result<UdpSocketControlData> {
+        let mut control = packet.control.clone().unwrap_or_default();
+        control.server_session_id = random_session()?;
+        control.packet_id = 0;
+        Ok(control)
+    }
+
+    pub async fn reply(
+        &self,
+        packet: &ServerDatagram,
+        control: &UdpSocketControlData,
+        payload: &[u8],
+    ) -> Result<()> {
+        self.socket
+            .send_to_with_ctrl(
+                packet.peer,
+                &to_address(&packet.destination),
+                control,
+                payload,
+            )
+            .await?;
+        Ok(())
+    }
+}
+
+impl Client {
+    pub fn new(server: &str, port: u16, cipher: &str, password: String) -> Result<Self> {
+        let method = cipher_kind(cipher)?;
+        ensure!(
+            port > 0 && !server.is_empty(),
+            "invalid Shadowsocks server address"
+        );
+        let addr = server.parse().map_or_else(
+            |_| ServerAddr::DomainName(server.to_owned(), port),
+            |ip| ServerAddr::SocketAddr(SocketAddr::new(ip, port)),
+        );
+        let config = ServerConfig::new(addr, password, method)
+            .map_err(|_| anyhow::anyhow!("invalid Shadowsocks client credentials"))?;
+        Ok(Self {
+            context: Context::new_shared(ServerType::Local),
+            config,
+        })
+    }
+
+    pub async fn connect(&self, target: &Destination) -> Result<Stream> {
+        let socket = match self.config.addr() {
+            ServerAddr::SocketAddr(addr) => TcpStream::connect(addr).await?,
+            ServerAddr::DomainName(name, port) => {
+                TcpStream::connect((name.as_str(), *port)).await?
+            }
+        };
+        socket.set_nodelay(true)?;
+        let address = to_address(target);
+        let mut stream =
+            ProxyClientStream::from_stream(self.context.clone(), socket, &self.config, address);
+        // Sending an empty first write emits the address for protocols where the server speaks first.
+        ensure!(
+            stream.write(&[]).await? == 0,
+            "invalid Shadowsocks header write length"
+        );
+        stream.flush().await?;
+        Ok(Box::new(stream))
+    }
+
+    pub async fn udp(&self) -> Result<UdpClient> {
+        let socket = ProxySocket::connect(self.context.clone(), &self.config).await?;
+        let mut control = UdpSocketControlData::default();
+        control.client_session_id = random_session()?;
+        Ok(UdpClient {
+            socket,
+            control,
+            replay: HashMap::new(),
+        })
+    }
+}
+
+impl UdpClient {
+    pub async fn send(&mut self, target: &Destination, payload: &[u8]) -> Result<()> {
+        self.control.packet_id = self
+            .control
+            .packet_id
+            .checked_add(1)
+            .context("UDP packet counter exhausted")?;
+        self.socket
+            .send_with_ctrl(&to_address(target), &self.control, payload)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+        loop {
+            std::future::poll_fn(|cx| self.socket.poll_recv_ready(cx)).await?;
+            let mut buffer = vec![0; 65_536];
+            let (size, _, _, control) = self.socket.recv_with_ctrl(&mut buffer).await?;
+            if let Some(control) = control {
+                if control.client_session_id != self.control.client_session_id {
+                    continue;
+                }
+                if !self.replay.contains_key(&control.server_session_id) && self.replay.len() == 8 {
+                    continue;
+                }
+                if !self
+                    .replay
+                    .entry(control.server_session_id)
+                    .or_default()
+                    .accept(control.packet_id)
+                {
+                    continue;
+                }
+            }
+            buffer.truncate(size);
+            return Ok(buffer);
+        }
+    }
+}
+
+fn random_session() -> Result<u64> {
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut id = [0; 8];
+    SystemRandom::new()
+        .fill(&mut id)
+        .map_err(|_| anyhow::anyhow!("UDP session randomness unavailable"))?;
+    Ok(u64::from_be_bytes(id))
+}
+
+fn to_address(target: &Destination) -> Address {
+    match &target.host {
+        Host::Ip(ip) => Address::SocketAddress(SocketAddr::new(*ip, target.port)),
+        Host::Domain(host) => Address::DomainNameAddress(host.clone(), target.port),
+    }
+}
+
+fn cipher_kind(cipher: &str) -> Result<CipherKind> {
+    match cipher {
+        "aes-128-gcm"
+        | "aes-256-gcm"
+        | "chacha20-ietf-poly1305"
+        | "2022-blake3-aes-128-gcm"
+        | "2022-blake3-aes-256-gcm" => cipher
+            .parse()
+            .ok()
+            .context("configured Shadowsocks cipher is unavailable"),
+        _ => bail!("unsupported Shadowsocks cipher"),
+    }
+}
+
+fn from_address(address: Address) -> Destination {
+    match address {
+        Address::SocketAddress(addr) => Destination {
+            host: Host::Ip(addr.ip()),
+            port: addr.port(),
+        },
+        Address::DomainNameAddress(host, port) => Destination {
+            host: Host::Domain(host),
+            port,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PacketWindow;
+
+    #[test]
+    fn datagram_window_accepts_reordering_and_rejects_replays() {
+        let mut window = PacketWindow::default();
+        assert!(window.accept(4));
+        assert!(window.accept(2));
+        assert!(!window.accept(4));
+        assert!(!window.accept(2));
+        assert!(window.accept(132));
+        assert!(!window.accept(4));
+        assert!(window.accept(5));
+    }
+}

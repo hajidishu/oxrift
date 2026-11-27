@@ -1,0 +1,221 @@
+use std::{
+    net::IpAddr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, ensure};
+use proxy_config::Protocol;
+use proxy_core::{
+    Stream,
+    protocol::{shadowsocks, socks5, vless},
+    relay::{self, BufferBudget},
+    routing::Router,
+    transport::Ingress,
+    users::Users,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UdpSocket,
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::timeout,
+};
+use tokio_util::sync::CancellationToken;
+
+pub struct Shared {
+    pub permits: Arc<Semaphore>,
+    pub handshakes: Arc<Semaphore>,
+    pub budget: BufferBudget,
+    pub handshake: Duration,
+    pub connect: Duration,
+    pub idle: Duration,
+    pub shutdown: CancellationToken,
+    pub debug: bool,
+}
+
+pub struct NodeState {
+    pub name: String,
+    pub protocol: Protocol,
+    pub ingress: Ingress,
+    pub users: Arc<Users>,
+    pub router: Arc<Router>,
+    pub shadowsocks: Option<shadowsocks::Server>,
+    pub staleness: Option<(Arc<Mutex<Instant>>, Duration)>,
+}
+
+impl NodeState {
+    pub fn local(
+        name: String,
+        protocol: Protocol,
+        ingress: Ingress,
+        users: Arc<Users>,
+        router: Arc<Router>,
+    ) -> Self {
+        Self {
+            name,
+            protocol,
+            ingress,
+            users,
+            router,
+            shadowsocks: None,
+            staleness: None,
+        }
+    }
+}
+
+pub async fn connection(
+    node: Arc<NodeState>,
+    shared: Arc<Shared>,
+    mut stream: Stream,
+    address: IpAddr,
+    cancellation: CancellationToken,
+    _permit: OwnedSemaphorePermit,
+) -> Result<()> {
+    if let Some((updated, limit)) = &node.staleness {
+        ensure!(
+            updated.lock().expect("staleness lock poisoned").elapsed() <= *limit,
+            "panel user data is stale"
+        );
+    }
+    match node.protocol {
+        Protocol::Socks5 => {
+            let destination = match timeout(shared.handshake, socks5::request(&mut stream))
+                .await??
+            {
+                socks5::Request::Connect(destination) => destination,
+                socks5::Request::Associate => {
+                    return super::socks_udp::serve(stream, address, node, shared, cancellation)
+                        .await;
+                }
+            };
+            let connection = timeout(
+                shared.connect,
+                node.router.connect(&node.name, &destination),
+            )
+            .await;
+            let mut target = match connection {
+                Ok(Ok(target)) => target,
+                Ok(Err(error)) => {
+                    socks5::respond(&mut stream, 5).await?;
+                    return Err(error.context("SOCKS5 outbound connection"));
+                }
+                Err(error) => {
+                    socks5::respond(&mut stream, 5).await?;
+                    return Err(error).context("SOCKS5 outbound handshake timeout");
+                }
+            };
+            socks5::respond(&mut stream, 0).await?;
+            tokio::select! {
+                result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+                _ = cancellation.cancelled() => {}
+            }
+        }
+        Protocol::Vless => {
+            let request = timeout(shared.handshake, vless::read_request(&mut stream)).await??;
+            let session = node.users.connect(request.user, address)?;
+            match request.command {
+                vless::Command::Tcp => {
+                    let destination = request
+                        .destination
+                        .as_ref()
+                        .context("missing VLESS TCP destination")?;
+                    let mut target =
+                        timeout(shared.connect, node.router.connect(&node.name, destination))
+                            .await??;
+                    vless::write_response(&mut stream).await?;
+                    tokio::select! {
+                        result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |flow, count| session.count(flow, count)) => result?,
+                        _ = session.cancel().cancelled() => {}
+                        _ = cancellation.cancelled() => {}
+                    }
+                }
+                vless::Command::Udp => {
+                    let destination = request
+                        .destination
+                        .as_ref()
+                        .context("missing VLESS UDP destination")?;
+                    node.router.validate_direct_udp(&node.name, destination)?;
+                    let socket = timeout(shared.connect, destination.connect_udp()).await??;
+                    vless::write_response(&mut stream).await?;
+                    tokio::select! {
+                        result = udp_relay(stream, socket, shared.idle, &session) => result?,
+                        _ = session.cancel().cancelled() => {}
+                        _ = cancellation.cancelled() => {}
+                    }
+                }
+                vless::Command::Xudp => {
+                    vless::write_response(&mut stream).await?;
+                    tokio::select! {
+                        result = super::xudp::serve(stream, node, shared, session) => result?,
+                        _ = cancellation.cancelled() => {}
+                    }
+                }
+            }
+        }
+        Protocol::Shadowsocks => {
+            let server = node
+                .shadowsocks
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("Shadowsocks listener was not configured"))?;
+            let (mut stream, destination, uid) =
+                timeout(shared.handshake, server.accept(stream)).await??;
+            let session = uid.map(|id| node.users.connect(id, address)).transpose()?;
+            let mut target = timeout(
+                shared.connect,
+                node.router.connect(&node.name, &destination),
+            )
+            .await??;
+            tokio::select! {
+                result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.as_ref().and_then(|session| session.rate()), |flow, count| {
+                    if let Some(session) = &session { session.count(flow, count); }
+                }) => result?,
+                _ = async {
+                    if let Some(session) = &session { session.cancel().cancelled().await; }
+                    else { std::future::pending::<()>().await; }
+                } => {}
+                _ = cancellation.cancelled() => {}
+            }
+        }
+        _ => anyhow::bail!("unsupported inbound protocol"),
+    }
+    Ok(())
+}
+
+async fn udp_relay(
+    stream: Stream,
+    socket: UdpSocket,
+    idle: Duration,
+    stats: &proxy_core::users::Session,
+) -> Result<()> {
+    use relay::Flow;
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let pull = async {
+        let mut buffer = vec![0; 65535];
+        loop {
+            let size = timeout(idle, reader.read_u16()).await?? as usize;
+            timeout(idle, reader.read_exact(&mut buffer[..size])).await??;
+            if let Some(rate) = stats.rate() {
+                rate.wait(size).await;
+            }
+            stats.count(Flow::Upload, socket.send(&buffer[..size]).await?);
+        }
+        #[allow(unreachable_code)]
+        Ok::<(), anyhow::Error>(())
+    };
+    let push = async {
+        let mut buffer = vec![0; 65535];
+        loop {
+            let size = timeout(idle, socket.recv(&mut buffer)).await??;
+            if let Some(rate) = stats.rate() {
+                rate.wait(size).await;
+            }
+            writer.write_u16(size as u16).await?;
+            writer.write_all(&buffer[..size]).await?;
+            writer.flush().await?;
+            stats.count(Flow::Download, size);
+        }
+        #[allow(unreachable_code)]
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! { result = pull => result, result = push => result }
+}

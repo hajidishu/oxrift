@@ -1,0 +1,15 @@
+[package]
+name = "panel-adapters"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+proxy-config = { path = "../proxy-config" }
+proxy-core = { path = "../proxy-core" }
+reqwest.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

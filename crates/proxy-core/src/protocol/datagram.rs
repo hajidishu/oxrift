@@ -1,0 +1,68 @@
+use anyhow::{Result, ensure};
+use bytes::{Buf, BytesMut};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UdpSocket,
+};
+
+use crate::{
+    Stream,
+    protocol::{Destination, shadowsocks},
+};
+
+pub enum DatagramLink {
+    Direct(UdpSocket),
+    Vless { stream: Stream, input: BytesMut },
+    Shadowsocks(Box<shadowsocks::UdpClient>),
+}
+
+impl DatagramLink {
+    pub async fn send(&mut self, destination: &Destination, data: &[u8]) -> Result<()> {
+        match self {
+            Self::Direct(socket) => {
+                socket.send(data).await?;
+            }
+            Self::Vless { stream, .. } => {
+                stream.write_u16(data.len().try_into()?).await?;
+                stream.write_all(data).await?;
+                stream.flush().await?;
+            }
+            Self::Shadowsocks(socket) => socket.send(destination, data).await?,
+        }
+        Ok(())
+    }
+
+    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+        match self {
+            Self::Direct(socket) => loop {
+                socket.readable().await?;
+                let mut buffer = vec![0; 65_536];
+                match socket.try_recv(&mut buffer) {
+                    Ok(size) => {
+                        buffer.truncate(size);
+                        return Ok(buffer);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(error) => return Err(error.into()),
+                }
+            },
+            Self::Vless { stream, input } => loop {
+                if input.len() >= 2 {
+                    let length = u16::from_be_bytes([input[0], input[1]]) as usize;
+                    if input.len() >= length + 2 {
+                        input.advance(2);
+                        return Ok(input.split_to(length).to_vec());
+                    }
+                    input.reserve(length + 2 - input.len());
+                } else {
+                    input.reserve(2);
+                }
+                ensure!(
+                    stream.read_buf(input).await? != 0,
+                    "VLESS datagram stream closed"
+                );
+            },
+            Self::Shadowsocks(socket) => socket.receive().await,
+        }
+    }
+}

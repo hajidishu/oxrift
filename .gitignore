@@ -1,0 +1,9 @@
+/target/
+/benchmarks/
+/docs/benchmarking.md
+/.local/
+/.env
+/.env.*
+*.log
+*.pem
+*.key

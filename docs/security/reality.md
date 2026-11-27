@@ -1,0 +1,43 @@
+# REALITY
+
+REALITY 配置放在入站或出站的 `security` 下，`type` 填写 `reality`。VLESS 可搭配 [RAW](../transports/raw.md)、[gRPC](../transports/grpc.md) 或 [XHTTP 的 HTTP/2 模式](../transports/xhttp.md#http-版本)。
+
+## 入站
+
+```yaml
+security:
+  type: reality
+  target: "www.example.net:443"
+  server_names: ["www.example.net"]
+  private_key:
+    env: REALITY_PRIVATE_KEY
+  short_ids: ["0123456789abcdef"]
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `target` | 必填。握手目标地址，格式为 `主机:端口`。 |
+| `server_names` | 必填。允许客户端使用的服务器名称列表。 |
+| `private_key` | 必填。REALITY 私钥的 `env` 或 `file` 引用。 |
+| `short_ids` | 必填。短 ID 列表。每项至多 16 个十六进制字符，长度为偶数。 |
+
+## 出站
+
+```yaml
+security:
+  type: reality
+  server_name: "www.example.net"
+  public_key:
+    env: REALITY_PUBLIC_KEY
+  short_id: "0123456789abcdef"
+  fingerprint: rustls
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `server_name` | 必填。填写入站 `server_names` 中的一项。 |
+| `public_key` | 必填。填写服务端公钥或对应的 `env`、`file` 引用。 |
+| `short_id` | 必填。填写入站 `short_ids` 中的一项。 |
+| `fingerprint` | 可选。TLS ClientHello 模板，初始版本使用 `rustls`。 |
+
+握手字段见 [REALITY 上游示例](https://github.com/XTLS/REALITY)。

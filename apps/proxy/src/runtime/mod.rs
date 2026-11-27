@@ -1,0 +1,260 @@
+mod connections;
+mod datagrams;
+mod listeners;
+mod managed;
+mod socks_udp;
+mod xudp;
+
+use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
+
+use anyhow::{Context, Result, ensure};
+use panel_adapters::V2Node;
+use proxy_config::{Config, Inbound, LocalNodes, Protocol, Security, Transport};
+use proxy_core::{
+    relay::BufferBudget,
+    routing::Router,
+    transport::Ingress,
+    users::{UserSpec, Users},
+};
+use tokio::sync::{Semaphore, watch};
+use tokio_util::sync::CancellationToken;
+
+use self::connections::{NodeState, Shared};
+
+pub struct Prepared {
+    shared: Arc<Shared>,
+    local: Vec<(SocketAddr, Arc<NodeState>)>,
+    panels: Vec<managed::Binding>,
+}
+
+pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepared> {
+    let limits = &config.limits;
+    let duration = |value: &Option<String>, default| {
+        value
+            .as_deref()
+            .map_or(Ok(default), proxy_config::parse_duration)
+    };
+    let max_connections = limits.max_connections.unwrap_or(65536);
+    ensure!(
+        max_connections > 0 && max_connections <= Semaphore::MAX_PERMITS,
+        "invalid connection capacity"
+    );
+    let budget = limits
+        .relay_buffer_budget
+        .as_deref()
+        .map_or(Ok(128 * 1024 * 1024), parse_bytes)?;
+    let shared = Arc::new(Shared {
+        permits: Arc::new(Semaphore::new(max_connections)),
+        handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
+        budget: BufferBudget::new(budget),
+        handshake: duration(&limits.handshake_timeout, Duration::from_secs(5))?,
+        connect: duration(&limits.connect_timeout, Duration::from_secs(5))?,
+        idle: duration(&limits.idle_timeout, Duration::from_secs(300))?,
+        shutdown: CancellationToken::new(),
+        debug: matches!(config.logging.level.as_deref(), Some("debug" | "trace")),
+    });
+    if let Some(level) = config.logging.level.as_deref() {
+        ensure!(
+            matches!(level, "error" | "warn" | "info" | "debug" | "trace"),
+            "invalid logging.level"
+        );
+    }
+    let router = Arc::new(Router::new(config.routing, config.outbounds, base)?);
+    let mut local = Vec::new();
+    for (name, spec) in config.inbounds.into_iter().chain(manual.nodes) {
+        let listen = spec.listen;
+        let node = prepare_local(name, spec, &manual.user_sets, Arc::clone(&router), base)?;
+        local.push((listen, Arc::new(node)));
+    }
+    let mut panels = Vec::new();
+    for (name, binding) in config.v2node {
+        let panel = Arc::new(
+            V2Node::new(&binding.url, binding.token.read(base)?)
+                .with_context(|| format!("panel {name}"))?,
+        );
+        let max_staleness = duration(&binding.max_user_staleness, Duration::from_secs(30 * 60))?;
+        for id in binding.node_ids {
+            panels.push(managed::Binding {
+                name: format!("v2node/{name}/{id}"),
+                adapter: panel.clone(),
+                id,
+                max_staleness,
+            });
+        }
+    }
+    Ok(Prepared {
+        shared,
+        local,
+        panels,
+    })
+}
+
+fn prepare_local(
+    name: String,
+    spec: Inbound,
+    groups: &BTreeMap<String, BTreeMap<String, proxy_config::LocalUser>>,
+    router: Arc<Router>,
+    base: &Path,
+) -> Result<NodeState> {
+    let users = Arc::new(Users::default());
+    let mut shadowsocks = None;
+    match spec.protocol {
+        Protocol::Socks5 => ensure!(
+            spec.user_set.is_none() && spec.listen.ip().is_loopback(),
+            "SOCKS5 no-auth listener must use a loopback address"
+        ),
+        Protocol::Vless => {
+            let group = spec
+                .user_set
+                .as_deref()
+                .and_then(|key| groups.get(key))
+                .context("VLESS user_set is required")?;
+            let users_to_load = group
+                .values()
+                .enumerate()
+                .map(|(i, user)| {
+                    ensure!(user.flow.is_none(), "VLESS Vision is not implemented");
+                    let uuid = user
+                        .uuid
+                        .as_ref()
+                        .context("missing user UUID")?
+                        .read(base)?
+                        .parse()
+                        .context("invalid user UUID")?;
+                    let speed_limit = user.speed_limit.as_deref().map_or(Ok(0), parse_speed)?;
+                    Ok(UserSpec {
+                        uid: 1 + i as u64,
+                        uuid,
+                        speed_limit,
+                        device_limit: user.device_limit.unwrap_or(0),
+                    })
+                })
+                .collect::<Result<_>>()?;
+            users.replace(users_to_load)?;
+        }
+        Protocol::Shadowsocks => {
+            ensure!(
+                matches!(spec.transport, Transport::Raw) && matches!(spec.security, Security::None),
+                "Shadowsocks uses its native transport and encryption"
+            );
+            let cipher = spec
+                .cipher
+                .as_deref()
+                .context("Shadowsocks cipher is required")?;
+            let secret = if cipher.starts_with("2022-") {
+                spec.server_key.as_ref()
+            } else {
+                spec.password.as_ref()
+            };
+            let password = secret
+                .context("Shadowsocks server credentials are required")?
+                .read(base)?;
+            let mut keys = Vec::new();
+            let mut specs = Vec::new();
+            if let Some(name) = &spec.user_set {
+                for (i, user) in groups
+                    .get(name)
+                    .context("unknown Shadowsocks user_set")?
+                    .values()
+                    .enumerate()
+                {
+                    let uid = i as u64 + 1;
+                    keys.push((
+                        proxy_core::users::synthetic_uid(uid),
+                        user.key
+                            .as_ref()
+                            .context("Shadowsocks user key is required")?
+                            .read(base)?,
+                    ));
+                    specs.push(UserSpec {
+                        uid,
+                        uuid: proxy_core::users::synthetic_uid(uid),
+                        speed_limit: user.speed_limit.as_deref().map_or(Ok(0), parse_speed)?,
+                        device_limit: user.device_limit.unwrap_or(0),
+                    });
+                }
+            }
+            ensure!(
+                !cipher.starts_with("2022-") || !keys.is_empty(),
+                "Shadowsocks 2022 needs a user_set"
+            );
+            users.replace(specs)?;
+            shadowsocks = Some(proxy_core::protocol::shadowsocks::Server::new(
+                spec.listen,
+                cipher,
+                password,
+                keys,
+            )?);
+        }
+        _ => anyhow::bail!("unsupported inbound protocol"),
+    }
+    let ingress = Ingress::new(spec.transport, &spec.security, base)?;
+    let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
+    state.shadowsocks = shadowsocks;
+    Ok(state)
+}
+
+fn parse_bytes(text: &str) -> Result<usize> {
+    let index = text
+        .find(|character: char| !character.is_ascii_digit())
+        .context("buffer budget needs a unit")?;
+    let n: usize = text[..index].parse()?;
+    let multiplier = match &text[index..] {
+        "KiB" => 1024,
+        "MiB" => 1024 * 1024,
+        "GiB" => 1024 * 1024 * 1024,
+        _ => anyhow::bail!("invalid buffer budget unit"),
+    };
+    let bytes = n
+        .checked_mul(multiplier)
+        .context("buffer budget overflow")?;
+    ensure!(
+        (16 * 1024..=Semaphore::MAX_PERMITS).contains(&bytes),
+        "invalid relay buffer budget"
+    );
+    Ok(bytes)
+}
+
+fn parse_speed(text: &str) -> Result<u32> {
+    Ok(text
+        .strip_suffix("Mbps")
+        .context("speed_limit expects Mbps")?
+        .parse()?)
+}
+
+pub async fn run(prepared: Prepared) -> Result<()> {
+    let mut tasks = Vec::new();
+    for (addr, node) in prepared.local {
+        let listener = tokio::net::TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("bind {}", node.name))?;
+        if let Some(server) = &node.shadowsocks {
+            let udp = server
+                .bind_udp()
+                .await
+                .with_context(|| format!("bind {} UDP", node.name))?;
+            tasks.push(tokio::spawn(datagrams::serve(
+                udp,
+                node.clone(),
+                prepared.shared.clone(),
+                prepared.shared.shutdown.child_token(),
+            )));
+        }
+        let (_updates, state) = watch::channel(node);
+        tasks.push(tokio::spawn(listeners::serve(
+            listener,
+            state,
+            prepared.shared.clone(),
+            prepared.shared.shutdown.child_token(),
+        )));
+    }
+    for binding in prepared.panels {
+        tasks.push(tokio::spawn(managed::run(binding, prepared.shared.clone())));
+    }
+    tokio::signal::ctrl_c().await?;
+    prepared.shared.shutdown.cancel();
+    for task in tasks {
+        let _ = task.await;
+    }
+    Ok(())
+}

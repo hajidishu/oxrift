@@ -1,0 +1,406 @@
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use proxy_config::Transport;
+use proxy_core::users::UserSpec;
+use reqwest::{Client, Method, Response, StatusCode, Url, header};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+use crate::{Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, PemIdentity, Update};
+
+const MAX_BODY: usize = 16 * 1024 * 1024;
+
+pub struct V2Node {
+    base: Url,
+    token: String,
+    client: Client,
+}
+
+impl V2Node {
+    pub fn new(url: &str, token: String) -> Result<Self> {
+        let base = Url::parse(url).context("invalid panel URL")?;
+        let local = base.host_str().is_some_and(|host| {
+            host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        });
+        ensure!(
+            base.scheme() == "https" || local && base.scheme() == "http",
+            "panel URL requires HTTPS"
+        );
+        ensure!(
+            base.username().is_empty()
+                && base.password().is_none()
+                && base.query().is_none()
+                && base.fragment().is_none(),
+            "panel URL contains authentication or extra components"
+        );
+        ensure!(!token.is_empty(), "panel token is empty");
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()?;
+        Ok(Self {
+            base,
+            token,
+            client,
+        })
+    }
+
+    fn request(&self, id: u64, method: Method, path: &str) -> Result<reqwest::RequestBuilder> {
+        let id = id.to_string();
+        Ok(self.client.request(method, self.base.join(path)?).query(&[
+            ("token", self.token.as_str()),
+            ("node_type", "v2node"),
+            ("node_id", id.as_str()),
+        ]))
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        id: u64,
+        path: &str,
+        etag: Option<&str>,
+        msgpack: bool,
+    ) -> Result<Update<T>> {
+        let mut request = self.request(id, Method::GET, path)?;
+        if let Some(tag) = etag {
+            request = request.header(header::IF_NONE_MATCH, tag);
+        }
+        if msgpack {
+            request = request.header("X-Response-Format", "msgpack");
+        }
+        let response = request.send().await.map_err(reqwest::Error::without_url)?;
+        if response.status() == StatusCode::NOT_MODIFIED {
+            ensure!(etag.is_some(), "unexpected panel 304");
+            return Ok(Update::Unchanged);
+        }
+        ensure!(
+            response.status().is_success(),
+            "panel returned HTTP {}",
+            response.status()
+        );
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(|tag| tag.trim_matches('"').to_owned());
+        let is_msgpack = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("msgpack"));
+        let body = read_body(response).await?;
+        let value = if is_msgpack {
+            rmp_serde::from_slice(&body).context("invalid panel MessagePack")?
+        } else {
+            let data: Value = serde_json::from_slice(&body).context("invalid panel JSON")?;
+            ensure!(
+                data.get("status").and_then(Value::as_str) != Some("fail"),
+                "panel refused the node request"
+            );
+            serde_json::from_value(data).context("invalid panel response shape")?
+        };
+        Ok(Update::Changed { value, etag })
+    }
+
+    async fn post<T: Serialize>(&self, id: u64, path: &str, value: &T) -> Result<()> {
+        let response = self
+            .request(id, Method::POST, path)?
+            .json(value)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        ensure!(
+            response.status().is_success(),
+            "panel report HTTP {}",
+            response.status()
+        );
+        let response: Value = serde_json::from_slice(&read_body(response).await?)
+            .context("invalid report acknowledgement")?;
+        ensure!(
+            response.get("data").and_then(Value::as_bool) == Some(true),
+            "panel report was not acknowledged"
+        );
+        Ok(())
+    }
+}
+
+const CONFIG: &str = "/api/v2/server/config";
+const USERS: &str = "/api/v1/server/UniProxy/user";
+const TRAFFIC: &str = "/api/v1/server/UniProxy/push";
+const ONLINE: &str = "/api/v1/server/UniProxy/alive";
+
+impl Panel for V2Node {
+    fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
+        Box::pin(async move {
+            match self.get::<NodeResponse>(id, CONFIG, etag, false).await? {
+                Update::Unchanged => Ok(Update::Unchanged),
+                Update::Changed { value, etag } => Ok(Update::Changed {
+                    value: value.decode()?,
+                    etag,
+                }),
+            }
+        })
+    }
+
+    fn users<'a>(
+        &'a self,
+        id: u64,
+        etag: Option<&'a str>,
+    ) -> PanelFuture<'a, Update<Vec<UserSpec>>> {
+        Box::pin(async move {
+            match self.get::<UserResponse>(id, USERS, etag, true).await? {
+                Update::Unchanged => Ok(Update::Unchanged),
+                Update::Changed { value, etag } => {
+                    let users = value
+                        .users
+                        .into_iter()
+                        .map(|user| {
+                            Ok(UserSpec {
+                                uid: user.id,
+                                uuid: user.uuid.parse().context("invalid panel user UUID")?,
+                                speed_limit: user.speed_limit.unwrap_or(0),
+                                device_limit: user.device_limit.unwrap_or(0),
+                            })
+                        })
+                        .collect::<Result<_>>()?;
+                    Ok(Update::Changed { value: users, etag })
+                }
+            }
+        })
+    }
+
+    fn traffic<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, [u64; 2]>) -> PanelFuture<'a, ()> {
+        Box::pin(async move { self.post(id, TRAFFIC, data).await })
+    }
+
+    fn online<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()> {
+        Box::pin(async move {
+            let data: BTreeMap<_, Vec<_>> = data
+                .iter()
+                .map(|(uid, ips)| (uid, ips.iter().map(|ip| format!("{ip}_{id}")).collect()))
+                .collect();
+            self.post(id, ONLINE, &data).await
+        })
+    }
+}
+
+async fn read_body(mut response: Response) -> Result<Vec<u8>> {
+    let mut data = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)?
+    {
+        ensure!(
+            data.len() + chunk.len() <= MAX_BODY,
+            "panel response too large"
+        );
+        data.extend(chunk);
+    }
+    Ok(data)
+}
+
+#[derive(Deserialize)]
+struct UserResponse {
+    users: Vec<RemoteUser>,
+}
+
+#[derive(Deserialize)]
+struct RemoteUser {
+    id: u64,
+    uuid: String,
+    speed_limit: Option<u32>,
+    device_limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct NodeResponse {
+    protocol: String,
+    cipher: Option<String>,
+    server_key: Option<String>,
+    server_port: u16,
+    listen_ip: Option<String>,
+    network: Option<String>,
+    #[serde(default)]
+    network_settings: Value,
+    tls: Option<u8>,
+    #[serde(default)]
+    tls_settings: Value,
+    flow: Option<String>,
+    encryption: Option<String>,
+    #[serde(default)]
+    routes: Vec<Value>,
+    base_config: BaseConfig,
+}
+
+#[derive(Deserialize)]
+struct BaseConfig {
+    pull_interval: u64,
+    push_interval: u64,
+    #[serde(default)]
+    node_report_min_traffic: u64,
+}
+
+impl NodeResponse {
+    fn decode(self) -> Result<Node> {
+        let protocol = match self.protocol.as_str() {
+            "vless" => NodeProtocol::Vless,
+            "shadowsocks" => {
+                let cipher = self
+                    .cipher
+                    .filter(|cipher| {
+                        matches!(
+                            cipher.as_str(),
+                            "2022-blake3-aes-128-gcm" | "2022-blake3-aes-256-gcm"
+                        )
+                    })
+                    .context("managed Shadowsocks requires an AEAD-2022 AES cipher")?;
+                NodeProtocol::Shadowsocks2022 {
+                    cipher,
+                    server_key: self.server_key.context("missing Shadowsocks server key")?,
+                }
+            }
+            _ => bail!("unsupported managed node protocol"),
+        };
+        ensure!(
+            self.flow.as_deref().is_none_or(str::is_empty),
+            "managed VLESS Vision is not implemented"
+        );
+        ensure!(
+            self.encryption
+                .as_deref()
+                .is_none_or(|value| value.is_empty() || value == "none"),
+            "managed VLESS encryption is not implemented"
+        );
+        ensure!(
+            self.routes.is_empty(),
+            "managed routing rules are not implemented"
+        );
+        ensure!(self.server_port > 0, "managed listener port is zero");
+        ensure!(
+            self.base_config.pull_interval > 0 && self.base_config.push_interval > 0,
+            "panel interval is zero"
+        );
+        let path = || {
+            self.network_settings
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or("/")
+                .to_owned()
+        };
+        let transport = match self.network.as_deref().unwrap_or("tcp") {
+            "tcp" | "raw" | "" => Transport::Raw,
+            "ws" | "websocket" => Transport::Ws {
+                path: path(),
+                host: None,
+            },
+            "h2" | "http" => Transport::H2 {
+                path: path(),
+                hosts: Vec::new(),
+            },
+            "grpc" => {
+                let service_name = self
+                    .network_settings
+                    .get("serviceName")
+                    .or_else(|| self.network_settings.get("service_name"))
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .context("managed gRPC service name is missing")?;
+                Transport::Grpc {
+                    service_name: service_name.to_owned(),
+                    authority: None,
+                }
+            }
+            other => bail!("unsupported managed transport {other}"),
+        };
+        let security = match self.tls.unwrap_or(0) {
+            0 => NodeSecurity::None,
+            1 => {
+                let certificate = self
+                    .tls_settings
+                    .get("tls_cert")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .context("managed TLS certificate PEM is missing")?;
+                let private_key = self
+                    .tls_settings
+                    .get("tls_key")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .context("managed TLS private key PEM is missing")?;
+                NodeSecurity::Tls(PemIdentity {
+                    certificate: certificate.to_owned(),
+                    private_key: private_key.to_owned(),
+                })
+            }
+            2 => decode_reality(&self.tls_settings)?,
+            _ => bail!("invalid managed security type"),
+        };
+        ensure!(
+            !matches!(transport, Transport::H2 { .. }) || matches!(security, NodeSecurity::Tls(_)),
+            "managed HTTP/2 requires TLS"
+        );
+        ensure!(
+            !matches!(protocol, NodeProtocol::Shadowsocks2022 { .. })
+                || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::None),
+            "Shadowsocks uses its native transport and encryption"
+        );
+        Ok(Node {
+            listen: SocketAddr::new(
+                self.listen_ip
+                    .as_deref()
+                    .filter(|ip| !ip.is_empty())
+                    .map::<Result<IpAddr>, _>(|ip| ip.parse().context("invalid panel listen_ip"))
+                    .transpose()?
+                    .unwrap_or_else(|| Ipv4Addr::UNSPECIFIED.into()),
+                self.server_port,
+            ),
+            transport,
+            security,
+            protocol,
+            pull_interval: Duration::from_secs(self.base_config.pull_interval),
+            push_interval: Duration::from_secs(self.base_config.push_interval),
+            report_min_bytes: self
+                .base_config
+                .node_report_min_traffic
+                .saturating_mul(1000),
+        })
+    }
+}
+
+fn decode_reality(settings: &Value) -> Result<NodeSecurity> {
+    let text = |name: &str| settings.get(name).and_then(Value::as_str);
+    let list = |plural: &str, singular: &str| -> Result<Vec<String>> {
+        match settings.get(plural) {
+            Some(values) if !values.is_null() => {
+                serde_json::from_value(values.clone()).context("invalid managed REALITY list")
+            }
+            _ => Ok(text(singular).map(str::to_owned).into_iter().collect()),
+        }
+    };
+    let mut target = text("target")
+        .or_else(|| text("dest"))
+        .filter(|name| !name.is_empty())
+        .context("missing managed REALITY target")?
+        .to_owned();
+    if !target.contains(':') {
+        let port = settings
+            .get("server_port")
+            .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
+            .unwrap_or(443);
+        target = format!("{target}:{port}");
+    }
+    Ok(NodeSecurity::Reality {
+        target,
+        server_names: list("server_names", "server_name")?,
+        private_key: text("private_key")
+            .context("missing managed REALITY private key")?
+            .to_owned(),
+        short_ids: list("short_ids", "short_id")?,
+    })
+}

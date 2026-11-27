@@ -1,0 +1,58 @@
+# Oxrift development guide
+
+## Project scope
+
+- Oxrift is a Rust proxy core and a single executable with `client` and `server` modes. Share protocol, transport, routing, and relay code between the two modes.
+- Keep native configuration in YAML 1.2. The public field names and examples live in [the configuration reference](docs/configuration.md). Update the reference in the same change as any configuration behavior.
+- Use `D:\daidajian\shuv2b` as a read-only API compatibility reference. Make Oxrift changes in this workspace.
+
+## Code layout
+
+Use a Cargo workspace. Create directories as their responsibilities take shape.
+
+| Location | Responsibility |
+| --- | --- |
+| `apps/proxy/src/` | Program entry point, commands, and client and server startup and shutdown. |
+| `crates/proxy-core/src/protocol/` | Wire formats, handshake, and protocol behavior. Give each protocol its own module. |
+| `crates/proxy-core/src/transport/` | Shared network and transport handling. |
+| `crates/proxy-core/src/relay/` | Bidirectional forwarding, buffer budgets, backpressure, and connection cleanup. |
+| `crates/proxy-core/src/routing/` | Rule matching and outbound selection. |
+| `crates/proxy-core/src/dns/` | Name resolution and DNS upstream selection. |
+| `crates/proxy-core/src/users/` | Authentication, session ownership, and per-user limits. |
+| `crates/proxy-config/src/` | Configuration schema, sources, validation, and reload. |
+| `crates/panel-adapters/src/` | Panel lifecycle contracts and interface-specific adapters, starting with `v2node/`. |
+
+- Name files and directories for their responsibility. Keep related code together and split it when it starts to change for separate reasons. Use names such as `user_sync` and `traffic_report`.
+- Keep entry points small. Assemble the application there, validate input at the boundary, and pass typed settings to the core. Keep YAML, subscription formats, and panel HTTP responses in their respective adapters.
+- Prefer direct control flow, descriptive names, small public APIs, and shared code where the behavior is genuinely shared. Comment on protocol constraints, accounting semantics, and lifecycle decisions. Use `rustfmt` and `clippy`.
+- Give connections and background tasks an owner, a cancellation path, and a cleanup path. Keep queues bounded. Review allocations, shared locks, and buffer retention on the forwarding path.
+
+## Configuration and panel behavior
+
+- Version the native schema with `schema_version`. Use `snake_case`, stable names for references, ordered lists for rules, and explicit units. Report unknown fields, duplicate keys, invalid references, and unsupported combinations with the source and field path.
+- Use named proxy and rule providers. Providers supply the content allowed by their declared types. Validate complete updates before activation and retain the last valid snapshot on refresh failure.
+- Name top-level panel binding sections after their interfaces. Use `v2node` for the V2Node interface. Each binding supplies a URL, a token reference, and assigned `node_ids`. The `shuv2b` node API looks up one ID at a time. Load runtime node settings and users from the panel. Put manually managed nodes in the optional `local_nodes_file`.
+- Select the adapter by interface in the configuration and application layers. Keep node synchronization and reporting on shared contracts so adding an interface requires its own configuration and adapter. Keep the core, runtime lifecycle, and accounting independent of V2Node HTTP details and assumptions.
+- Scope configuration snapshots, user state, online reporting, and traffic batches by interface, binding name, and node ID. Use panel-provided intervals. Validate business errors in response bodies, handle `304` separately from an empty list, and apply confirmed user revocations to existing connections as well as new ones.
+- Check listener conflicts across managed and manual nodes. Apply validated settings per node. A failed listener update keeps the previous listener active while user updates proceed independently. Preserve traffic batches until their outcome is known. Replay a batch after confirming it was not applied, or use the panel's idempotency mechanism.
+
+## Protocol interoperability
+
+- Implement proxy protocols from their specifications and observed interoperability behavior. Use other proxy projects as references and test peers. Keep Oxrift's protocol source original.
+- The initial protocol scope is VLESS and Shadowsocks, with RAW (TCP), gRPC, WebSocket, HTTP/2, TLS, and REALITY where the protocol permits the combination.
+- Model proxy protocol, transport, and transport security as separate settings. Allow supported combinations and validate the full combination before activation. Keep protocol-specific transports and options with the protocol where the wire format requires them.
+- Preserve interoperability in both directions. For supported combinations, verify that independent clients connect to Oxrift servers and that Oxrift clients connect to independent servers. Use reference implementations and record their versions when qualifying changes to handshakes, framing, credentials, or defaults. Account for limitations in a particular peer or version when interpreting results.
+- Preserve existing valid configuration and wire behavior when extending protocol, transport, or security support. Keep compatibility requirements in this guide.
+- Exercise supported combinations against Xray, Mihomo, and sing-box where the peer exposes that combination. Use the Linux test host for comparable benchmarks that track per-connection memory, error rates, and p99 latency under many users.
+
+## Documentation
+
+- Keep project documentation in `docs/`. Use English for this guide and clear, practical language for user-facing documentation.
+- Follow Mihomo's documentation structure for configuration topics. Start with a small working example, then explain each field, its required status or default, and any behavior users need to operate it.
+- Keep the main configuration page focused on global settings and links. Give DNS and routing their own pages. Give inbounds and outbounds a common-fields page for each direction and a page for each protocol. Give reusable transports and security types their own pages. Keep XHTTP variants on the XHTTP page and protocol-specific settings on the relevant protocol page.
+- Write for someone configuring or maintaining Oxrift. Record settled requirements as project guidance and keep user-facing pages focused on the product.
+
+## Git and local testing
+
+- Commit each verified implementation step separately.
+- Keep test scripts, fixtures, test reports, logs, credentials, and generated keys in ignored local paths or outside the worktree. Stage only files intended for publication.

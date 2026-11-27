@@ -1,0 +1,10 @@
+# 安全设置
+
+`security` 选择连接的外层安全方式，放在入站或出站条目中。TLS 与 REALITY 分别通过 `security.type` 选择。代理协议自带的认证与加密字段见相应协议页。
+
+| `type` | 页面 |
+| --- | --- |
+| `tls` | [TLS](tls.md) |
+| `reality` | [REALITY](reality.md) |
+
+省略 `security` 表示没有额外的外层安全设置。是否允许省略，以及可与哪种传输搭配，见[传输配置](../transports/README.md)和对应协议页。

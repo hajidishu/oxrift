@@ -1,0 +1,213 @@
+use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub schema_version: u32,
+    pub mode: Mode,
+    #[serde(default)]
+    pub inbounds: BTreeMap<String, Inbound>,
+    #[serde(default)]
+    pub outbounds: BTreeMap<String, Outbound>,
+    #[serde(default)]
+    pub v2node: BTreeMap<String, PanelBinding>,
+    pub local_nodes_file: Option<PathBuf>,
+    pub routing: Option<Routing>,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub logging: Logging,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Client,
+    Server,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Logging {
+    pub level: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub max_connections: Option<usize>,
+    pub handshake_timeout: Option<String>,
+    pub connect_timeout: Option<String>,
+    pub idle_timeout: Option<String>,
+    pub relay_buffer_budget: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelBinding {
+    pub url: String,
+    pub token: SecretReference,
+    pub node_ids: Vec<u64>,
+    pub max_user_staleness: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum SecretReference {
+    Env { env: String },
+    File { file: PathBuf },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum SecretValue {
+    Literal(String),
+    Reference(SecretReference),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    Socks5,
+    Vless,
+    Shadowsocks,
+    Direct,
+    Reject,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inbound {
+    pub protocol: Protocol,
+    pub listen: SocketAddr,
+    pub user_set: Option<String>,
+    pub cipher: Option<String>,
+    pub password: Option<SecretValue>,
+    pub server_key: Option<SecretValue>,
+    #[serde(default)]
+    pub transport: Transport,
+    #[serde(default)]
+    pub security: Security,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Outbound {
+    pub protocol: Protocol,
+    pub server: Option<String>,
+    pub port: Option<u16>,
+    pub uuid: Option<SecretValue>,
+    pub flow: Option<String>,
+    pub cipher: Option<String>,
+    pub password: Option<SecretValue>,
+    #[serde(default)]
+    pub transport: Transport,
+    #[serde(default)]
+    pub security: Security,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Transport {
+    #[default]
+    #[serde(alias = "tcp")]
+    Raw,
+    #[serde(alias = "websocket")]
+    Ws {
+        #[serde(default = "root_path")]
+        path: String,
+        host: Option<String>,
+    },
+    H2 {
+        #[serde(default = "root_path")]
+        path: String,
+        #[serde(default)]
+        hosts: Vec<String>,
+    },
+    Grpc {
+        service_name: String,
+        authority: Option<String>,
+    },
+}
+
+fn root_path() -> String {
+    "/".to_owned()
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Security {
+    #[default]
+    None,
+    Tls {
+        server_name: Option<String>,
+        certificate_file: Option<PathBuf>,
+        ca_file: Option<PathBuf>,
+        private_key: Option<SecretReference>,
+        #[serde(default)]
+        alpn: Vec<String>,
+    },
+    Reality {
+        target: Option<String>,
+        #[serde(default)]
+        server_names: Vec<String>,
+        private_key: Option<SecretReference>,
+        #[serde(default)]
+        short_ids: Vec<String>,
+        public_key: Option<SecretValue>,
+        server_name: Option<String>,
+        short_id: Option<String>,
+        fingerprint: Option<String>,
+    },
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalNodes {
+    #[serde(default)]
+    pub nodes: BTreeMap<String, Inbound>,
+    #[serde(default)]
+    pub user_sets: BTreeMap<String, BTreeMap<String, LocalUser>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalUser {
+    pub uuid: Option<SecretValue>,
+    pub key: Option<SecretValue>,
+    pub flow: Option<String>,
+    pub speed_limit: Option<String>,
+    pub device_limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Routing {
+    pub default_outbound: String,
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    #[serde(rename = "match")]
+    pub selector: Selector,
+    pub outbound: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selector {
+    #[serde(default)]
+    pub domains: Vec<String>,
+    #[serde(default)]
+    pub domain_suffixes: Vec<String>,
+    #[serde(default)]
+    pub ip_cidrs: Vec<String>,
+    pub network: Option<String>,
+    #[serde(default)]
+    pub inbounds: Vec<String>,
+}
