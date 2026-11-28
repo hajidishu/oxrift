@@ -17,7 +17,14 @@ impl Bound {
     pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
         match &node.quic {
             Some(config) => Ok(Self::Quic(config.bind(address)?)),
-            None => Ok(Self::Tcp(TcpListener::bind(address).await?)),
+            None => match &node.quic_transport {
+                Some(config) => Ok(Self::Quic(proxy_core::protocol::quic::bind(
+                    address,
+                    Some(config.clone()),
+                    None,
+                )?)),
+                None => Ok(Self::Tcp(TcpListener::bind(address).await?)),
+            },
         }
     }
 
@@ -36,6 +43,9 @@ impl Bound {
     ) {
         match self {
             Self::Tcp(listener) => serve_tcp(listener, state, shared, cancellation).await,
+            Self::Quic(endpoint) if state.borrow().quic_transport.is_some() => {
+                super::quic_transport::serve(endpoint, state, shared, cancellation).await
+            }
             Self::Quic(endpoint) => super::quic::serve(endpoint, state, shared, cancellation).await,
         }
     }

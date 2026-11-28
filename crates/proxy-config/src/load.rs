@@ -152,6 +152,9 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
         (Transport::Ws { .. } | Transport::H2 { .. }, Security::Reality { .. }) => {
             bail!("REALITY requires RAW or gRPC")
         }
+        (Transport::Quic, security) if !matches!(security, Security::Tls { .. }) => {
+            bail!("QUIC transport requires TLS")
+        }
         (Transport::H2 { .. }, Security::None) => bail!("HTTP/2 requires TLS"),
         (Transport::Ws { path, .. } | Transport::H2 { path, .. }, _) => {
             ensure!(path.starts_with('/'), "transport.path must start with /");

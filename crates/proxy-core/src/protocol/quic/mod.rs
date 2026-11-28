@@ -101,7 +101,7 @@ pub fn server_config(
     Ok(config)
 }
 
-fn client_config(
+pub(crate) fn client_config(
     security: &Security,
     server: &str,
     base: &Path,

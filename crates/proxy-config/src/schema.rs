@@ -133,6 +133,7 @@ pub enum Transport {
     #[default]
     #[serde(alias = "tcp")]
     Raw,
+    Quic,
     #[serde(alias = "websocket")]
     Ws {
         #[serde(default = "root_path")]

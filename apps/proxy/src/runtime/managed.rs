@@ -189,7 +189,25 @@ async fn apply(
     router: Arc<Router>,
 ) -> Result<()> {
     let quic = quic::panel_config(&node.protocol, &node.security)?;
-    let ingress = if quic.is_some() {
+    let quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) {
+        ensure!(
+            matches!(
+                node.protocol,
+                NodeProtocol::Vless { .. } | NodeProtocol::Trojan
+            ),
+            "protocol cannot use managed QUIC transport"
+        );
+        let NodeSecurity::Tls(pem) = &node.security else {
+            anyhow::bail!("managed QUIC transport requires TLS");
+        };
+        Some(proxy_core::transport::quic::server_with_pem(
+            &pem.certificate,
+            &pem.private_key,
+        )?)
+    } else {
+        None
+    };
+    let ingress = if quic.is_some() || quic_transport.is_some() {
         None
     } else {
         Some(match &node.security {
@@ -266,6 +284,7 @@ async fn apply(
         protocol,
         ingress,
         quic,
+        quic_transport,
         anytls,
         trojan,
         users: users.clone(),
@@ -275,8 +294,17 @@ async fn apply(
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
     if let Some(current) = running.as_mut().filter(|current| {
-        current.addr == node.listen && current.endpoint.is_some() == state.quic.is_some()
+        current.addr == node.listen
+            && current.endpoint.is_some()
+                == (state.quic.is_some() || state.quic_transport.is_some())
     }) {
+        ensure!(
+            current.state.borrow().quic_transport.is_some() == state.quic_transport.is_some(),
+            "changing the QUIC transport type requires a different listener address or a restart"
+        );
+        if let (Some(endpoint), Some(proposed)) = (&current.endpoint, &state.quic_transport) {
+            endpoint.set_server_config(Some(proposed.clone()));
+        }
         if let (Some(endpoint), Some(proposed)) = (&current.endpoint, &state.quic) {
             let previous = current.state.borrow();
             ensure!(

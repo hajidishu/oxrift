@@ -171,6 +171,11 @@ impl RouteOutbound {
     fn new(config: Outbound, base: &Path) -> Result<Self> {
         proxy_config::validate_layers(&config.transport, &config.security)?;
         ensure!(
+            !matches!(config.transport, Transport::Quic)
+                || matches!(config.protocol, Protocol::Vless | Protocol::Trojan),
+            "protocol cannot use the QUIC transport"
+        );
+        ensure!(
             config.protocol == Protocol::Vless || config.encryption.is_none(),
             "encryption requires VLESS"
         );

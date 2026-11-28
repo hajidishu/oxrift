@@ -1,4 +1,5 @@
 mod http2;
+pub mod quic;
 mod reality;
 pub(crate) mod tls;
 mod websocket;
@@ -93,6 +94,7 @@ impl Ingress {
             Box::new(socket)
         };
         match &self.transport {
+            Transport::Quic => bail!("QUIC transport requires a UDP listener"),
             Transport::Raw => Ok(Incoming::One(stream)),
             Transport::Ws { path, .. } => Ok(Incoming::One(websocket::accept(stream, path).await?)),
             Transport::H2 { .. } | Transport::Grpc { .. } => Ok(Incoming::Multiplexed(
@@ -108,6 +110,7 @@ pub struct Egress {
     tls: Option<tokio_rustls::TlsConnector>,
     server_name: Option<rustls::pki_types::ServerName<'static>>,
     reality: Option<reality::RealityClient>,
+    quic: Option<std::sync::Arc<quic::Client>>,
 }
 
 impl Egress {
@@ -117,7 +120,12 @@ impl Egress {
         server: &str,
         base: &Path,
     ) -> Result<Self> {
-        let (tls, server_name, reality) = if matches!(security, Security::Reality { .. }) {
+        let quic = matches!(transport, Transport::Quic)
+            .then(|| quic::Client::new(security, server, base).map(std::sync::Arc::new))
+            .transpose()?;
+        let (tls, server_name, reality) = if quic.is_some() {
+            (None, None, None)
+        } else if matches!(security, Security::Reality { .. }) {
             (
                 None,
                 None,
@@ -132,10 +140,14 @@ impl Egress {
             tls,
             server_name,
             reality,
+            quic,
         })
     }
 
     pub async fn connect(&self, server: &str, port: u16) -> Result<Stream> {
+        if let Some(quic) = &self.quic {
+            return quic.open(server, port).await;
+        }
         let socket = TcpStream::connect((server, port)).await?;
         socket.set_nodelay(true)?;
         let stream: Stream = if let Some(reality) = &self.reality {
@@ -149,6 +161,7 @@ impl Egress {
             Box::new(socket)
         };
         match &self.transport {
+            Transport::Quic => bail!("QUIC transport was not configured"),
             Transport::Raw => Ok(stream),
             Transport::Ws { path, host } => {
                 websocket::connect(

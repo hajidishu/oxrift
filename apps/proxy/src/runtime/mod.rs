@@ -5,6 +5,7 @@ mod listeners;
 mod managed;
 mod passwords;
 mod quic;
+mod quic_transport;
 mod socks_udp;
 mod stream_udp;
 mod xudp;
@@ -256,7 +257,19 @@ fn prepare_local(
         }
         _ => anyhow::bail!("unsupported inbound protocol"),
     }
-    let ingress = if quic.is_none() {
+    let quic_transport = if matches!(spec.transport, Transport::Quic) {
+        ensure!(
+            matches!(spec.protocol, Protocol::Vless | Protocol::Trojan),
+            "protocol cannot use the QUIC transport"
+        );
+        Some(proxy_core::transport::quic::server_from_files(
+            &spec.security,
+            base,
+        )?)
+    } else {
+        None
+    };
+    let ingress = if quic.is_none() && quic_transport.is_none() {
         Some(Ingress::new(spec.transport, &spec.security, base)?)
     } else {
         None
@@ -264,6 +277,7 @@ fn prepare_local(
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
     state.shadowsocks = shadowsocks;
     state.quic = quic;
+    state.quic_transport = quic_transport;
     state.anytls = anytls;
     state.trojan = trojan;
     state.vless_encryption = vless_encryption;

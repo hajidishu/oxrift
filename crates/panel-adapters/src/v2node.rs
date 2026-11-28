@@ -442,6 +442,7 @@ impl NodeResponse {
             .unwrap_or(if quic { "udp" } else { "tcp" })
         {
             "udp" | "quic" if quic => Transport::Raw,
+            "quic" => Transport::Quic,
             "tcp" | "raw" | "" => Transport::Raw,
             "ws" | "websocket" => Transport::Ws {
                 path: path(),
@@ -493,6 +494,10 @@ impl NodeResponse {
             !quic
                 || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::Tls(_)),
             "managed QUIC protocols require native transport and TLS"
+        );
+        ensure!(
+            !matches!(transport, Transport::Quic) || matches!(security, NodeSecurity::Tls(_)),
+            "managed QUIC transport requires TLS"
         );
         ensure!(
             !matches!(protocol, NodeProtocol::Anytls { .. })
