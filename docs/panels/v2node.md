@@ -35,6 +35,8 @@ local_nodes_file: "./local-nodes.yaml"
 
 [TUIC](../inbounds/tuic.md) 从面板读取 TLS、拥塞控制和早期数据选项。面板节点的拥塞控制默认是 `cubic`。Hysteria2 的密码和 TUIC 的 UUID、密码由面板用户凭据决定。两个协议都需要放行节点的 UDP 端口。
 
+[AnyTLS](../inbounds/anytls.md) 从面板读取 TLS 证书、私钥和填充方案。订阅中的用户 UUID 用作密码。放行节点的 TCP 端口即可承载 TCP 和 UDP 流量。
+
 VLESS Encryption 在面板的节点设置中启用。加密模式、票据有效期、服务端填充和私钥随节点配置下发。客户端使用面板订阅中的配对参数。
 
 ## 路由

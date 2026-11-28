@@ -69,6 +69,9 @@ pub enum NodeProtocol {
         obfs: Option<String>,
     },
     Tuic(TuicInbound),
+    Anytls {
+        padding_scheme: Option<String>,
+    },
     Shadowsocks2022 {
         cipher: String,
         server_key: String,

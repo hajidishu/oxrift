@@ -1,3 +1,4 @@
+mod anytls;
 mod connections;
 mod datagrams;
 mod listeners;
@@ -116,6 +117,7 @@ fn prepare_local(
     let users = Arc::new(Users::default());
     let mut shadowsocks = None;
     let mut quic = None;
+    let mut anytls = None;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
         "hysteria2 settings require the Hysteria2 protocol"
@@ -123,6 +125,10 @@ fn prepare_local(
     ensure!(
         spec.protocol == Protocol::Tuic || spec.tuic.is_none(),
         "tuic settings require the TUIC protocol"
+    );
+    ensure!(
+        spec.protocol == Protocol::Anytls || spec.anytls.is_none(),
+        "anytls settings require the AnyTLS protocol"
     );
     match spec.protocol {
         Protocol::Socks5 => ensure!(
@@ -136,6 +142,14 @@ fn prepare_local(
                 .and_then(|key| groups.get(key))
                 .context("QUIC user_set is required")?;
             quic = Some(quic::local_config(&spec, group, &users, base)?);
+        }
+        Protocol::Anytls => {
+            let group = spec
+                .user_set
+                .as_deref()
+                .and_then(|key| groups.get(key))
+                .context("AnyTLS user_set is required")?;
+            anytls = Some(anytls::InboundConfig::local(&spec, group, &users, base)?);
         }
         Protocol::Vless => {
             let group = spec
@@ -230,6 +244,7 @@ fn prepare_local(
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
     state.shadowsocks = shadowsocks;
     state.quic = quic;
+    state.anytls = anytls;
     state.vless_encryption = vless_encryption;
     Ok(state)
 }

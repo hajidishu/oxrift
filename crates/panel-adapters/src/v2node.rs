@@ -252,6 +252,8 @@ struct NodeResponse {
     obfs_password: Option<String>,
     congestion_control: Option<String>,
     zero_rtt_handshake: Option<bool>,
+    #[serde(default)]
+    padding_scheme: Value,
     encryption: Option<String>,
     #[serde(default)]
     encryption_settings: Value,
@@ -331,6 +333,18 @@ fn vless_decryption(scheme: Option<&str>, settings: Value) -> Result<Option<Encr
         .context("invalid managed VLESS Encryption configuration")
 }
 
+fn decode_anytls_padding(value: Value) -> Result<Option<String>> {
+    let text = match value {
+        Value::Null => return Ok(None),
+        Value::String(text) => text,
+        Value::Array(_) => serde_json::from_value::<Vec<String>>(value)
+            .context("invalid managed AnyTLS padding_scheme")?
+            .join("\n"),
+        _ => bail!("invalid managed AnyTLS padding_scheme"),
+    };
+    Ok((!text.is_empty()).then_some(text))
+}
+
 impl NodeResponse {
     fn decode(self) -> Result<Node> {
         let protocol = match self.protocol.as_str() {
@@ -373,6 +387,9 @@ impl NodeResponse {
                     zero_rtt_handshake: self.zero_rtt_handshake.unwrap_or_default(),
                 })
             }
+            "anytls" => NodeProtocol::Anytls {
+                padding_scheme: decode_anytls_padding(self.padding_scheme)?,
+            },
             "shadowsocks" => {
                 let cipher = self
                     .cipher
@@ -471,6 +488,11 @@ impl NodeResponse {
             !quic
                 || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::Tls(_)),
             "managed QUIC protocols require native transport and TLS"
+        );
+        ensure!(
+            !matches!(protocol, NodeProtocol::Anytls { .. })
+                || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::Tls(_)),
+            "managed AnyTLS requires its native TCP transport and TLS"
         );
         ensure!(
             !matches!(transport, Transport::H2 { .. }) || matches!(security, NodeSecurity::Tls(_)),

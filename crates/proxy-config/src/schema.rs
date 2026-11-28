@@ -77,6 +77,7 @@ pub enum Protocol {
     Shadowsocks,
     Hysteria2,
     Tuic,
+    Anytls,
     Direct,
     Reject,
 }
@@ -93,10 +94,17 @@ pub struct Inbound {
     pub decryption: Option<SecretValue>,
     pub hysteria2: Option<Hysteria2Inbound>,
     pub tuic: Option<TuicInbound>,
+    pub anytls: Option<AnyTlsInbound>,
     #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
     pub security: Security,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnyTlsInbound {
+    pub padding_scheme: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -20,4 +20,4 @@
 | gRPC | TLS、REALITY，或省略 |
 | XHTTP | 按 HTTP 版本选择，见 [XHTTP](xhttp.md#http-版本) |
 
-VLESS 使用 `xtls-rprx-vision` 时选择 RAW 加 TLS 或 REALITY。AnyTLS 和 Shadowsocks 使用自己的传输，参见对应的[入站协议](../inbounds/README.md#协议)或[出站协议](../outbounds/README.md#协议)。
+VLESS 使用 `xtls-rprx-vision` 时选择 RAW 加 TLS 或 REALITY。AnyTLS 使用内置的 TCP 会话层。Shadowsocks 使用自己的传输，参见对应的[入站协议](../inbounds/README.md#协议)或[出站协议](../outbounds/README.md#协议)。

@@ -69,8 +69,16 @@ async fn serve_tcp(
                             let debug = shared.debug;
                             let Some(ingress) = &node.ingress else { return; };
                             let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
-                            drop(handshake);
+                            let anytls_handshake = if node.anytls.is_some() { Some(handshake) } else { None };
                             match accepted {
+                                Ok(Ok(Incoming::One(stream))) if anytls_handshake.is_some() => {
+                                    let _carrier = carrier;
+                                    let handshake = anytls_handshake.expect("AnyTLS handshake permit");
+                                    if let Err(error) = super::anytls::serve(node, states, shared, stream, peer, cancellation, handshake).await
+                                        && debug {
+                                        eprintln!("AnyTLS carrier from {peer}: {error:#}");
+                                    }
+                                }
                                 Ok(Ok(Incoming::One(stream))) => {
                                     if let Err(error) = connection(node, shared, stream, peer, cancellation, carrier).await
                                         && debug {

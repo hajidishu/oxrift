@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
-    protocol::{Destination, datagram::DatagramLink, quic, shadowsocks, vless},
+    protocol::{Destination, anytls, datagram::DatagramLink, quic, shadowsocks, vless},
     transport::Egress,
 };
 
@@ -23,6 +23,7 @@ enum RouteOutbound {
     Direct,
     Reject,
     Vless(Box<VlessOutbound>),
+    Anytls(Box<anytls::Client>),
     Shadowsocks(Box<shadowsocks::Client>),
     Quic(Box<quic::Client>),
 }
@@ -87,6 +88,7 @@ impl Router {
             RouteOutbound::Shadowsocks(client) => client.connect(target).await,
             RouteOutbound::Quic(client) => client.connect(target).await,
             RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
+            RouteOutbound::Anytls(client) => client.connect(target).await,
         }
     }
 
@@ -103,7 +105,11 @@ impl Router {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
             RouteOutbound::Quic(client) => Ok(DatagramLink::Quic(Box::new(client.udp().await?))),
-            RouteOutbound::Vless(outbound) => Ok(DatagramLink::Vless {
+            RouteOutbound::Anytls(client) => Ok(DatagramLink::LengthPrefixed {
+                stream: client.udp(target).await?,
+                input: Default::default(),
+            }),
+            RouteOutbound::Vless(outbound) => Ok(DatagramLink::LengthPrefixed {
                 stream: outbound.open(target, vless::Command::Udp).await?,
                 input: Default::default(),
             }),
@@ -178,6 +184,30 @@ impl RouteOutbound {
             }
             Protocol::Hysteria2 | Protocol::Tuic => {
                 Ok(Self::Quic(Box::new(quic_outbound(config, base)?)))
+            }
+            Protocol::Anytls => {
+                ensure!(
+                    matches!(config.transport, Transport::Raw)
+                        && matches!(config.security, Security::Tls { .. }),
+                    "AnyTLS requires its native TCP transport and TLS"
+                );
+                ensure!(
+                    config.uuid.is_none() && config.flow.is_none() && config.cipher.is_none(),
+                    "AnyTLS uses password authentication"
+                );
+                let server = config.server.context("server is required")?;
+                let port = config
+                    .port
+                    .filter(|&port| port > 0)
+                    .context("port is required")?;
+                let password = config
+                    .password
+                    .context("password is required")?
+                    .read(base)?;
+                let egress = Egress::new(config.transport, &config.security, &server, base)?;
+                Ok(Self::Anytls(Box::new(anytls::Client::new(
+                    server, port, egress, &password,
+                )?)))
             }
             Protocol::Vless => {
                 ensure!(config.flow.is_none(), "VLESS Vision is not implemented");

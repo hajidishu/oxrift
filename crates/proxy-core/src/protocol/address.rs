@@ -34,6 +34,29 @@ impl Destination {
         Ok(Self { host, port })
     }
 
+    pub(super) async fn read_uot(reader: &mut (impl AsyncRead + Unpin + ?Sized)) -> Result<Self> {
+        let kind = match reader.read_u8().await? {
+            0 => 1,
+            1 => 4,
+            2 => 3,
+            other => bail!("unknown UDP-over-TCP address type {other}"),
+        };
+        let host = Host::read(reader, kind, 3, 4).await?;
+        let port = reader.read_u16().await?;
+        ensure!(port > 0, "UDP target port is zero");
+        Ok(Self { host, port })
+    }
+
+    pub(super) fn write_uot(&self, output: &mut Vec<u8>) {
+        let offset = output.len();
+        self.write_socks(output);
+        output[offset] = match self.host {
+            Host::Ip(IpAddr::V4(_)) => 0,
+            Host::Ip(IpAddr::V6(_)) => 1,
+            Host::Domain(_) => 2,
+        };
+    }
+
     pub async fn read_vless(reader: &mut (impl AsyncRead + Unpin + ?Sized)) -> Result<Self> {
         let port = reader.read_u16().await?;
         let kind = reader.read_u8().await?;

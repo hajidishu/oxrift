@@ -1432,6 +1432,7 @@ dependencies = [
  "h3",
  "h3-quinn",
  "http",
+ "md-5",
  "ml-kem",
  "proxy-config",
  "quinn",

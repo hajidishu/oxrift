@@ -12,7 +12,7 @@ use crate::{
 
 pub enum DatagramLink {
     Direct(UdpSocket),
-    Vless { stream: Stream, input: BytesMut },
+    LengthPrefixed { stream: Stream, input: BytesMut },
     Shadowsocks(Box<shadowsocks::UdpClient>),
     Quic(Box<quic::UdpAssociation>),
 }
@@ -23,7 +23,7 @@ impl DatagramLink {
             Self::Direct(socket) => {
                 socket.send(data).await?;
             }
-            Self::Vless { stream, .. } => {
+            Self::LengthPrefixed { stream, .. } => {
                 stream.write_u16(data.len().try_into()?).await?;
                 stream.write_all(data).await?;
                 stream.flush().await?;
@@ -48,7 +48,7 @@ impl DatagramLink {
                     Err(error) => return Err(error.into()),
                 }
             },
-            Self::Vless { stream, input } => loop {
+            Self::LengthPrefixed { stream, input } => loop {
                 if input.len() >= 2 {
                     let length = u16::from_be_bytes([input[0], input[1]]) as usize;
                     if input.len() >= length + 2 {
@@ -59,10 +59,7 @@ impl DatagramLink {
                 } else {
                     input.reserve(2);
                 }
-                ensure!(
-                    stream.read_buf(input).await? != 0,
-                    "VLESS datagram stream closed"
-                );
+                ensure!(stream.read_buf(input).await? != 0, "datagram stream closed");
             },
             Self::Shadowsocks(socket) => socket.receive().await,
             Self::Quic(socket) => socket.receive().await,

@@ -160,7 +160,7 @@ async fn sync(
         && let Some(current) = running.as_ref()
         && matches!(
             current.config.protocol,
-            NodeProtocol::Shadowsocks2022 { .. }
+            NodeProtocol::Shadowsocks2022 { .. } | NodeProtocol::Anytls { .. }
         )
     {
         // A policy failure must not hold back the listener's user keys.
@@ -213,9 +213,17 @@ async fn apply(
             )?,
         })
     };
+    let anytls = match &node.protocol {
+        NodeProtocol::Anytls { padding_scheme } => Some(super::anytls::InboundConfig::managed(
+            users,
+            padding_scheme.as_deref(),
+        )?),
+        _ => None,
+    };
     let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
         NodeProtocol::Hysteria2 { .. } => (Protocol::Hysteria2, None, None),
         NodeProtocol::Tuic(_) => (Protocol::Tuic, None, None),
+        NodeProtocol::Anytls { .. } => (Protocol::Anytls, None, None),
         NodeProtocol::Vless { decryption } => {
             let encryption = decryption
                 .clone()
@@ -253,6 +261,7 @@ async fn apply(
         protocol,
         ingress,
         quic,
+        anytls,
         users: users.clone(),
         router,
         shadowsocks,
