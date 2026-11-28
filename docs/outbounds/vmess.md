@@ -1,0 +1,26 @@
+# VMess 出站
+
+```yaml
+outbounds:
+  vmess_edge:
+    protocol: vmess
+    server: "proxy.example.net"
+    port: 443
+    uuid: "6150df68-2534-47d9-b580-cbda8cf744c3"
+    cipher: aes-128-gcm
+    security:
+      type: tls
+      server_name: "proxy.example.net"
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `server` | 必填。服务端地址。 |
+| `port` | 必填。服务端端口。 |
+| `uuid` | 必填。填写服务端分配的 UUID，也可通过 `env` 或 `file` 引用。 |
+| `cipher` | 默认 `auto`，使用 `aes-128-gcm`。还可选 `chacha20-poly1305`、`none` 或 `zero`。 |
+| `security` | 外层加密设置，按服务端配置填写。 |
+
+VMess AEAD 支持 TCP 和原生 UDP。连接新版 Xray 时使用 `aes-128-gcm` 或 `chacha20-poly1305`。`none` 保留头部认证，TCP 数据直接传输，UDP 保留分帧。`zero` 仅用于 TCP。
+
+使用 AEAD 数据加密时，每个方向最多传输 65,536 个数据块。达到上限后连接会关闭。

@@ -27,6 +27,7 @@ rcgen.workspace = true
 regex.workspace = true
 ring.workspace = true
 sha2.workspace = true
+shake.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true
 shadowsocks.workspace = true

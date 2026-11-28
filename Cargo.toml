@@ -35,6 +35,7 @@ rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+shake = "0.1"
 shadowsocks = { version = "=1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022", "security-replay-attack-detect"] }
 shaped-tls = { package = "shaped-rustls", version = "=0.23.4600", default-features = false, features = ["std", "ring"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util", "fs"] }

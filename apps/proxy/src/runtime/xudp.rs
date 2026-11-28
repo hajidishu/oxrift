@@ -33,12 +33,11 @@ pub(super) async fn serve(
     stream: Stream,
     node: Arc<NodeState>,
     shared: Arc<Shared>,
-    user: Session,
+    user: Arc<Session>,
     peer: SocketAddr,
 ) -> Result<()> {
     let (reader, writer) = tokio::io::split(stream);
     let (send, receive) = mpsc::channel(8);
-    let user = Arc::new(user);
     tokio::select! {
         result = receive_frames(reader, node, shared, user.clone(), send, peer) => result,
         result = send_frames(writer, &user, receive) => result,

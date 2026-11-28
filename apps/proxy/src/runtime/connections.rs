@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use proxy_config::Protocol;
 use proxy_core::{
     Stream,
-    protocol::{shadowsocks, socks5, trojan, vless},
+    protocol::{shadowsocks, socks5, trojan, vless, vmess},
     relay::{self, BufferBudget},
     routing::Router,
     transport::Ingress,
@@ -39,6 +39,7 @@ pub struct NodeState {
     pub ingress: Option<Ingress>,
     pub(super) quic: Option<super::quic::Inbound>,
     pub(super) quic_transport: Option<quinn::ServerConfig>,
+    pub(super) vmess: Option<vmess::Server>,
     pub(super) trojan: Option<trojan::Passwords>,
     pub(super) anytls: Option<super::anytls::InboundConfig>,
     pub users: Arc<Users>,
@@ -70,6 +71,7 @@ impl NodeState {
             quic_transport: None,
             anytls: None,
             trojan: None,
+            vmess: None,
             users,
             router,
             shadowsocks: None,
@@ -118,6 +120,71 @@ pub async fn connection(
             socks5::respond(&mut stream, 0).await?;
             tokio::select! {
                 result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+                _ = cancellation.cancelled() => {}
+            }
+        }
+        Protocol::Vmess => {
+            let server = node
+                .vmess
+                .as_ref()
+                .context("VMess listener was not configured")?;
+            let (request, command) =
+                timeout(shared.handshake, server.request(&mut stream)).await??;
+            let account = Arc::new(node.users.connect_exact(request.user, peer.ip())?);
+            let forward = async {
+                match command {
+                    vmess::Command::Udp(destination) => {
+                        let link = timeout(
+                            shared.connect,
+                            node.router.udp(&node.name, peer, &destination),
+                        )
+                        .await??;
+                        let stream = request.accept(stream).await?;
+                        super::stream_udp::forward(
+                            stream,
+                            super::stream_udp::Framing::Uot(Some(destination)),
+                            Some(link),
+                            &node,
+                            &shared,
+                            peer,
+                            &account,
+                        )
+                        .await?;
+                    }
+                    vmess::Command::Tcp(destination) => {
+                        let mut target = timeout(
+                            shared.connect,
+                            node.router.connect(&node.name, peer, &destination),
+                        )
+                        .await??;
+                        let mut stream = request.accept(stream).await?;
+                        relay::relay(
+                            &mut *stream,
+                            &mut *target,
+                            &shared.budget,
+                            shared.idle,
+                            account.rate(),
+                            |flow, count| account.count(flow, count),
+                        )
+                        .await?;
+                    }
+                    vmess::Command::Xudp => {
+                        let stream = request.accept(stream).await?;
+                        super::xudp::serve(
+                            stream,
+                            node.clone(),
+                            shared.clone(),
+                            account.clone(),
+                            peer,
+                        )
+                        .await?;
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::select! {
+                result = forward => result?,
+                _ = account.cancel().cancelled() => {}
                 _ = cancellation.cancelled() => {}
             }
         }
@@ -218,7 +285,7 @@ pub async fn connection(
                 vless::Command::Xudp => {
                     vless::write_response(&mut stream).await?;
                     tokio::select! {
-                        result = super::xudp::serve(stream, node, shared, session, peer) => result?,
+                        result = super::xudp::serve(stream, node, shared, Arc::new(session), peer) => result?,
                         _ = cancellation.cancelled() => {}
                     }
                 }

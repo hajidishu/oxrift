@@ -26,6 +26,7 @@ routing:
 - [直连](direct.md)
 - [拒绝](reject.md)
 - [VLESS](vless.md)
+- [VMess](vmess.md)
 - [Trojan](trojan.md)
 - [AnyTLS](anytls.md)
 - [Shadowsocks](shadowsocks.md)

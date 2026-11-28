@@ -74,6 +74,7 @@ pub enum SecretValue {
 pub enum Protocol {
     Socks5,
     Vless,
+    Vmess,
     Trojan,
     Shadowsocks,
     Hysteria2,

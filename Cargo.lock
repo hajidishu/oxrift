@@ -1444,6 +1444,7 @@ dependencies = [
  "rustls-pemfile",
  "sha2",
  "shadowsocks",
+ "shake",
  "shaped-rustls",
  "tokio",
  "tokio-rustls",

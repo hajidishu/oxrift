@@ -122,6 +122,7 @@ fn prepare_local(
     let mut quic = None;
     let mut anytls = None;
     let mut trojan = None;
+    let mut vmess = None;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
         "hysteria2 settings require the Hysteria2 protocol"
@@ -172,13 +173,13 @@ fn prepare_local(
                 .context("AnyTLS user_set is required")?;
             anytls = Some(anytls::InboundConfig::local(&spec, group, &users, base)?);
         }
-        Protocol::Vless => {
+        Protocol::Vless | Protocol::Vmess => {
             let group = spec
                 .user_set
                 .as_deref()
                 .and_then(|key| groups.get(key))
-                .context("VLESS user_set is required")?;
-            let users_to_load = group
+                .context("user_set is required for UUID authentication")?;
+            let users_to_load: Vec<UserSpec> = group
                 .values()
                 .enumerate()
                 .map(|(i, user)| {
@@ -199,6 +200,13 @@ fn prepare_local(
                     })
                 })
                 .collect::<Result<_>>()?;
+            if spec.protocol == Protocol::Vmess {
+                ensure!(!users_to_load.is_empty(), "VMess user_set is empty");
+                vmess = Some(proxy_core::protocol::vmess::Server::new(
+                    users_to_load.iter().map(|spec| spec.uuid),
+                    None,
+                ));
+            }
             users.replace(users_to_load)?;
         }
         Protocol::Shadowsocks => {
@@ -259,7 +267,10 @@ fn prepare_local(
     }
     let quic_transport = if matches!(spec.transport, Transport::Quic) {
         ensure!(
-            matches!(spec.protocol, Protocol::Vless | Protocol::Trojan),
+            matches!(
+                spec.protocol,
+                Protocol::Vless | Protocol::Trojan | Protocol::Vmess
+            ),
             "protocol cannot use the QUIC transport"
         );
         Some(proxy_core::transport::quic::server_from_files(
@@ -280,6 +291,7 @@ fn prepare_local(
     state.quic_transport = quic_transport;
     state.anytls = anytls;
     state.trojan = trojan;
+    state.vmess = vmess;
     state.vless_encryption = vless_encryption;
     Ok(state)
 }

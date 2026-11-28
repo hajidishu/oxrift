@@ -349,6 +349,7 @@ impl NodeResponse {
     fn decode(self) -> Result<Node> {
         let protocol = match self.protocol.as_str() {
             "trojan" => NodeProtocol::Trojan,
+            "vmess" => NodeProtocol::Vmess,
             "vless" => NodeProtocol::Vless {
                 decryption: vless_decryption(self.encryption.as_deref(), self.encryption_settings)?,
             },

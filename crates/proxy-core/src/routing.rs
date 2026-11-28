@@ -8,7 +8,9 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
-    protocol::{Destination, anytls, datagram::DatagramLink, quic, shadowsocks, trojan, vless},
+    protocol::{
+        Destination, anytls, datagram::DatagramLink, quic, shadowsocks, trojan, vless, vmess,
+    },
     transport::Egress,
 };
 
@@ -25,8 +27,24 @@ enum RouteOutbound {
     Vless(Box<VlessOutbound>),
     Anytls(Box<anytls::Client>),
     Trojan(Box<TrojanOutbound>),
+    Vmess(Box<VmessOutbound>),
     Shadowsocks(Box<shadowsocks::Client>),
     Quic(Box<quic::Client>),
+}
+
+struct VmessOutbound {
+    server: String,
+    port: u16,
+    uuid: Uuid,
+    cipher: vmess::Cipher,
+    transport: Egress,
+}
+
+impl VmessOutbound {
+    async fn open(&self, target: &Destination, udp: bool) -> Result<Stream> {
+        let stream = self.transport.connect(&self.server, self.port).await?;
+        vmess::connect(stream, self.uuid, target, self.cipher, udp).await
+    }
 }
 
 struct TrojanOutbound {
@@ -106,6 +124,7 @@ impl Router {
             RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
             RouteOutbound::Anytls(client) => client.connect(target).await,
             RouteOutbound::Trojan(outbound) => outbound.open(target, false).await,
+            RouteOutbound::Vmess(outbound) => outbound.open(target, false).await,
         }
     }
 
@@ -125,6 +144,10 @@ impl Router {
             RouteOutbound::Trojan(outbound) => Ok(DatagramLink::Trojan(Box::new(
                 trojan::Datagrams::new(outbound.open(target, true).await?),
             ))),
+            RouteOutbound::Vmess(outbound) => Ok(DatagramLink::LengthPrefixed {
+                stream: outbound.open(target, true).await?,
+                input: Default::default(),
+            }),
             RouteOutbound::Anytls(client) => Ok(DatagramLink::LengthPrefixed {
                 stream: client.udp(target).await?,
                 input: Default::default(),
@@ -172,7 +195,10 @@ impl RouteOutbound {
         proxy_config::validate_layers(&config.transport, &config.security)?;
         ensure!(
             !matches!(config.transport, Transport::Quic)
-                || matches!(config.protocol, Protocol::Vless | Protocol::Trojan),
+                || matches!(
+                    config.protocol,
+                    Protocol::Vless | Protocol::Trojan | Protocol::Vmess
+                ),
             "protocol cannot use the QUIC transport"
         );
         ensure!(
@@ -209,6 +235,32 @@ impl RouteOutbound {
             }
             Protocol::Hysteria2 | Protocol::Tuic => {
                 Ok(Self::Quic(Box::new(quic_outbound(config, base)?)))
+            }
+            Protocol::Vmess => {
+                ensure!(
+                    config.flow.is_none() && config.password.is_none(),
+                    "VMess uses UUID authentication"
+                );
+                let server = config.server.context("server is required")?;
+                let port = config
+                    .port
+                    .filter(|&port| port > 0)
+                    .context("port is required")?;
+                let uuid = config
+                    .uuid
+                    .context("uuid is required")?
+                    .read(base)?
+                    .parse()
+                    .context("invalid VMess UUID")?;
+                let cipher = vmess::Cipher::named(config.cipher.as_deref().unwrap_or("auto"))?;
+                let transport = Egress::new(config.transport, &config.security, &server, base)?;
+                Ok(Self::Vmess(Box::new(VmessOutbound {
+                    server,
+                    port,
+                    uuid,
+                    cipher,
+                    transport,
+                })))
             }
             Protocol::Trojan => {
                 ensure!(

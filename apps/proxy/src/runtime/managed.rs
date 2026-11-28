@@ -163,6 +163,7 @@ async fn sync(
             NodeProtocol::Shadowsocks2022 { .. }
                 | NodeProtocol::Anytls { .. }
                 | NodeProtocol::Trojan
+                | NodeProtocol::Vmess
         )
     {
         // A policy failure must not hold back the listener's user keys.
@@ -193,7 +194,7 @@ async fn apply(
         ensure!(
             matches!(
                 node.protocol,
-                NodeProtocol::Vless { .. } | NodeProtocol::Trojan
+                NodeProtocol::Vless { .. } | NodeProtocol::Trojan | NodeProtocol::Vmess
             ),
             "protocol cannot use managed QUIC transport"
         );
@@ -242,7 +243,15 @@ async fn apply(
     };
     let trojan = matches!(&node.protocol, NodeProtocol::Trojan)
         .then(|| super::passwords::managed(users, proxy_core::protocol::trojan::password_key));
+    let vmess = matches!(node.protocol, NodeProtocol::Vmess).then(|| {
+        let previous = running.as_ref().map(|current| current.state.borrow());
+        proxy_core::protocol::vmess::Server::new(
+            users.active_specs().into_iter().map(|user| user.uuid),
+            previous.as_ref().and_then(|state| state.vmess.as_ref()),
+        )
+    });
     let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
+        NodeProtocol::Vmess => (Protocol::Vmess, None, None),
         NodeProtocol::Trojan => (Protocol::Trojan, None, None),
         NodeProtocol::Hysteria2 { .. } => (Protocol::Hysteria2, None, None),
         NodeProtocol::Tuic(_) => (Protocol::Tuic, None, None),
@@ -287,6 +296,7 @@ async fn apply(
         quic_transport,
         anytls,
         trojan,
+        vmess,
         users: users.clone(),
         router,
         shadowsocks,
