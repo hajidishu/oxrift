@@ -13,7 +13,8 @@ nodes:
       certificate_file: "./certs/fullchain.pem"
       private_key: { file: "./certs/privkey.pem" }
     tuic:
-      congestion_control: bbr
+      congestion_control:
+        brutal_mbps: 50
 
 user_sets:
   tuic_users:
@@ -26,7 +27,8 @@ user_sets:
 | --- | --- |
 | `user_set` | 必填。每个用户填写 `uuid` 和 `password`，可另设 `speed_limit` 和 `device_limit`。 |
 | `security` | 必填。使用 [TLS](../security/tls.md)，ALPN 默认是 `h3`。 |
-| `tuic.congestion_control` | 服务端发送端拥塞控制，可选 `bbr`、`cubic`、`new_reno`。手动节点默认 `bbr`。 |
+| `tuic.congestion_control` | 服务端发送端拥塞控制。可填 `bbr`、`cubic`、`new_reno`，或 `{ brutal_mbps: 50 }` 启用 Brutal。默认 `bbr`。 |
+| `tuic.congestion_control.brutal_mbps` | Brutal 的服务端目标发送速率，单位为 Mbps，必填正数。对应客户端的下载方向。 |
 | `tuic.zero_rtt_handshake` | 默认 `false`。允许支持会话恢复的客户端发送 TLS 早期数据。转发从 TUIC 认证成功后开始。 |
 
-服务端按每个 UDP 会话收到的包选择响应方式，支持 QUIC Datagram 和单向流。入站 UDP 会话使用直连出站。面板管理的节点见 [V2Node](../panels/v2node.md)。
+客户端可以使用自己的拥塞控制算法。服务端按每个 UDP 会话收到的包选择响应方式，支持 QUIC Datagram 和单向流。入站 UDP 会话使用直连出站。面板管理的节点见 [V2Node](../panels/v2node.md)。

@@ -159,19 +159,17 @@ fn transport(h3: bool, controller: Congestion, client: bool) -> Arc<TransportCon
     if client {
         config.keep_alive_interval(Some(Duration::from_secs(10)));
     }
-    if h3 {
-        config.congestion_controller_factory(Arc::new(congestion::BrutalFactory));
-    } else {
-        match controller {
-            Congestion::Bbr => config
-                .congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default())),
-            Congestion::Cubic => config
-                .congestion_controller_factory(Arc::new(quinn::congestion::CubicConfig::default())),
-            Congestion::NewReno => config.congestion_controller_factory(Arc::new(
-                quinn::congestion::NewRenoConfig::default(),
-            )),
+    let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
+        match (h3, controller) {
+            (true, _) => Arc::new(congestion::BrutalFactory::default()),
+            (false, Congestion::Bbr) => Arc::new(quinn::congestion::BbrConfig::default()),
+            (false, Congestion::Cubic) => Arc::new(quinn::congestion::CubicConfig::default()),
+            (false, Congestion::NewReno) => Arc::new(quinn::congestion::NewRenoConfig::default()),
+            (false, Congestion::Brutal { send_rate }) => Arc::new(congestion::BrutalFactory {
+                initial_rate: send_rate.get(),
+            }),
         };
-    }
+    config.congestion_controller_factory(factory);
     Arc::new(config)
 }
 

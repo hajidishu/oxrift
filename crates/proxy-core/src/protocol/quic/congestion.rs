@@ -10,13 +10,16 @@ use std::{
 use quinn::congestion::{BbrConfig, Controller, ControllerFactory};
 use quinn_proto::RttEstimator;
 
-pub(super) struct BrutalFactory;
+#[derive(Default)]
+pub(super) struct BrutalFactory {
+    pub(super) initial_rate: u64,
+}
 
 impl ControllerFactory for BrutalFactory {
     fn build(self: Arc<Self>, now: Instant, mtu: u16) -> Box<dyn Controller> {
-        Box::new(Negotiated {
+        Box::new(BrutalController {
             bbr: Arc::new(BbrConfig::default()).build(now, mtu),
-            rate: Arc::new(AtomicU64::new(0)),
+            rate: Arc::new(AtomicU64::new(self.initial_rate)),
             mtu,
             rtt: Duration::from_millis(100),
             window: u64::from(mtu) * 10,
@@ -28,7 +31,7 @@ impl ControllerFactory for BrutalFactory {
     }
 }
 
-struct Negotiated {
+struct BrutalController {
     bbr: Box<dyn Controller>,
     rate: Arc<AtomicU64>,
     mtu: u16,
@@ -40,7 +43,7 @@ struct Negotiated {
     delivery: f64,
 }
 
-impl Negotiated {
+impl BrutalController {
     fn rate(&self) -> u64 {
         self.rate.load(Ordering::Relaxed)
     }
@@ -65,7 +68,7 @@ impl Negotiated {
     }
 }
 
-impl Controller for Negotiated {
+impl Controller for BrutalController {
     fn on_sent(&mut self, now: Instant, bytes: u64, last: u64) {
         if self.rate() == 0 {
             self.bbr.on_sent(now, bytes, last);
@@ -116,7 +119,7 @@ impl Controller for Negotiated {
         if rate == 0 {
             self.bbr.window()
         } else {
-            // The negotiated rate applies before the next ACK too.
+            // Apply the chosen rate before the next ACK.
             self.window.min(self.target_window(rate))
         }
     }
@@ -161,7 +164,7 @@ pub fn set_brutal_rate(connection: &quinn::Connection, rate: u64) {
     if let Ok(controller) = connection
         .congestion_state()
         .into_any()
-        .downcast::<Negotiated>()
+        .downcast::<BrutalController>()
     {
         controller.rate.store(rate, Ordering::Relaxed);
     }
