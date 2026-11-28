@@ -2,6 +2,7 @@ mod connections;
 mod datagrams;
 mod listeners;
 mod managed;
+mod quic;
 mod socks_udp;
 mod xudp;
 
@@ -114,11 +115,28 @@ fn prepare_local(
         .map(Arc::new);
     let users = Arc::new(Users::default());
     let mut shadowsocks = None;
+    let mut quic = None;
+    ensure!(
+        spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
+        "hysteria2 settings require the Hysteria2 protocol"
+    );
+    ensure!(
+        spec.protocol == Protocol::Tuic || spec.tuic.is_none(),
+        "tuic settings require the TUIC protocol"
+    );
     match spec.protocol {
         Protocol::Socks5 => ensure!(
             spec.user_set.is_none() && spec.listen.ip().is_loopback(),
             "SOCKS5 no-auth listener must use a loopback address"
         ),
+        Protocol::Hysteria2 | Protocol::Tuic => {
+            let group = spec
+                .user_set
+                .as_deref()
+                .and_then(|key| groups.get(key))
+                .context("QUIC user_set is required")?;
+            quic = Some(quic::local_config(&spec, group, &users, base)?);
+        }
         Protocol::Vless => {
             let group = spec
                 .user_set
@@ -204,9 +222,14 @@ fn prepare_local(
         }
         _ => anyhow::bail!("unsupported inbound protocol"),
     }
-    let ingress = Ingress::new(spec.transport, &spec.security, base)?;
+    let ingress = if quic.is_none() {
+        Some(Ingress::new(spec.transport, &spec.security, base)?)
+    } else {
+        None
+    };
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
     state.shadowsocks = shadowsocks;
+    state.quic = quic;
     state.vless_encryption = vless_encryption;
     Ok(state)
 }
@@ -242,7 +265,7 @@ fn parse_speed(text: &str) -> Result<u32> {
 pub async fn run(prepared: Prepared) -> Result<()> {
     let mut tasks = Vec::new();
     for (addr, node) in prepared.local {
-        let listener = tokio::net::TcpListener::bind(addr)
+        let listener = listeners::Bound::bind(addr, &node)
             .await
             .with_context(|| format!("bind {}", node.name))?;
         if let Some(server) = &node.shadowsocks {
@@ -258,8 +281,7 @@ pub async fn run(prepared: Prepared) -> Result<()> {
             )));
         }
         let (_updates, state) = watch::channel(node);
-        tasks.push(tokio::spawn(listeners::serve(
-            listener,
+        tasks.push(tokio::spawn(listener.serve(
             state,
             prepared.shared.clone(),
             prepared.shared.shutdown.child_token(),

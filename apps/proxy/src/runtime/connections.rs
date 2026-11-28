@@ -36,7 +36,8 @@ pub struct Shared {
 pub struct NodeState {
     pub name: String,
     pub protocol: Protocol,
-    pub ingress: Ingress,
+    pub ingress: Option<Ingress>,
+    pub(super) quic: Option<super::quic::Inbound>,
     pub users: Arc<Users>,
     pub router: Arc<Router>,
     pub shadowsocks: Option<shadowsocks::Server>,
@@ -45,10 +46,16 @@ pub struct NodeState {
 }
 
 impl NodeState {
+    pub(super) fn fresh(&self) -> bool {
+        self.staleness.as_ref().is_none_or(|(updated, limit)| {
+            updated.lock().expect("staleness lock poisoned").elapsed() <= *limit
+        })
+    }
+
     pub fn local(
         name: String,
         protocol: Protocol,
-        ingress: Ingress,
+        ingress: Option<Ingress>,
         users: Arc<Users>,
         router: Arc<Router>,
     ) -> Self {
@@ -56,6 +63,7 @@ impl NodeState {
             name,
             protocol,
             ingress,
+            quic: None,
             users,
             router,
             shadowsocks: None,
@@ -73,12 +81,7 @@ pub async fn connection(
     cancellation: CancellationToken,
     _permit: OwnedSemaphorePermit,
 ) -> Result<()> {
-    if let Some((updated, limit)) = &node.staleness {
-        ensure!(
-            updated.lock().expect("staleness lock poisoned").elapsed() <= *limit,
-            "panel user data is stale"
-        );
-    }
+    ensure!(node.fresh(), "panel user data is stale");
     match node.protocol {
         Protocol::Socks5 => {
             let destination = match timeout(shared.handshake, socks5::request(&mut stream))

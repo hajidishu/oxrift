@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, Update};
 use proxy_config::Protocol;
@@ -13,12 +13,12 @@ use proxy_core::{
     transport::Ingress,
     users::{User, Users},
 };
-use tokio::{net::TcpListener, sync::watch, task::JoinHandle, time::sleep};
+use tokio::{sync::watch, task::JoinHandle, time::sleep};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     connections::{NodeState, Shared},
-    listeners,
+    listeners, quic,
 };
 
 #[derive(Clone)]
@@ -32,6 +32,7 @@ pub struct Binding {
 struct Running {
     addr: std::net::SocketAddr,
     state: watch::Sender<Arc<NodeState>>,
+    endpoint: Option<quinn::Endpoint>,
     cancellation: CancellationToken,
     task: JoinHandle<()>,
     config: Node,
@@ -157,29 +158,36 @@ async fn apply(
     running: &mut Option<Running>,
     node: Node,
 ) -> Result<()> {
-    let ingress = match &node.security {
-        NodeSecurity::Tls(pem) => {
-            Ingress::with_pem(node.transport.clone(), &pem.certificate, &pem.private_key)?
-        }
-        NodeSecurity::Reality {
-            target,
-            server_names,
-            private_key,
-            short_ids,
-        } => Ingress::with_reality(
-            node.transport.clone(),
-            target,
-            server_names,
-            private_key,
-            short_ids,
-        )?,
-        NodeSecurity::None => Ingress::new(
-            node.transport.clone(),
-            &proxy_config::Security::None,
-            std::path::Path::new("."),
-        )?,
+    let quic = quic::panel_config(&node.protocol, &node.security)?;
+    let ingress = if quic.is_some() {
+        None
+    } else {
+        Some(match &node.security {
+            NodeSecurity::Tls(pem) => {
+                Ingress::with_pem(node.transport.clone(), &pem.certificate, &pem.private_key)?
+            }
+            NodeSecurity::Reality {
+                target,
+                server_names,
+                private_key,
+                short_ids,
+            } => Ingress::with_reality(
+                node.transport.clone(),
+                target,
+                server_names,
+                private_key,
+                short_ids,
+            )?,
+            NodeSecurity::None => Ingress::new(
+                node.transport.clone(),
+                &proxy_config::Security::None,
+                std::path::Path::new("."),
+            )?,
+        })
     };
     let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
+        NodeProtocol::Hysteria2 { .. } => (Protocol::Hysteria2, None, None),
+        NodeProtocol::Tuic(_) => (Protocol::Tuic, None, None),
         NodeProtocol::Vless { decryption } => {
             let encryption = decryption
                 .clone()
@@ -216,34 +224,42 @@ async fn apply(
         name: binding.name.clone(),
         protocol,
         ingress,
+        quic,
         users: users.clone(),
         router: Arc::new(Router::direct()),
         shadowsocks,
         vless_encryption,
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
-    if let Some(current) = running
-        .as_mut()
-        .filter(|current| current.addr == node.listen)
-    {
+    if let Some(current) = running.as_mut().filter(|current| {
+        current.addr == node.listen && current.endpoint.is_some() == state.quic.is_some()
+    }) {
+        if let (Some(endpoint), Some(proposed)) = (&current.endpoint, &state.quic) {
+            let previous = current.state.borrow();
+            ensure!(
+                previous
+                    .quic
+                    .as_ref()
+                    .is_some_and(|config| config.obfs == proposed.obfs),
+                "changing QUIC obfuscation requires a different listener address or a restart"
+            );
+            endpoint.set_server_config(Some(proposed.config.clone()));
+        }
         let _ = current.state.send(state);
         current.config = node;
         return Ok(());
     }
-    let listener = TcpListener::bind(node.listen)
+    let listener = listeners::Bound::bind(node.listen, &state)
         .await
         .with_context(|| format!("bind {}", node.listen))?;
+    let endpoint = listener.endpoint();
     let (updates, rx) = watch::channel(state);
     let cancellation = shared.shutdown.child_token();
-    let task = tokio::spawn(listeners::serve(
-        listener,
-        rx,
-        shared.clone(),
-        cancellation.clone(),
-    ));
+    let task = tokio::spawn(listener.serve(rx, shared.clone(), cancellation.clone()));
     if let Some(previous) = running.replace(Running {
         addr: node.listen,
         state: updates,
+        endpoint,
         task,
         cancellation,
         config: node,

@@ -233,12 +233,36 @@ struct NodeResponse {
     #[serde(default)]
     tls_settings: Value,
     flow: Option<String>,
+    up_mbps: Option<PanelBandwidth>,
+    down_mbps: Option<PanelBandwidth>,
+    ignore_client_bandwidth: Option<bool>,
+    obfs: Option<String>,
+    obfs_password: Option<String>,
+    congestion_control: Option<String>,
+    zero_rtt_handshake: Option<bool>,
     encryption: Option<String>,
     #[serde(default)]
     encryption_settings: Value,
     #[serde(default)]
     routes: Vec<Value>,
     base_config: BaseConfig,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PanelBandwidth {
+    Number(f64),
+    Text(String),
+}
+
+impl PanelBandwidth {
+    fn value(self) -> Result<f64> {
+        match self {
+            Self::Number(value) => Ok(value),
+            Self::Text(value) if value.is_empty() => Ok(0.0),
+            Self::Text(value) => value.parse().context("invalid panel bandwidth"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -299,6 +323,42 @@ impl NodeResponse {
             "vless" => NodeProtocol::Vless {
                 decryption: vless_decryption(self.encryption.as_deref(), self.encryption_settings)?,
             },
+            "hysteria2" => {
+                let [send, receive] = proxy_config::Bandwidth {
+                    up_mbps: self.up_mbps.map_or(Ok(0.0), PanelBandwidth::value)?,
+                    down_mbps: self.down_mbps.map_or(Ok(0.0), PanelBandwidth::value)?,
+                }
+                .bytes_per_second()?;
+                let obfs = match self.obfs.as_deref() {
+                    None | Some("" | "none") => None,
+                    Some("salamander") => Some(
+                        self.obfs_password
+                            .filter(|value| !value.is_empty())
+                            .context("missing Salamander password")?,
+                    ),
+                    Some(_) => bail!("unsupported managed Hysteria2 obfuscation"),
+                };
+                NodeProtocol::Hysteria2 {
+                    send,
+                    receive,
+                    ignore_client_bandwidth: self
+                        .ignore_client_bandwidth
+                        .unwrap_or(send == 0 && receive == 0),
+                    obfs,
+                }
+            }
+            "tuic" => {
+                let congestion_control = match self.congestion_control.as_deref() {
+                    None | Some("" | "cubic") => proxy_config::Congestion::Cubic,
+                    Some("bbr") => proxy_config::Congestion::Bbr,
+                    Some("new_reno" | "reno" | "newreno") => proxy_config::Congestion::NewReno,
+                    Some(_) => bail!("unsupported managed TUIC congestion control"),
+                };
+                NodeProtocol::Tuic(proxy_config::TuicInbound {
+                    congestion_control,
+                    zero_rtt_handshake: self.zero_rtt_handshake.unwrap_or_default(),
+                })
+            }
             "shadowsocks" => {
                 let cipher = self
                     .cipher
@@ -336,7 +396,16 @@ impl NodeResponse {
                 .unwrap_or("/")
                 .to_owned()
         };
-        let transport = match self.network.as_deref().unwrap_or("tcp") {
+        let quic = matches!(
+            protocol,
+            NodeProtocol::Hysteria2 { .. } | NodeProtocol::Tuic(_)
+        );
+        let transport = match self
+            .network
+            .as_deref()
+            .unwrap_or(if quic { "udp" } else { "tcp" })
+        {
+            "udp" | "quic" if quic => Transport::Raw,
             "tcp" | "raw" | "" => Transport::Raw,
             "ws" | "websocket" => Transport::Ws {
                 path: path(),
@@ -384,6 +453,11 @@ impl NodeResponse {
             2 => decode_reality(&self.tls_settings)?,
             _ => bail!("invalid managed security type"),
         };
+        ensure!(
+            !quic
+                || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::Tls(_)),
+            "managed QUIC protocols require native transport and TLS"
+        );
         ensure!(
             !matches!(transport, Transport::H2 { .. }) || matches!(security, NodeSecurity::Tls(_)),
             "managed HTTP/2 requires TLS"

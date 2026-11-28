@@ -1,6 +1,6 @@
 mod http2;
 mod reality;
-mod tls;
+pub(crate) mod tls;
 mod websocket;
 
 use std::{path::Path, time::Duration};

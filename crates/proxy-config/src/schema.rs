@@ -2,6 +2,8 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 use serde::Deserialize;
 
+use crate::{Hysteria2Inbound, Hysteria2Outbound, TuicInbound, TuicOutbound};
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -73,6 +75,8 @@ pub enum Protocol {
     Socks5,
     Vless,
     Shadowsocks,
+    Hysteria2,
+    Tuic,
     Direct,
     Reject,
 }
@@ -87,6 +91,8 @@ pub struct Inbound {
     pub password: Option<SecretValue>,
     pub server_key: Option<SecretValue>,
     pub decryption: Option<SecretValue>,
+    pub hysteria2: Option<Hysteria2Inbound>,
+    pub tuic: Option<TuicInbound>,
     #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
@@ -101,6 +107,8 @@ pub struct Outbound {
     pub port: Option<u16>,
     pub uuid: Option<SecretValue>,
     pub encryption: Option<SecretValue>,
+    pub hysteria2: Option<Hysteria2Outbound>,
+    pub tuic: Option<TuicOutbound>,
     pub flow: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,
@@ -179,6 +187,7 @@ pub struct LocalNodes {
 pub struct LocalUser {
     pub uuid: Option<SecretValue>,
     pub key: Option<SecretValue>,
+    pub password: Option<SecretValue>,
     pub flow: Option<String>,
     pub speed_limit: Option<String>,
     pub device_limit: Option<usize>,

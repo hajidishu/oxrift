@@ -83,12 +83,21 @@ impl Users {
     }
 
     pub fn connect(&self, uuid: Uuid, ip: IpAddr) -> Result<Session> {
+        self.connect_with_key(uuid, ip, false)
+    }
+
+    pub fn connect_exact(&self, uuid: Uuid, ip: IpAddr) -> Result<Session> {
+        self.connect_with_key(uuid, ip, true)
+    }
+
+    fn connect_with_key(&self, uuid: Uuid, ip: IpAddr, exact: bool) -> Result<Session> {
         let user = self
             .entries
             .read()
             .expect("user lock poisoned")
             .active
             .get(&user_key(uuid))
+            .filter(|user| !exact || user.spec.uuid == uuid)
             .cloned()
             .context("unknown user")?;
         ensure!(!user.removed.is_cancelled(), "user removed");

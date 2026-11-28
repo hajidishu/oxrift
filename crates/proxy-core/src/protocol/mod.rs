@@ -1,7 +1,10 @@
 pub mod address;
 pub mod datagram;
+pub mod hysteria2;
+pub mod quic;
 pub mod shadowsocks;
 pub mod socks5;
+pub mod tuic;
 pub mod vless;
 
 pub use address::Destination;

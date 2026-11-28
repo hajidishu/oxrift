@@ -1,4 +1,6 @@
-use std::{io, sync::Arc, time::Duration};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+
+use anyhow::Result;
 
 use proxy_core::transport::Incoming;
 use tokio::{net::TcpListener, sync::watch, task::JoinSet, time::timeout};
@@ -6,7 +8,40 @@ use tokio_util::sync::CancellationToken;
 
 use super::connections::{NodeState, Shared, connection};
 
-pub async fn serve(
+pub(super) enum Bound {
+    Tcp(TcpListener),
+    Quic(quinn::Endpoint),
+}
+
+impl Bound {
+    pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
+        match &node.quic {
+            Some(config) => Ok(Self::Quic(config.bind(address)?)),
+            None => Ok(Self::Tcp(TcpListener::bind(address).await?)),
+        }
+    }
+
+    pub fn endpoint(&self) -> Option<quinn::Endpoint> {
+        match self {
+            Self::Tcp(_) => None,
+            Self::Quic(endpoint) => Some(endpoint.clone()),
+        }
+    }
+
+    pub async fn serve(
+        self,
+        state: watch::Receiver<Arc<NodeState>>,
+        shared: Arc<Shared>,
+        cancellation: CancellationToken,
+    ) {
+        match self {
+            Self::Tcp(listener) => serve_tcp(listener, state, shared, cancellation).await,
+            Self::Quic(endpoint) => super::quic::serve(endpoint, state, shared, cancellation).await,
+        }
+    }
+}
+
+async fn serve_tcp(
     listener: TcpListener,
     states: watch::Receiver<Arc<NodeState>>,
     shared: Arc<Shared>,
@@ -32,7 +67,8 @@ pub async fn serve(
                         carriers.spawn(async move {
                             let node = states.borrow().clone();
                             let debug = shared.debug;
-                            let accepted = timeout(shared.handshake, node.ingress.accept(socket, shared.handshake)).await;
+                            let Some(ingress) = &node.ingress else { return; };
+                            let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
                             drop(handshake);
                             match accepted {
                                 Ok(Ok(Incoming::One(stream))) => {

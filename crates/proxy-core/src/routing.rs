@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
-    protocol::{Destination, address::Host, datagram::DatagramLink, shadowsocks, vless},
+    protocol::{Destination, address::Host, datagram::DatagramLink, quic, shadowsocks, vless},
     transport::Egress,
 };
 
@@ -20,6 +20,7 @@ enum RouteOutbound {
     Reject,
     Vless(Box<VlessOutbound>),
     Shadowsocks(Box<shadowsocks::Client>),
+    Quic(Box<quic::Client>),
 }
 
 struct VlessOutbound {
@@ -85,6 +86,7 @@ impl Router {
             RouteOutbound::Direct => connect_direct(target).await,
             RouteOutbound::Reject => bail!("rejected by routing"),
             RouteOutbound::Shadowsocks(client) => client.connect(target).await,
+            RouteOutbound::Quic(client) => client.connect(target).await,
             RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
         }
     }
@@ -96,6 +98,7 @@ impl Router {
             RouteOutbound::Shadowsocks(client) => {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
+            RouteOutbound::Quic(client) => Ok(DatagramLink::Quic(Box::new(client.udp().await?))),
             RouteOutbound::Vless(outbound) => Ok(DatagramLink::Vless {
                 stream: outbound.open(target, vless::Command::Udp).await?,
                 input: Default::default(),
@@ -132,6 +135,14 @@ impl RouteOutbound {
             config.protocol == Protocol::Vless || config.encryption.is_none(),
             "encryption requires VLESS"
         );
+        ensure!(
+            config.protocol == Protocol::Hysteria2 || config.hysteria2.is_none(),
+            "hysteria2 settings require the Hysteria2 protocol"
+        );
+        ensure!(
+            config.protocol == Protocol::Tuic || config.tuic.is_none(),
+            "tuic settings require the TUIC protocol"
+        );
         match config.protocol {
             Protocol::Direct => Ok(Self::Direct),
             Protocol::Reject => Ok(Self::Reject),
@@ -151,6 +162,9 @@ impl RouteOutbound {
                 Ok(Self::Shadowsocks(Box::new(shadowsocks::Client::new(
                     &server, port, &cipher, password,
                 )?)))
+            }
+            Protocol::Hysteria2 | Protocol::Tuic => {
+                Ok(Self::Quic(Box::new(quic_outbound(config, base)?)))
             }
             Protocol::Vless => {
                 ensure!(config.flow.is_none(), "VLESS Vision is not implemented");
@@ -188,6 +202,61 @@ impl RouteOutbound {
             _ => bail!("unsupported outbound protocol"),
         }
     }
+}
+
+fn quic_outbound(config: Outbound, base: &Path) -> Result<quic::Client> {
+    quic::validate_transport(&config.transport)?;
+    let server = config.server.context("server is required")?;
+    let port = config
+        .port
+        .filter(|&port| port > 0)
+        .context("port is required")?;
+    let password = config
+        .password
+        .context("password is required")?
+        .read(base)?;
+    ensure!(!password.is_empty(), "password is empty");
+    let (controller, credentials, obfs) = if config.protocol == Protocol::Hysteria2 {
+        http::HeaderValue::from_str(&password).context("invalid Hysteria2 password")?;
+        let settings = config.hysteria2.unwrap_or_default();
+        let [send, receive] = settings.bandwidth.bytes_per_second()?;
+        let obfs = quic::read_obfs(settings.obfs.as_ref(), base)?;
+        (
+            proxy_config::Congestion::Bbr,
+            quic::Credentials::Hysteria2 {
+                password,
+                send,
+                receive,
+            },
+            obfs,
+        )
+    } else {
+        let settings = config.tuic.unwrap_or_default();
+        let uuid = config
+            .uuid
+            .context("uuid is required")?
+            .read(base)?
+            .parse()
+            .context("invalid TUIC UUID")?;
+        (
+            settings.congestion_control,
+            quic::Credentials::Tuic {
+                uuid,
+                password,
+                mode: settings.udp_relay_mode,
+            },
+            None,
+        )
+    };
+    quic::Client::new(
+        server,
+        port,
+        &config.security,
+        base,
+        controller,
+        credentials,
+        obfs,
+    )
 }
 
 async fn connect_direct(target: &Destination) -> Result<Stream> {

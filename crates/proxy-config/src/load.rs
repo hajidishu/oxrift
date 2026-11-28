@@ -40,6 +40,13 @@ pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
             if let Some(secret) = &mut node.server_key {
                 secret.make_absolute(local_base);
             }
+            if let Some(crate::Hysteria2Obfs::Salamander { password }) = node
+                .hysteria2
+                .as_mut()
+                .and_then(|settings| settings.obfs.as_mut())
+            {
+                password.make_absolute(local_base);
+            }
             if let Some(secret) = &mut node.decryption {
                 secret.make_absolute(local_base);
             }
@@ -47,6 +54,9 @@ pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
         for users in manual.user_sets.values_mut() {
             for user in users.values_mut() {
                 if let Some(secret) = &mut user.uuid {
+                    secret.make_absolute(local_base);
+                }
+                if let Some(secret) = &mut user.password {
                     secret.make_absolute(local_base);
                 }
                 if let Some(secret) = &mut user.key {

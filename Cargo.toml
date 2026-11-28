@@ -12,15 +12,20 @@ aes = "0.9"
 anyhow = "1"
 aws-lc-rs = "1"
 base64 = "0.22"
+blake2 = "0.10"
 blake3 = "1"
 bytes = "1"
 ctr = "0.10"
 futures-util = { version = "0.3", features = ["sink"] }
 h2 = "0.4"
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
 http = "1"
 ml-kem = { version = "0.3", features = ["zeroize"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rmp-serde = "1"
+quinn = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+quinn-proto = { version = "0.11", default-features = false }
 rcgen = "0.14"
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "ring", "tls12"] }

@@ -60,14 +60,31 @@ pub(super) fn accept_pem(
     transport: &Transport,
     configured: &[String],
 ) -> Result<TlsAcceptor> {
+    let mut config = server_config(certificate, key)?;
+    config.alpn_protocols = alpn(configured, transport);
+    Ok(TlsAcceptor::from(Arc::new(config)))
+}
+
+pub(crate) fn server_config(certificate: &[u8], key: &[u8]) -> Result<ServerConfig> {
     let chain = rustls_pemfile::certs(&mut Cursor::new(certificate))
         .collect::<std::io::Result<Vec<_>>>()?;
     let key = rustls_pemfile::private_key(&mut Cursor::new(key))?.context("no PEM private key")?;
-    let mut config = ServerConfig::builder()
+    Ok(ServerConfig::builder()
         .with_no_client_auth()
-        .with_single_cert(chain, key)?;
-    config.alpn_protocols = alpn(configured, transport);
-    Ok(TlsAcceptor::from(Arc::new(config)))
+        .with_single_cert(chain, key)?)
+}
+
+pub(crate) fn client_config(ca_file: Option<&Path>, base: &Path) -> Result<ClientConfig> {
+    let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(path) = ca_file {
+        let pem = fs::read(base.join(path)).context("read TLS trust certificates")?;
+        for cert in rustls_pemfile::certs(&mut Cursor::new(pem)) {
+            roots.add(cert?)?;
+        }
+    }
+    Ok(ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth())
 }
 
 pub(super) fn connector(
@@ -85,17 +102,7 @@ pub(super) fn connector(
             alpn: configured,
             ..
         } => {
-            let mut roots =
-                RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            if let Some(path) = ca_file {
-                let pem = fs::read(base.join(path)).context("read TLS trust certificates")?;
-                for cert in rustls_pemfile::certs(&mut Cursor::new(pem)) {
-                    roots.add(cert?)?;
-                }
-            }
-            let mut config = ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+            let mut config = client_config(ca_file.as_deref(), base)?;
             config.alpn_protocols = alpn(configured, transport);
             let name = ServerName::try_from(server_name.as_deref().unwrap_or(server).to_owned())?;
             Ok((Some(TlsConnector::from(Arc::new(config))), Some(name)))
