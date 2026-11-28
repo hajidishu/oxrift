@@ -1,8 +1,15 @@
-use std::{collections::HashSet, fs, path::Path, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    path::Path,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::{Config, LocalNodes, Mode, SecretReference, SecretValue, Security, Transport};
+use crate::{
+    Config, LocalNodes, Mode, Outbound, Routing, SecretReference, SecretValue, Security, Transport,
+};
 
 pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
     let config: Config = read_yaml(path)?;
@@ -119,16 +126,20 @@ pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
         validate_layers(transport, security).with_context(|| format!("node {name}"))?;
     }
     if let Some(routing) = &config.routing {
-        for name in std::iter::once(&routing.default_outbound)
-            .chain(routing.rules.iter().map(|r| &r.outbound))
-        {
-            ensure!(
-                config.outbounds.contains_key(name),
-                "unknown outbound {name}"
-            );
-        }
+        routing.validate_outbounds(&config.outbounds)?;
     }
     Ok((config, manual))
+}
+
+impl Routing {
+    pub fn validate_outbounds(&self, outbounds: &BTreeMap<String, Outbound>) -> Result<()> {
+        for name in std::iter::once(&self.default_outbound)
+            .chain(self.rules.iter().map(|rule| &rule.outbound))
+        {
+            ensure!(outbounds.contains_key(name), "unknown outbound {name}");
+        }
+        Ok(())
+    }
 }
 
 fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
@@ -136,7 +147,7 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     yaml_serde::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
-fn validate_layers(transport: &Transport, security: &Security) -> Result<()> {
+pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()> {
     match (transport, security) {
         (Transport::Ws { .. } | Transport::H2 { .. }, Security::Reality { .. }) => {
             bail!("REALITY requires RAW or gRPC")

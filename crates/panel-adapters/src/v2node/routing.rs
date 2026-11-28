@@ -1,0 +1,81 @@
+use std::collections::BTreeMap;
+
+use anyhow::{Result, ensure};
+use proxy_config::{Hysteria2Obfs, Outbound, Routing, SecretValue, Security};
+use serde::{Deserialize, Deserializer, de};
+
+use crate::RoutingPolicy;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeRouting {
+    schema_version: u32,
+    outbounds: BTreeMap<String, Outbound>,
+    routing: Routing,
+}
+
+pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Option<RoutingPolicy>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // Serde diagnostics can include raw values. Routing responses contain credentials.
+    let policy = NativeRouting::deserialize(deserializer)
+        .map_err(|_| de::Error::custom("invalid oxrift_routing schema"))?;
+    ensure_native_policy(policy)
+        .map(Some)
+        .map_err(de::Error::custom)
+}
+
+fn ensure_native_policy(policy: NativeRouting) -> Result<RoutingPolicy> {
+    ensure!(
+        policy.schema_version == 1,
+        "unsupported oxrift_routing schema_version"
+    );
+    for (name, outbound) in &policy.outbounds {
+        ensure!(
+            !name.trim().is_empty(),
+            "oxrift_routing outbound name is empty"
+        );
+        ensure!(
+            !uses_local_resources(outbound),
+            "oxrift_routing outbounds must use literal credentials and no local certificate files"
+        );
+    }
+    Ok(RoutingPolicy {
+        outbounds: policy.outbounds,
+        routing: policy.routing,
+    })
+}
+
+fn uses_local_resources(outbound: &Outbound) -> bool {
+    let public_key = match &outbound.security {
+        Security::Tls {
+            certificate_file,
+            ca_file,
+            private_key,
+            ..
+        } if certificate_file.is_some() || ca_file.is_some() || private_key.is_some() => {
+            return true;
+        }
+        Security::Reality {
+            private_key: Some(_),
+            ..
+        } => return true,
+        Security::Reality { public_key, .. } => public_key.as_ref(),
+        _ => None,
+    };
+    let obfs_password = outbound
+        .hysteria2
+        .as_ref()
+        .and_then(|settings| settings.obfs.as_ref())
+        .map(|Hysteria2Obfs::Salamander { password }| password);
+    [
+        outbound.uuid.as_ref(),
+        outbound.password.as_ref(),
+        outbound.encryption.as_ref(),
+        public_key,
+        obfs_password,
+    ]
+    .into_iter()
+    .any(|secret| matches!(secret, Some(SecretValue::Reference(_))))
+}

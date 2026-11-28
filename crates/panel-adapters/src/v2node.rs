@@ -1,3 +1,5 @@
+mod routing;
+
 use std::{
     collections::BTreeMap,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -12,7 +14,9 @@ use reqwest::{Client, Method, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::{Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, PemIdentity, Update};
+use crate::{
+    Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, PemIdentity, RoutingPolicy, Update,
+};
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
 
@@ -68,6 +72,9 @@ impl V2Node {
         msgpack: bool,
     ) -> Result<Update<T>> {
         let mut request = self.request(id, Method::GET, path)?;
+        if path == CONFIG {
+            request = request.query(&[("routing_format", "oxrift-v1")]);
+        }
         if let Some(tag) = etag {
             request = request.header(header::IF_NONE_MATCH, tag);
         }
@@ -78,6 +85,11 @@ impl V2Node {
         if response.status() == StatusCode::NOT_MODIFIED {
             ensure!(etag.is_some(), "unexpected panel 304");
             return Ok(Update::Unchanged);
+        }
+        if path == CONFIG && response.status() == StatusCode::CONFLICT {
+            bail!(
+                "panel rejected the assigned routing policy for node {id} (HTTP 409); check the node's route assignment"
+            );
         }
         ensure!(
             response.status().is_success(),
@@ -245,6 +257,8 @@ struct NodeResponse {
     encryption_settings: Value,
     #[serde(default)]
     routes: Vec<Value>,
+    #[serde(default, deserialize_with = "routing::deserialize")]
+    oxrift_routing: Option<RoutingPolicy>,
     base_config: BaseConfig,
 }
 
@@ -382,7 +396,7 @@ impl NodeResponse {
         );
         ensure!(
             self.routes.is_empty(),
-            "managed routing rules are not implemented"
+            "panel returned legacy Xray routes; assign an Oxrift routing policy"
         );
         ensure!(self.server_port > 0, "managed listener port is zero");
         ensure!(
@@ -480,6 +494,7 @@ impl NodeResponse {
             transport,
             security,
             protocol,
+            routing: self.oxrift_routing,
             pull_interval: Duration::from_secs(self.base_config.pull_interval),
             push_interval: Duration::from_secs(self.base_config.push_interval),
             report_min_bytes: self

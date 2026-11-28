@@ -9,7 +9,9 @@ use std::{
 };
 
 use anyhow::Result;
-use proxy_config::{Transport, TuicInbound, vless_encryption::EncryptionProfile};
+use proxy_config::{
+    Outbound, Routing, Transport, TuicInbound, vless_encryption::EncryptionProfile,
+};
 use proxy_core::users::UserSpec;
 
 pub use v2node::V2Node;
@@ -25,9 +27,16 @@ pub struct Node {
     pub transport: Transport,
     pub security: NodeSecurity,
     pub protocol: NodeProtocol,
+    pub routing: Option<RoutingPolicy>,
     pub pull_interval: Duration,
     pub push_interval: Duration,
     pub report_min_bytes: u64,
+}
+
+#[derive(Clone)]
+pub struct RoutingPolicy {
+    pub outbounds: BTreeMap<String, Outbound>,
+    pub routing: Routing,
 }
 
 #[derive(Clone)]

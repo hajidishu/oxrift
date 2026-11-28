@@ -80,6 +80,7 @@ pub(super) async fn serve(
                 let Some(incoming) = incoming else { break; };
                 let Ok(carrier) = shared.permits.clone().try_acquire_owned() else { incoming.refuse(); continue; };
                 let Ok(handshake) = shared.handshakes.clone().try_acquire_owned() else { incoming.refuse(); continue; };
+                let states = states.clone();
                 let node = states.borrow().clone();
                 let shared = shared.clone();
                 let cancellation = cancellation.clone();
@@ -95,7 +96,7 @@ pub(super) async fn serve(
                                 Ok::<_, anyhow::Error>((connection, authenticated))
                             }).await??;
                             drop(handshake);
-                            carrier_loop(connection, authenticated, node, &shared).await
+                            carrier_loop(connection, authenticated, states, &shared).await
                         } => result,
                     };
                     if let Err(error) = result && shared.debug {
@@ -214,9 +215,11 @@ async fn read_control(mut input: RecvStream) -> Result<Control> {
 async fn carrier_loop(
     connection: Connection,
     mut authenticated: Authenticated,
-    node: Arc<NodeState>,
+    mut states: watch::Receiver<Arc<NodeState>>,
     shared: &Arc<Shared>,
 ) -> Result<()> {
+    let mut node = states.borrow_and_update().clone();
+    let mut watch_open = true;
     let wire = authenticated.wire;
     let session = authenticated.session;
     let mut udp = datagrams::Sessions::new(wire);
@@ -229,6 +232,13 @@ async fn carrier_loop(
         tokio::select! {
             _ = session.cancel().cancelled() => break,
             _ = connection.closed() => break,
+            changed = states.changed(), if watch_open => {
+                if changed.is_ok() {
+                    node = states.borrow_and_update().clone();
+                } else {
+                    watch_open = false;
+                }
+            }
             _ = tasks.join_next(), if !tasks.is_empty() => {}
             _ = udp.reap(), if udp.has_tasks() => {}
             incoming = connection.accept_bi() => {

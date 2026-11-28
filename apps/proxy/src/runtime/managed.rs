@@ -118,36 +118,63 @@ async fn sync(
         Ok(changed)
     });
     let node_result = match node {
-        Ok(Update::Changed { value, etag }) if running.is_some() || user_result.is_ok() => {
-            let intervals = (
-                value.pull_interval,
-                value.push_interval,
-                value.report_min_bytes,
-            );
-            apply(binding, shared, users, last_sync, running, value).await?;
-            *node_tag = etag;
-            Some(intervals)
-        }
-        Ok(Update::Unchanged) => {
-            if user_result.as_ref().is_ok_and(|changed| *changed)
-                && let Some(current) = running.as_ref()
-                && matches!(
-                    current.config.protocol,
-                    NodeProtocol::Shadowsocks2022 { .. }
+        Ok(Update::Changed {
+            value: mut node,
+            etag,
+        }) if running.is_some() || user_result.is_ok() => {
+            async {
+                let intervals = (
+                    node.pull_interval,
+                    node.push_interval,
+                    node.report_min_bytes,
+                );
+                let router = match node.routing.take() {
+                    Some(policy) => Router::new(
+                        Some(policy.routing),
+                        policy.outbounds,
+                        std::path::Path::new("."),
+                    )
+                    .context("invalid assigned routing policy")?,
+                    None => Router::direct(),
+                };
+                apply(
+                    binding,
+                    shared,
+                    users,
+                    last_sync,
+                    running,
+                    node,
+                    Arc::new(router),
                 )
-            {
-                let config = current.config.clone();
-                apply(binding, shared, users, last_sync, running, config).await?;
+                .await?;
+                *node_tag = etag;
+                Ok(Some(intervals))
             }
-            None
+            .await
         }
-        Ok(_) => None,
-        Err(error) => return Err(error.context("node synchronization")),
+        Ok(_) => Ok(None),
+        Err(error) => Err(error.context("node synchronization")),
     };
+    if user_result.as_ref().is_ok_and(|changed| *changed)
+        && !matches!(node_result, Ok(Some(_)))
+        && let Some(current) = running.as_ref()
+        && matches!(
+            current.config.protocol,
+            NodeProtocol::Shadowsocks2022 { .. }
+        )
+    {
+        // A policy failure must not hold back the listener's user keys.
+        let config = current.config.clone();
+        let router = Arc::clone(&current.state.borrow().router);
+        if let Err(error) = apply(binding, shared, users, last_sync, running, config, router).await
+        {
+            eprintln!("{}: user keys: {error:#}", binding.name);
+        }
+    }
     if let Err(error) = user_result {
         eprintln!("{}: user synchronization: {error:#}", binding.name);
     }
-    Ok(node_result)
+    node_result
 }
 
 async fn apply(
@@ -157,6 +184,7 @@ async fn apply(
     last_sync: &Arc<Mutex<Instant>>,
     running: &mut Option<Running>,
     node: Node,
+    router: Arc<Router>,
 ) -> Result<()> {
     let quic = quic::panel_config(&node.protocol, &node.security)?;
     let ingress = if quic.is_some() {
@@ -226,7 +254,7 @@ async fn apply(
         ingress,
         quic,
         users: users.clone(),
-        router: Arc::new(Router::direct()),
+        router,
         shadowsocks,
         vless_encryption,
         staleness: Some((last_sync.clone(), binding.max_staleness)),

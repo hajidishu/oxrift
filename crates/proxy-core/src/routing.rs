@@ -49,6 +49,9 @@ impl Router {
         outbounds: BTreeMap<String, Outbound>,
         base: &Path,
     ) -> Result<Self> {
+        if let Some(settings) = &routes {
+            settings.validate_outbounds(&outbounds)?;
+        }
         let outbounds = outbounds
             .into_iter()
             .map(|(name, config)| {
@@ -131,6 +134,7 @@ impl Router {
 
 impl RouteOutbound {
     fn new(config: Outbound, base: &Path) -> Result<Self> {
+        proxy_config::validate_layers(&config.transport, &config.security)?;
         ensure!(
             config.protocol == Protocol::Vless || config.encryption.is_none(),
             "encryption requires VLESS"
