@@ -3,8 +3,10 @@ mod connections;
 mod datagrams;
 mod listeners;
 mod managed;
+mod passwords;
 mod quic;
 mod socks_udp;
+mod stream_udp;
 mod xudp;
 
 use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
@@ -118,6 +120,7 @@ fn prepare_local(
     let mut shadowsocks = None;
     let mut quic = None;
     let mut anytls = None;
+    let mut trojan = None;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
         "hysteria2 settings require the Hysteria2 protocol"
@@ -142,6 +145,23 @@ fn prepare_local(
                 .and_then(|key| groups.get(key))
                 .context("QUIC user_set is required")?;
             quic = Some(quic::local_config(&spec, group, &users, base)?);
+        }
+        Protocol::Trojan => {
+            ensure!(
+                !matches!(spec.security, Security::None),
+                "Trojan requires TLS or REALITY"
+            );
+            let group = spec
+                .user_set
+                .as_deref()
+                .and_then(|key| groups.get(key))
+                .context("Trojan user_set is required")?;
+            trojan = Some(passwords::local(
+                group,
+                &users,
+                base,
+                proxy_core::protocol::trojan::password_key,
+            )?);
         }
         Protocol::Anytls => {
             let group = spec
@@ -245,6 +265,7 @@ fn prepare_local(
     state.shadowsocks = shadowsocks;
     state.quic = quic;
     state.anytls = anytls;
+    state.trojan = trojan;
     state.vless_encryption = vless_encryption;
     Ok(state)
 }

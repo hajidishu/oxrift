@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
-    protocol::{Destination, anytls, datagram::DatagramLink, quic, shadowsocks, vless},
+    protocol::{Destination, anytls, datagram::DatagramLink, quic, shadowsocks, trojan, vless},
     transport::Egress,
 };
 
@@ -24,8 +24,24 @@ enum RouteOutbound {
     Reject,
     Vless(Box<VlessOutbound>),
     Anytls(Box<anytls::Client>),
+    Trojan(Box<TrojanOutbound>),
     Shadowsocks(Box<shadowsocks::Client>),
     Quic(Box<quic::Client>),
+}
+
+struct TrojanOutbound {
+    server: String,
+    port: u16,
+    password: trojan::Password,
+    transport: Egress,
+}
+
+impl TrojanOutbound {
+    async fn open(&self, target: &Destination, udp: bool) -> Result<Stream> {
+        let mut stream = self.transport.connect(&self.server, self.port).await?;
+        trojan::write_request(&mut stream, &self.password, target, udp).await?;
+        Ok(stream)
+    }
 }
 
 struct VlessOutbound {
@@ -89,6 +105,7 @@ impl Router {
             RouteOutbound::Quic(client) => client.connect(target).await,
             RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
             RouteOutbound::Anytls(client) => client.connect(target).await,
+            RouteOutbound::Trojan(outbound) => outbound.open(target, false).await,
         }
     }
 
@@ -105,6 +122,9 @@ impl Router {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
             RouteOutbound::Quic(client) => Ok(DatagramLink::Quic(Box::new(client.udp().await?))),
+            RouteOutbound::Trojan(outbound) => Ok(DatagramLink::Trojan(Box::new(
+                trojan::Datagrams::new(outbound.open(target, true).await?),
+            ))),
             RouteOutbound::Anytls(client) => Ok(DatagramLink::LengthPrefixed {
                 stream: client.udp(target).await?,
                 input: Default::default(),
@@ -184,6 +204,33 @@ impl RouteOutbound {
             }
             Protocol::Hysteria2 | Protocol::Tuic => {
                 Ok(Self::Quic(Box::new(quic_outbound(config, base)?)))
+            }
+            Protocol::Trojan => {
+                ensure!(
+                    !matches!(config.security, Security::None),
+                    "Trojan requires TLS or REALITY"
+                );
+                ensure!(
+                    config.uuid.is_none() && config.flow.is_none() && config.cipher.is_none(),
+                    "Trojan uses password authentication"
+                );
+                let server = config.server.context("server is required")?;
+                let port = config
+                    .port
+                    .filter(|&port| port > 0)
+                    .context("port is required")?;
+                let password = config
+                    .password
+                    .context("password is required")?
+                    .read(base)?;
+                ensure!(!password.is_empty(), "Trojan password is empty");
+                let transport = Egress::new(config.transport, &config.security, &server, base)?;
+                Ok(Self::Trojan(Box::new(TrojanOutbound {
+                    server,
+                    port,
+                    transport,
+                    password: trojan::password_key(&password),
+                })))
             }
             Protocol::Anytls => {
                 ensure!(

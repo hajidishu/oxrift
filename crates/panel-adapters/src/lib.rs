@@ -59,6 +59,7 @@ pub enum NodeSecurity {
 
 #[derive(Clone)]
 pub enum NodeProtocol {
+    Trojan,
     Vless {
         decryption: Option<EncryptionProfile>,
     },

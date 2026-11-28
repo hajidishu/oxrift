@@ -160,7 +160,9 @@ async fn sync(
         && let Some(current) = running.as_ref()
         && matches!(
             current.config.protocol,
-            NodeProtocol::Shadowsocks2022 { .. } | NodeProtocol::Anytls { .. }
+            NodeProtocol::Shadowsocks2022 { .. }
+                | NodeProtocol::Anytls { .. }
+                | NodeProtocol::Trojan
         )
     {
         // A policy failure must not hold back the listener's user keys.
@@ -220,7 +222,10 @@ async fn apply(
         )?),
         _ => None,
     };
+    let trojan = matches!(&node.protocol, NodeProtocol::Trojan)
+        .then(|| super::passwords::managed(users, proxy_core::protocol::trojan::password_key));
     let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
+        NodeProtocol::Trojan => (Protocol::Trojan, None, None),
         NodeProtocol::Hysteria2 { .. } => (Protocol::Hysteria2, None, None),
         NodeProtocol::Tuic(_) => (Protocol::Tuic, None, None),
         NodeProtocol::Anytls { .. } => (Protocol::Anytls, None, None),
@@ -262,6 +267,7 @@ async fn apply(
         ingress,
         quic,
         anytls,
+        trojan,
         users: users.clone(),
         router,
         shadowsocks,

@@ -8,7 +8,7 @@ use anyhow::{Context, Result, ensure};
 use proxy_config::Protocol;
 use proxy_core::{
     Stream,
-    protocol::{shadowsocks, socks5, vless},
+    protocol::{shadowsocks, socks5, trojan, vless},
     relay::{self, BufferBudget},
     routing::Router,
     transport::Ingress,
@@ -38,6 +38,7 @@ pub struct NodeState {
     pub protocol: Protocol,
     pub ingress: Option<Ingress>,
     pub(super) quic: Option<super::quic::Inbound>,
+    pub(super) trojan: Option<trojan::Passwords>,
     pub(super) anytls: Option<super::anytls::InboundConfig>,
     pub users: Arc<Users>,
     pub router: Arc<Router>,
@@ -66,6 +67,7 @@ impl NodeState {
             ingress,
             quic: None,
             anytls: None,
+            trojan: None,
             users,
             router,
             shadowsocks: None,
@@ -114,6 +116,56 @@ pub async fn connection(
             socks5::respond(&mut stream, 0).await?;
             tokio::select! {
                 result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+                _ = cancellation.cancelled() => {}
+            }
+        }
+        Protocol::Trojan => {
+            let passwords = node
+                .trojan
+                .as_ref()
+                .context("Trojan listener was not configured")?;
+            let (user, request) = timeout(
+                shared.handshake,
+                trojan::read_request(&mut stream, passwords),
+            )
+            .await??;
+            let account = Arc::new(node.users.connect_exact(user, peer.ip())?);
+            let forward = async {
+                match request {
+                    trojan::Request::Connect(destination) => {
+                        let mut target = timeout(
+                            shared.connect,
+                            node.router.connect(&node.name, peer, &destination),
+                        )
+                        .await??;
+                        relay::relay(
+                            &mut *stream,
+                            &mut *target,
+                            &shared.budget,
+                            shared.idle,
+                            account.rate(),
+                            |flow, count| account.count(flow, count),
+                        )
+                        .await?;
+                    }
+                    trojan::Request::Associate => {
+                        super::stream_udp::forward(
+                            stream,
+                            super::stream_udp::Framing::Trojan,
+                            None,
+                            &node,
+                            &shared,
+                            peer,
+                            &account,
+                        )
+                        .await?;
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::select! {
+                result = forward => result?,
+                _ = account.cancel().cancelled() => {}
                 _ = cancellation.cancelled() => {}
             }
         }

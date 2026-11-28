@@ -48,6 +48,7 @@ user_sets:
 
 - [SOCKS5](socks5.md)
 - [VLESS](vless.md)
+- [Trojan](trojan.md)
 - [AnyTLS](anytls.md)
 - [Shadowsocks](shadowsocks.md)
 - [Hysteria2](hysteria2.md)

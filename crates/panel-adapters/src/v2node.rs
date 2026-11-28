@@ -348,6 +348,7 @@ fn decode_anytls_padding(value: Value) -> Result<Option<String>> {
 impl NodeResponse {
     fn decode(self) -> Result<Node> {
         let protocol = match self.protocol.as_str() {
+            "trojan" => NodeProtocol::Trojan,
             "vless" => NodeProtocol::Vless {
                 decryption: vless_decryption(self.encryption.as_deref(), self.encryption_settings)?,
             },
@@ -427,6 +428,10 @@ impl NodeResponse {
                 .unwrap_or("/")
                 .to_owned()
         };
+        ensure!(
+            self.protocol != "trojan" || self.tls.unwrap_or(0) != 0,
+            "managed Trojan requires TLS"
+        );
         let quic = matches!(
             protocol,
             NodeProtocol::Hysteria2 { .. } | NodeProtocol::Tuic(_)

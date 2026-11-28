@@ -5,6 +5,7 @@ pub mod hysteria2;
 pub mod quic;
 pub mod shadowsocks;
 pub mod socks5;
+pub mod trojan;
 pub mod tuic;
 pub mod vless;
 
