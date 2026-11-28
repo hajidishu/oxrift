@@ -1,0 +1,27 @@
+# Hysteria2 出站
+
+```yaml
+outbounds:
+  fast:
+    protocol: hysteria2
+    server: "proxy.example.net"
+    port: 443
+    password: { env: HY2_PASSWORD }
+    security:
+      type: tls
+      server_name: "proxy.example.net"
+    hysteria2:
+      bandwidth:
+        up_mbps: 30
+        down_mbps: 100
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `password` | 必填。Hysteria2 用户密码。 |
+| `security` | 必填。使用 [TLS](../security/tls.md)，ALPN 默认是 `h3`。私有 CA 可用 `ca_file`。 |
+| `hysteria2.bandwidth.up_mbps` | 客户端上传带宽，单位为 Mbps。默认 `0`。填写正数且服务端允许带宽协商时，客户端以配置值和服务端接收上限中的较小值运行 Brutal，否则使用 BBR。 |
+| `hysteria2.bandwidth.down_mbps` | 向服务端申报的下载带宽，单位为 Mbps。默认 `0`，此时服务端自行选择发送端拥塞控制。 |
+| `hysteria2.obfs` | 可选。填写 `{ type: salamander, password: { env: HY2_OBFS_PASSWORD } }`。混淆密码与服务端一致。 |
+
+连接通过内置 QUIC 建立。带宽请按客户端实际可用的上下行填写。

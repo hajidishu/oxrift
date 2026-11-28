@@ -28,3 +28,5 @@ routing:
 - [VLESS](vless.md)
 - [AnyTLS](anytls.md)
 - [Shadowsocks](shadowsocks.md)
+- [Hysteria2](hysteria2.md)
+- [TUIC](tuic.md)

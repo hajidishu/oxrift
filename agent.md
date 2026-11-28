@@ -40,6 +40,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 
 - Implement proxy protocols from their specifications and observed interoperability behavior. Use other proxy projects as references and test peers. Keep Oxrift's protocol source original.
 - The initial protocol scope is VLESS and Shadowsocks, with RAW (TCP), gRPC, WebSocket, HTTP/2, TLS, and REALITY where the protocol permits the combination.
+- Support Hysteria2 and TUIC v5 over their native QUIC transport. Keep their QUIC options on their protocol pages. Preserve Hysteria2 bandwidth direction when mapping panel values and support both negotiated Brutal and BBR.
 - Model proxy protocol, transport, and transport security as separate settings. Allow supported combinations and validate the full combination before activation. Keep protocol-specific transports and options with the protocol where the wire format requires them.
 - Preserve interoperability in both directions. For supported combinations, verify that independent clients connect to Oxrift servers and that Oxrift clients connect to independent servers. Use reference implementations and record their versions when qualifying changes to handshakes, framing, credentials, or defaults. Account for limitations in a particular peer or version when interpreting results.
 - Preserve existing valid configuration and wire behavior when extending protocol, transport, or security support. Keep compatibility requirements in this guide.
