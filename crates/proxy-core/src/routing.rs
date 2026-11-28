@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, net::IpAddr, path::Path};
+mod matcher;
+
+use std::{collections::BTreeMap, net::SocketAddr, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
 use proxy_config::{Outbound, Protocol, Routing, Security, Transport};
@@ -6,12 +8,14 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
-    protocol::{Destination, address::Host, datagram::DatagramLink, quic, shadowsocks, vless},
+    protocol::{Destination, datagram::DatagramLink, quic, shadowsocks, vless},
     transport::Egress,
 };
 
+use self::matcher::CompiledRouting;
+
 pub struct Router {
-    routes: Option<Routing>,
+    routes: Option<CompiledRouting>,
     outbounds: BTreeMap<String, RouteOutbound>,
 }
 
@@ -52,6 +56,7 @@ impl Router {
         if let Some(settings) = &routes {
             settings.validate_outbounds(&outbounds)?;
         }
+        let routes = routes.map(CompiledRouting::new).transpose()?;
         let outbounds = outbounds
             .into_iter()
             .map(|(name, config)| {
@@ -60,20 +65,6 @@ impl Router {
                 Ok((name, outbound))
             })
             .collect::<Result<_>>()?;
-        if let Some(settings) = &routes {
-            for rule in &settings.rules {
-                ensure!(
-                    rule.selector
-                        .network
-                        .as_deref()
-                        .is_none_or(|n| matches!(n, "tcp" | "udp")),
-                    "invalid routing network"
-                );
-                for cidr in &rule.selector.ip_cidrs {
-                    parse_cidr(cidr).with_context(|| format!("invalid CIDR {cidr}"))?;
-                }
-            }
-        }
         Ok(Self { routes, outbounds })
     }
 
@@ -84,8 +75,13 @@ impl Router {
         }
     }
 
-    pub async fn connect(&self, inbound: &str, target: &Destination) -> Result<Stream> {
-        match self.select(inbound, target, "tcp")? {
+    pub async fn connect(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+    ) -> Result<Stream> {
+        match self.select(inbound, source, target, "tcp")? {
             RouteOutbound::Direct => connect_direct(target).await,
             RouteOutbound::Reject => bail!("rejected by routing"),
             RouteOutbound::Shadowsocks(client) => client.connect(target).await,
@@ -94,8 +90,13 @@ impl Router {
         }
     }
 
-    pub async fn udp(&self, inbound: &str, target: &Destination) -> Result<DatagramLink> {
-        match self.select(inbound, target, "udp")? {
+    pub async fn udp(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+    ) -> Result<DatagramLink> {
+        match self.select(inbound, source, target, "udp")? {
             RouteOutbound::Direct => Ok(DatagramLink::Direct(target.connect_udp().await?)),
             RouteOutbound::Reject => bail!("rejected by routing"),
             RouteOutbound::Shadowsocks(client) => {
@@ -109,25 +110,33 @@ impl Router {
         }
     }
 
-    pub fn validate_direct_udp(&self, inbound: &str, target: &Destination) -> Result<()> {
+    pub fn validate_direct_udp(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+    ) -> Result<()> {
         ensure!(
-            matches!(self.select(inbound, target, "udp")?, RouteOutbound::Direct),
+            matches!(
+                self.select(inbound, source, target, "udp")?,
+                RouteOutbound::Direct
+            ),
             "UDP requires a direct outbound"
         );
         Ok(())
     }
 
-    fn select(&self, inbound: &str, target: &Destination, network: &str) -> Result<&RouteOutbound> {
+    fn select(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+        network: &str,
+    ) -> Result<&RouteOutbound> {
         let Some(settings) = &self.routes else {
             return Ok(&RouteOutbound::Direct);
         };
-        let route = settings
-            .rules
-            .iter()
-            .find(|rule| matches_selector(&rule.selector, inbound, target, network))
-            .map_or(settings.default_outbound.as_str(), |rule| {
-                rule.outbound.as_str()
-            });
+        let route = settings.outbound(inbound, source, target, network);
         self.outbounds.get(route).context("outbound missing")
     }
 }
@@ -267,68 +276,4 @@ async fn connect_direct(target: &Destination) -> Result<Stream> {
     let stream = target.connect().await?;
     stream.set_nodelay(true)?;
     Ok(Box::new(stream))
-}
-
-fn matches_selector(
-    selector: &proxy_config::Selector,
-    inbound: &str,
-    target: &Destination,
-    network: &str,
-) -> bool {
-    if selector
-        .network
-        .as_deref()
-        .is_some_and(|value| value != network)
-        || (!selector.inbounds.is_empty() && !selector.inbounds.iter().any(|name| name == inbound))
-    {
-        return false;
-    }
-    match &target.host {
-        Host::Domain(domain) => {
-            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
-            (selector.domains.is_empty()
-                || selector
-                    .domains
-                    .iter()
-                    .any(|candidate| candidate.eq_ignore_ascii_case(&domain)))
-                && (selector.domain_suffixes.is_empty()
-                    || selector.domain_suffixes.iter().any(|suffix| {
-                        let suffix = suffix.to_ascii_lowercase();
-                        domain == suffix
-                            || domain
-                                .strip_suffix(&suffix)
-                                .is_some_and(|prefix| prefix.ends_with('.'))
-                    }))
-                && selector.ip_cidrs.is_empty()
-        }
-        Host::Ip(ip) => {
-            selector.domains.is_empty()
-                && selector.domain_suffixes.is_empty()
-                && (selector.ip_cidrs.is_empty()
-                    || selector.ip_cidrs.iter().any(|cidr| matches_cidr(*ip, cidr)))
-        }
-    }
-}
-
-fn parse_cidr(text: &str) -> Result<(IpAddr, u32)> {
-    let (address, prefix) = text.split_once('/').context("missing CIDR prefix")?;
-    let address: IpAddr = address.parse()?;
-    let prefix = prefix.parse()?;
-    ensure!(
-        prefix <= if address.is_ipv4() { 32 } else { 128 },
-        "CIDR prefix too long"
-    );
-    Ok((address, prefix))
-}
-
-fn matches_cidr(ip: IpAddr, text: &str) -> bool {
-    match (ip, parse_cidr(text)) {
-        (IpAddr::V4(ip), Ok((IpAddr::V4(network), prefix))) => {
-            prefix == 0 || (u32::from(ip) ^ u32::from(network)) >> (32 - prefix) == 0
-        }
-        (IpAddr::V6(ip), Ok((IpAddr::V6(network), prefix))) => {
-            prefix == 0 || (u128::from(ip) ^ u128::from(network)) >> (128 - prefix) == 0
-        }
-        _ => false,
-    }
 }

@@ -72,7 +72,7 @@ async fn serve_tcp(
                             drop(handshake);
                             match accepted {
                                 Ok(Ok(Incoming::One(stream))) => {
-                                    if let Err(error) = connection(node, shared, stream, peer.ip(), cancellation, carrier).await
+                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, carrier).await
                                         && debug {
                                         eprintln!("connection from {peer}: {error:#}");
                                     }
@@ -103,7 +103,7 @@ async fn serve_tcp(
                                                 let shared = shared.clone();
                                                 let cancellation = cancellation.clone();
                                                 tasks.spawn(async move {
-                                                    if let Err(error) = connection(node, shared, stream, peer.ip(), cancellation, permit).await
+                                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, permit).await
                                                         && debug {
                                                         eprintln!("connection from {peer}: {error:#}");
                                                     }

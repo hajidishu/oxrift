@@ -89,7 +89,7 @@ pub async fn serve(
         }
         if node
             .router
-            .validate_direct_udp(&node.name, &packet.destination)
+            .validate_direct_udp(&node.name, packet.peer, &packet.destination)
             .is_err()
         {
             continue;

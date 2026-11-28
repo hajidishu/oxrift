@@ -106,7 +106,7 @@ pub(super) async fn serve(
             let _permit = permit;
             let link = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                link = timeout(duration, node.router.udp(&node.name, &destination)) => link,
+                link = timeout(duration, node.router.udp(&node.name, peer, &destination)) => link,
             };
             if let Ok(Ok(link)) = link {
                 let _ = forward(server, peer, destination, link, receive, shutdown).await;

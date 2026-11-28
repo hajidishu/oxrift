@@ -244,12 +244,13 @@ async fn carrier_loop(
             incoming = connection.accept_bi() => {
                 let (send, recv) = incoming?;
                 let Ok(permit) = shared.permits.clone().try_acquire_owned() else { continue; };
+                let peer = connection.remote_address();
                 let node = node.clone();
                 let shared = shared.clone();
                 let session = session.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = tcp(wire, send, recv, &node, &shared, &session).await && shared.debug {
+                    if let Err(error) = tcp(wire, send, recv, &node, &shared, &session, peer).await && shared.debug {
                         eprintln!("{} QUIC stream: {error:#}", node.name);
                     }
                 });
@@ -291,6 +292,7 @@ async fn tcp(
     node: &NodeState,
     shared: &Shared,
     session: &Session,
+    peer: SocketAddr,
 ) -> Result<()> {
     ensure!(node.fresh(), "node user snapshot expired");
     let request = async {
@@ -302,7 +304,7 @@ async fn tcp(
     let destination = timeout(shared.handshake, request).await??;
     let target = timeout(
         shared.connect,
-        node.router.connect(&node.name, &destination),
+        node.router.connect(&node.name, peer, &destination),
     )
     .await;
     if matches!(wire, Wire::Hysteria2) {

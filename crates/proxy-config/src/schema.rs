@@ -217,8 +217,32 @@ pub struct Selector {
     #[serde(default)]
     pub domain_suffixes: Vec<String>,
     #[serde(default)]
+    pub domain_keywords: Vec<String>,
+    #[serde(default)]
+    pub domain_wildcards: Vec<String>,
+    #[serde(default)]
+    pub domain_regexes: Vec<String>,
+    #[serde(default)]
     pub ip_cidrs: Vec<String>,
+    #[serde(default)]
+    pub source_ip_cidrs: Vec<String>,
+    #[serde(default)]
+    pub destination_ports: Vec<PortSpec>,
+    #[serde(default)]
+    pub source_ports: Vec<PortSpec>,
     pub network: Option<String>,
     #[serde(default)]
     pub inbounds: Vec<String>,
+    #[serde(default)]
+    pub and: Option<Vec<Selector>>,
+    #[serde(default)]
+    pub or: Option<Vec<Selector>>,
+    pub not: Option<Box<Selector>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum PortSpec {
+    Port(u16),
+    Range(String),
 }

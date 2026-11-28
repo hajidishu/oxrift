@@ -23,6 +23,7 @@ proxy-config = { path = "../proxy-config" }
 quinn.workspace = true
 quinn-proto.workspace = true
 rcgen.workspace = true
+regex.workspace = true
 ring.workspace = true
 rustls.workspace = true
 rustls-pemfile.workspace = true

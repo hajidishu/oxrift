@@ -28,12 +28,42 @@ routing:
 | --- | --- |
 | `domains` | 精确域名列表。 |
 | `domain_suffixes` | 域名后缀列表。比如 `example.org` 匹配该域名及其子域名。 |
-| `ip_cidrs` | IPv4 或 IPv6 网段列表。当前只对请求中直接提供的 IP 匹配。 |
+| `domain_keywords` | 域名包含任一关键词即命中。 |
+| `domain_wildcards` | 对整个域名匹配。`*` 对应零个或多个字符，`?` 对应一个字符。 |
+| `domain_regexes` | Rust 正则表达式列表，默认忽略大小写。用 `^`、`$` 限定匹配范围。 |
+| `ip_cidrs` | 目标 IPv4 或 IPv6 地址及 CIDR 列表，只匹配请求直接提供的 IP。 |
+| `source_ip_cidrs` | 连接到 Oxrift 的对端 IPv4 或 IPv6 地址及 CIDR 列表。 |
+| `destination_ports` | 目标端口列表。支持单个端口和闭区间，例如 `[443, "5000-5010"]`。 |
+| `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |
-| `inbounds` | 本地配置中的入站或手动节点名称列表。 |
+| `inbounds` | 入站或手动节点名称列表。 |
 
-同一列表命中任意一项即可。一条规则里的多个条件需同时命中。域名和网段规则作用于不同的地址类型，分别写规则。
+同一列表命中任意一项即可。一条规则里的多个条件需同时命中。域名匹配忽略 ASCII 大小写和末尾的点。域名条件和目标 IP 条件作用于不同的地址类型，任一满足即可的规则可用 `or` 组合。
 
-客户端和手动服务端节点在主配置写 `outbounds` 和 `routing`。客户端需要配置路由，手动节点省略时默认直连。V2Node 托管节点在面板上配置。[V2Node 路由](panels/v2node.md#路由)
+源地址和源端口取自 Oxrift 实际接收连接或数据报的地址。SOCKS5 UDP 使用数据报的来源，普通 VLESS UDP 和 XUDP 使用承载连接的来源，Hysteria2 和 TUIC UDP 使用该 UDP 会话建立时的 QUIC 对端地址。通过 NAT 或上游代理接入时，匹配的是 Oxrift 看到的对端地址。
+
+## 组合条件
+
+`and` 的所有子条件都要命中，`or` 命中任一子条件即可，`not` 反转一个子条件。可嵌套使用，也可和其他字段写在同一个 `match` 中。
+
+```yaml
+routing:
+  rules:
+    - match:
+        and:
+          - network: tcp
+            destination_ports: [25, "465-587"]
+          - or:
+              - domain_keywords: ["mail"]
+              - ip_cidrs: ["192.0.2.0/24"]
+        not:
+          source_ip_cidrs: ["10.0.0.0/8"]
+      outbound: block
+  default_outbound: direct
+```
+
+示例中的 `block` 和 `direct` 引用上面定义的出站。
+
+客户端和手动服务端节点在主配置写 `outbounds` 和 `routing`。客户端需要配置路由，手动节点省略时默认直连。V2Node 托管节点在面板上配置，新增字段需要面板支持后才可保存。[V2Node 路由](panels/v2node.md#路由)
 
 SOCKS5 UDP 和 VLESS XUDP 可以选用代理出站。普通 VLESS UDP、手动 Shadowsocks 入站 UDP、Hysteria2 和 TUIC 入站 UDP 支持直连和拒绝。

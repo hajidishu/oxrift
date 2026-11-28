@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::{Result, ensure};
 use proxy_core::{
@@ -34,12 +34,13 @@ pub(super) async fn serve(
     node: Arc<NodeState>,
     shared: Arc<Shared>,
     user: Session,
+    peer: SocketAddr,
 ) -> Result<()> {
     let (reader, writer) = tokio::io::split(stream);
     let (send, receive) = mpsc::channel(8);
     let user = Arc::new(user);
     tokio::select! {
-        result = receive_frames(reader, node, shared, user.clone(), send) => result,
+        result = receive_frames(reader, node, shared, user.clone(), send, peer) => result,
         result = send_frames(writer, &user, receive) => result,
         _ = user.cancel().cancelled() => Ok(()),
     }
@@ -51,6 +52,7 @@ async fn receive_frames(
     shared: Arc<Shared>,
     user: Arc<Session>,
     replies: mpsc::Sender<Reply>,
+    peer: SocketAddr,
 ) -> Result<()> {
     let mut destinations = HashMap::<u16, Destination>::new();
     let mut targets = HashMap::<(u16, Destination), mpsc::Sender<Payload>>::new();
@@ -117,7 +119,11 @@ async fn receive_frames(
         let user = user.clone();
         jobs.spawn(async move {
             let _permit = permit;
-            let link = timeout(shared.connect, node.router.udp(&node.name, &destination)).await;
+            let link = timeout(
+                shared.connect,
+                node.router.udp(&node.name, peer, &destination),
+            )
+            .await;
             if let Ok(Ok(link)) = link {
                 let _ = datagrams(
                     link,

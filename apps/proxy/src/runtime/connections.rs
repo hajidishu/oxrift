@@ -1,5 +1,5 @@
 use std::{
-    net::IpAddr,
+    net::SocketAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -77,7 +77,7 @@ pub async fn connection(
     node: Arc<NodeState>,
     shared: Arc<Shared>,
     mut stream: Stream,
-    address: IpAddr,
+    peer: SocketAddr,
     cancellation: CancellationToken,
     _permit: OwnedSemaphorePermit,
 ) -> Result<()> {
@@ -89,13 +89,13 @@ pub async fn connection(
             {
                 socks5::Request::Connect(destination) => destination,
                 socks5::Request::Associate => {
-                    return super::socks_udp::serve(stream, address, node, shared, cancellation)
+                    return super::socks_udp::serve(stream, peer.ip(), node, shared, cancellation)
                         .await;
                 }
             };
             let connection = timeout(
                 shared.connect,
-                node.router.connect(&node.name, &destination),
+                node.router.connect(&node.name, peer, &destination),
             )
             .await;
             let mut target = match connection {
@@ -125,16 +125,18 @@ pub async fn connection(
                 Ok::<_, anyhow::Error>((stream, request))
             })
             .await??;
-            let session = node.users.connect(request.user, address)?;
+            let session = node.users.connect(request.user, peer.ip())?;
             match request.command {
                 vless::Command::Tcp => {
                     let destination = request
                         .destination
                         .as_ref()
                         .context("missing VLESS TCP destination")?;
-                    let mut target =
-                        timeout(shared.connect, node.router.connect(&node.name, destination))
-                            .await??;
+                    let mut target = timeout(
+                        shared.connect,
+                        node.router.connect(&node.name, peer, destination),
+                    )
+                    .await??;
                     vless::write_response(&mut stream).await?;
                     tokio::select! {
                         result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |flow, count| session.count(flow, count)) => result?,
@@ -147,7 +149,8 @@ pub async fn connection(
                         .destination
                         .as_ref()
                         .context("missing VLESS UDP destination")?;
-                    node.router.validate_direct_udp(&node.name, destination)?;
+                    node.router
+                        .validate_direct_udp(&node.name, peer, destination)?;
                     let socket = timeout(shared.connect, destination.connect_udp()).await??;
                     vless::write_response(&mut stream).await?;
                     tokio::select! {
@@ -159,7 +162,7 @@ pub async fn connection(
                 vless::Command::Xudp => {
                     vless::write_response(&mut stream).await?;
                     tokio::select! {
-                        result = super::xudp::serve(stream, node, shared, session) => result?,
+                        result = super::xudp::serve(stream, node, shared, session, peer) => result?,
                         _ = cancellation.cancelled() => {}
                     }
                 }
@@ -172,10 +175,12 @@ pub async fn connection(
                 .ok_or_else(|| anyhow::anyhow!("Shadowsocks listener was not configured"))?;
             let (mut stream, destination, uid) =
                 timeout(shared.handshake, server.accept(stream)).await??;
-            let session = uid.map(|id| node.users.connect(id, address)).transpose()?;
+            let session = uid
+                .map(|id| node.users.connect(id, peer.ip()))
+                .transpose()?;
             let mut target = timeout(
                 shared.connect,
-                node.router.connect(&node.name, &destination),
+                node.router.connect(&node.name, peer, &destination),
             )
             .await??;
             tokio::select! {

@@ -149,6 +149,7 @@ impl Sessions {
         let carrier = Carrier {
             wire: self.wire,
             connection: connection.clone(),
+            peer: connection.remote_address(),
             node: node.clone(),
             shared: shared.clone(),
             session: session.clone(),
@@ -164,6 +165,7 @@ impl Sessions {
 struct Carrier {
     wire: Wire,
     connection: Connection,
+    peer: SocketAddr,
     node: Arc<NodeState>,
     shared: Arc<Shared>,
     session: Arc<Session>,
@@ -185,7 +187,7 @@ async fn associate(
             tokio::select! {
                 packet = incoming.recv() => {
                     let Some(Queued { packet, _budget }) = packet else { return Ok::<_, anyhow::Error>(false); };
-                    if carrier.node.router.validate_direct_udp(&carrier.node.name, &packet.destination).is_err() {
+                    if carrier.node.router.validate_direct_udp(&carrier.node.name, carrier.peer, &packet.destination).is_err() {
                         return Ok(true);
                     }
                     let target = if let Some((previous, address)) = &resolved

@@ -27,6 +27,7 @@ rmp-serde = "1"
 quinn = { version = "0.11.9", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 quinn-proto = { version = "0.11", default-features = false }
 rcgen = "0.14"
+regex = "1"
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs", "ring", "tls12"] }
 rustls-pemfile = "2"
