@@ -28,6 +28,7 @@ routing:
 - [VLESS](vless.md)
 - [VMess](vmess.md)
 - [Trojan](trojan.md)
+- [SOCKS5](socks5.md)
 - [AnyTLS](anytls.md)
 - [Shadowsocks](shadowsocks.md)
 - [Hysteria2](hysteria2.md)

@@ -120,6 +120,7 @@ pub struct Outbound {
     pub hysteria2: Option<Hysteria2Outbound>,
     pub tuic: Option<TuicOutbound>,
     pub flow: Option<String>,
+    pub username: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,
     #[serde(default)]

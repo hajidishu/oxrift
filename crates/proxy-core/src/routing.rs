@@ -9,7 +9,8 @@ use uuid::Uuid;
 use crate::{
     Stream,
     protocol::{
-        Destination, anytls, datagram::DatagramLink, quic, shadowsocks, trojan, vless, vmess,
+        Destination, anytls, datagram::DatagramLink, quic, shadowsocks, socks5, trojan, vless,
+        vmess,
     },
     transport::Egress,
 };
@@ -24,6 +25,7 @@ pub struct Router {
 enum RouteOutbound {
     Direct,
     Reject,
+    Socks5(Box<socks5::Client>),
     Vless(Box<VlessOutbound>),
     Anytls(Box<anytls::Client>),
     Trojan(Box<TrojanOutbound>),
@@ -119,6 +121,7 @@ impl Router {
         match self.select(inbound, source, target, "tcp")? {
             RouteOutbound::Direct => connect_direct(target).await,
             RouteOutbound::Reject => bail!("rejected by routing"),
+            RouteOutbound::Socks5(client) => client.connect(target).await,
             RouteOutbound::Shadowsocks(client) => client.connect(target).await,
             RouteOutbound::Quic(client) => client.connect(target).await,
             RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
@@ -137,6 +140,9 @@ impl Router {
         match self.select(inbound, source, target, "udp")? {
             RouteOutbound::Direct => Ok(DatagramLink::Direct(target.connect_udp().await?)),
             RouteOutbound::Reject => bail!("rejected by routing"),
+            RouteOutbound::Socks5(client) => {
+                Ok(DatagramLink::Socks5(Box::new(client.udp().await?)))
+            }
             RouteOutbound::Shadowsocks(client) => {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
@@ -216,6 +222,29 @@ impl RouteOutbound {
         match config.protocol {
             Protocol::Direct => Ok(Self::Direct),
             Protocol::Reject => Ok(Self::Reject),
+            Protocol::Socks5 => {
+                ensure!(
+                    matches!(config.transport, Transport::Raw)
+                        && matches!(config.security, Security::None),
+                    "SOCKS5 outbound uses a direct TCP connection"
+                );
+                ensure!(
+                    config.uuid.is_none() && config.flow.is_none() && config.cipher.is_none(),
+                    "invalid SOCKS5 outbound settings"
+                );
+                let server = config.server.context("server is required")?;
+                let port = config.port.context("port is required")?;
+                let credentials = match (config.username, config.password) {
+                    (Some(name), Some(password)) => Some((name, password.read(base)?)),
+                    (None, None) => None,
+                    _ => bail!("SOCKS5 username and password must be configured together"),
+                };
+                Ok(Self::Socks5(Box::new(socks5::Client::new(
+                    server,
+                    port,
+                    credentials,
+                )?)))
+            }
             Protocol::Shadowsocks => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)
@@ -346,7 +375,6 @@ impl RouteOutbound {
                     encryption,
                 })))
             }
-            _ => bail!("unsupported outbound protocol"),
         }
     }
 }

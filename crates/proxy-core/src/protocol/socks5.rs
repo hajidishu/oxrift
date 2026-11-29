@@ -1,3 +1,7 @@
+mod client;
+
+pub use client::{Client, Datagrams};
+
 use std::net::SocketAddr;
 
 use anyhow::{Result, ensure};
