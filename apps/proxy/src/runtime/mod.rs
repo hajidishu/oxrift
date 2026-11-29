@@ -3,6 +3,7 @@ mod connections;
 mod datagrams;
 mod listeners;
 mod managed;
+mod mieru;
 mod passwords;
 mod quic;
 mod quic_transport;
@@ -123,6 +124,7 @@ fn prepare_local(
     let mut anytls = None;
     let mut trojan = None;
     let mut vmess = None;
+    let mut mieru = None;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
         "hysteria2 settings require the Hysteria2 protocol"
@@ -135,7 +137,24 @@ fn prepare_local(
         spec.protocol == Protocol::Anytls || spec.anytls.is_none(),
         "anytls settings require the AnyTLS protocol"
     );
+    ensure!(
+        spec.protocol == Protocol::Mieru || spec.mieru.is_none(),
+        "mieru settings require the Mieru protocol"
+    );
     match spec.protocol {
+        Protocol::Mieru => {
+            ensure!(
+                matches!(spec.transport, Transport::Raw) && matches!(spec.security, Security::None),
+                "Mieru uses its native transport and encryption"
+            );
+            let group = spec
+                .user_set
+                .as_deref()
+                .and_then(|name| groups.get(name))
+                .context("Mieru user_set is required")?;
+            let settings = spec.mieru.unwrap_or_default();
+            mieru = Some(mieru::local(&users, group, base, settings)?);
+        }
         Protocol::Socks5 => ensure!(
             spec.user_set.is_none() && spec.listen.ip().is_loopback(),
             "SOCKS5 no-auth listener must use a loopback address"
@@ -292,6 +311,7 @@ fn prepare_local(
     state.anytls = anytls;
     state.trojan = trojan;
     state.vmess = vmess;
+    state.mieru = mieru;
     state.vless_encryption = vless_encryption;
     Ok(state)
 }

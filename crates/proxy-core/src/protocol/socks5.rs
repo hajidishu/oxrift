@@ -27,6 +27,12 @@ pub async fn request(
     }
     stream.write_all(&[5, 0]).await?;
     stream.flush().await?;
+    read_command(stream).await
+}
+
+pub async fn read_command(
+    stream: &mut (impl AsyncRead + AsyncWrite + Unpin + ?Sized),
+) -> Result<Request> {
     let mut header = [0; 3];
     stream.read_exact(&mut header).await?;
     match header {
@@ -40,6 +46,29 @@ pub async fn request(
             anyhow::bail!("unsupported SOCKS5 request");
         }
     }
+}
+
+pub(super) fn encode_command(command: u8, destination: &Destination) -> Vec<u8> {
+    let mut bytes = vec![5, command, 0];
+    destination.write_socks(&mut bytes);
+    bytes
+}
+
+pub(super) async fn read_reply(
+    stream: &mut (impl AsyncRead + Unpin + ?Sized),
+) -> Result<Destination> {
+    let mut reply = [0; 3];
+    stream.read_exact(&mut reply).await?;
+    ensure!(
+        reply[0] == 5 && reply[2] == 0,
+        "invalid SOCKS5 upstream response"
+    );
+    ensure!(
+        reply[1] == 0,
+        "SOCKS5 upstream request failed with code {}",
+        reply[1]
+    );
+    Destination::read_socks_endpoint(stream).await
 }
 
 pub async fn respond(stream: &mut (impl AsyncWrite + Unpin + ?Sized), code: u8) -> Result<()> {

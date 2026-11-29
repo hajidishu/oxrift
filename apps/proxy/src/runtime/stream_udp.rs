@@ -3,7 +3,7 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 use anyhow::Result;
 use proxy_core::{
     Stream,
-    protocol::{Destination, anytls::udp, datagram::DatagramLink, trojan},
+    protocol::{Destination, anytls::udp, datagram::DatagramLink, mieru, trojan},
     relay::Flow,
     users::Session,
 };
@@ -19,6 +19,7 @@ use super::connections::{NodeState, Shared};
 pub(super) enum Framing {
     Uot(Option<Destination>),
     Trojan,
+    Mieru,
 }
 
 impl Framing {
@@ -26,6 +27,7 @@ impl Framing {
         match self {
             Self::Uot(fixed) => udp::read_packet(reader, fixed.as_ref()).await,
             Self::Trojan => trojan::read_packet(reader).await,
+            Self::Mieru => mieru::udp::read_packet(reader).await,
         }
     }
 
@@ -40,6 +42,7 @@ impl Framing {
                 udp::write_packet(writer, fixed.is_none().then_some(address), data).await
             }
             Self::Trojan => trojan::write_packet(writer, address, data).await,
+            Self::Mieru => mieru::udp::write_packet(writer, address, data).await,
         }
     }
 }

@@ -51,6 +51,7 @@ user_sets:
 - [VMess](vmess.md)
 - [Trojan](trojan.md)
 - [AnyTLS](anytls.md)
+- [Mieru](mieru.md)
 - [Shadowsocks](shadowsocks.md)
 - [Hysteria2](hysteria2.md)
 - [TUIC](tuic.md)

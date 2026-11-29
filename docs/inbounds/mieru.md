@@ -1,0 +1,26 @@
+# Mieru 入站
+
+```yaml
+nodes:
+  edge:
+    protocol: mieru
+    listen: "0.0.0.0:2012"
+    user_set: mieru_users
+    mieru:
+      network: tcp
+      require_user_hint: true
+
+user_sets:
+  mieru_users:
+    alice:
+      password: "replace-with-a-long-password"
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `user_set` | 必填。用户集合的键是用户名，每个用户填写 `password`。 |
+| `mieru.network` | `tcp`（默认）或 `udp`，客户端使用相同网络。两种网络都可代理 TCP 和 UDP。 |
+| `mieru.mtu` | UDP 模式下的 MTU，默认 `1400`，范围 `1280–1500`。 |
+| `mieru.require_user_hint` | 默认 `false`。启用后只接受发送用户提示的客户端。 |
+
+Mieru 使用协议自带的加密和会话层。使用 [V2Node](../panels/v2node.md) 托管时，用户名和密码以面板订阅为准。

@@ -254,6 +254,9 @@ struct NodeResponse {
     zero_rtt_handshake: Option<bool>,
     #[serde(default)]
     padding_scheme: Value,
+    user_hint_is_mandatory: Option<bool>,
+    mtu: Option<u16>,
+    traffic_pattern: Option<String>,
     encryption: Option<String>,
     #[serde(default)]
     encryption_settings: Value,
@@ -350,6 +353,30 @@ impl NodeResponse {
         let protocol = match self.protocol.as_str() {
             "trojan" => NodeProtocol::Trojan,
             "vmess" => NodeProtocol::Vmess,
+            "mieru" => {
+                let network = match self.network.as_deref() {
+                    None | Some("tcp") => proxy_config::MieruNetwork::Tcp,
+                    Some("udp") => proxy_config::MieruNetwork::Udp,
+                    _ => bail!("invalid managed Mieru network"),
+                };
+                ensure!(
+                    self.tls.unwrap_or(0) == 0,
+                    "managed Mieru uses native encryption"
+                );
+                ensure!(
+                    self.traffic_pattern.as_deref().is_none_or(str::is_empty),
+                    "managed Mieru traffic_pattern is unsupported"
+                );
+                ensure!(
+                    self.network_settings.get("server_port_range").is_none(),
+                    "managed Mieru requires one listener port"
+                );
+                NodeProtocol::Mieru(proxy_config::MieruInbound {
+                    network,
+                    mtu: self.mtu,
+                    require_user_hint: self.user_hint_is_mandatory.unwrap_or(false),
+                })
+            }
             "vless" => NodeProtocol::Vless {
                 decryption: vless_decryption(self.encryption.as_deref(), self.encryption_settings)?,
             },
@@ -442,6 +469,7 @@ impl NodeResponse {
             .as_deref()
             .unwrap_or(if quic { "udp" } else { "tcp" })
         {
+            "udp" if matches!(protocol, NodeProtocol::Mieru(_)) => Transport::Raw,
             "udp" | "quic" if quic => Transport::Raw,
             "quic" => Transport::Quic,
             "tcp" | "raw" | "" => Transport::Raw,

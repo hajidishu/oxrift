@@ -3,18 +3,31 @@ use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::Result;
 
 use proxy_core::transport::Incoming;
-use tokio::{net::TcpListener, sync::watch, task::JoinSet, time::timeout};
+use tokio::{
+    net::{TcpListener, UdpSocket},
+    sync::watch,
+    task::JoinSet,
+    time::timeout,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::connections::{NodeState, Shared, connection};
 
 pub(super) enum Bound {
     Tcp(TcpListener),
+    MieruUdp(UdpSocket),
     Quic(quinn::Endpoint),
 }
 
 impl Bound {
     pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
+        if node
+            .mieru
+            .as_ref()
+            .is_some_and(|config| config.network == proxy_config::MieruNetwork::Udp)
+        {
+            return Ok(Self::MieruUdp(UdpSocket::bind(address).await?));
+        }
         match &node.quic {
             Some(config) => Ok(Self::Quic(config.bind(address)?)),
             None => match &node.quic_transport {
@@ -30,7 +43,7 @@ impl Bound {
 
     pub fn endpoint(&self) -> Option<quinn::Endpoint> {
         match self {
-            Self::Tcp(_) => None,
+            Self::Tcp(_) | Self::MieruUdp(_) => None,
             Self::Quic(endpoint) => Some(endpoint.clone()),
         }
     }
@@ -43,6 +56,9 @@ impl Bound {
     ) {
         match self {
             Self::Tcp(listener) => serve_tcp(listener, state, shared, cancellation).await,
+            Self::MieruUdp(socket) => {
+                super::mieru::serve_udp(socket, state, shared, cancellation).await
+            }
             Self::Quic(endpoint) if state.borrow().quic_transport.is_some() => {
                 super::quic_transport::serve(endpoint, state, shared, cancellation).await
             }
@@ -79,11 +95,19 @@ async fn serve_tcp(
                             let debug = shared.debug;
                             let Some(ingress) = &node.ingress else { return; };
                             let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
-                            let anytls_handshake = if node.anytls.is_some() { Some(handshake) } else { None };
+                            let session_handshake = (node.anytls.is_some() || node.mieru.is_some()).then_some(handshake);
                             match accepted {
-                                Ok(Ok(Incoming::One(stream))) if anytls_handshake.is_some() => {
+                                Ok(Ok(Incoming::One(stream))) if node.mieru.is_some() => {
                                     let _carrier = carrier;
-                                    let handshake = anytls_handshake.expect("AnyTLS handshake permit");
+                                    let handshake = session_handshake.expect("Mieru handshake permit");
+                                    if let Err(error) = super::mieru::serve(node, states, shared, stream, peer, cancellation, handshake).await
+                                        && debug {
+                                        eprintln!("Mieru carrier from {peer}: {error:#}");
+                                    }
+                                }
+                                Ok(Ok(Incoming::One(stream))) if node.anytls.is_some() => {
+                                    let _carrier = carrier;
+                                    let handshake = session_handshake.expect("AnyTLS handshake permit");
                                     if let Err(error) = super::anytls::serve(node, states, shared, stream, peer, cancellation, handshake).await
                                         && debug {
                                         eprintln!("AnyTLS carrier from {peer}: {error:#}");

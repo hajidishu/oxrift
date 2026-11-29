@@ -80,6 +80,7 @@ pub enum Protocol {
     Hysteria2,
     Tuic,
     Anytls,
+    Mieru,
     Direct,
     Reject,
 }
@@ -97,6 +98,7 @@ pub struct Inbound {
     pub hysteria2: Option<Hysteria2Inbound>,
     pub tuic: Option<TuicInbound>,
     pub anytls: Option<AnyTlsInbound>,
+    pub mieru: Option<MieruInbound>,
     #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
@@ -109,6 +111,32 @@ pub struct AnyTlsInbound {
     pub padding_scheme: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MieruInbound {
+    #[serde(default)]
+    pub require_user_hint: bool,
+    #[serde(default)]
+    pub network: MieruNetwork,
+    pub mtu: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum MieruNetwork {
+    #[default]
+    Tcp,
+    Udp,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MieruSettings {
+    #[serde(default)]
+    pub network: MieruNetwork,
+    pub mtu: Option<u16>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outbound {
@@ -119,6 +147,7 @@ pub struct Outbound {
     pub encryption: Option<SecretValue>,
     pub hysteria2: Option<Hysteria2Outbound>,
     pub tuic: Option<TuicOutbound>,
+    pub mieru: Option<MieruSettings>,
     pub flow: Option<String>,
     pub username: Option<String>,
     pub cipher: Option<String>,

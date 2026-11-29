@@ -30,6 +30,7 @@ routing:
 - [Trojan](trojan.md)
 - [SOCKS5](socks5.md)
 - [AnyTLS](anytls.md)
+- [Mieru](mieru.md)
 - [Shadowsocks](shadowsocks.md)
 - [Hysteria2](hysteria2.md)
 - [TUIC](tuic.md)

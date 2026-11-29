@@ -9,8 +9,8 @@ use uuid::Uuid;
 use crate::{
     Stream,
     protocol::{
-        Destination, anytls, datagram::DatagramLink, quic, shadowsocks, socks5, trojan, vless,
-        vmess,
+        Destination, anytls, datagram::DatagramLink, mieru, quic, shadowsocks, socks5, trojan,
+        vless, vmess,
     },
     transport::Egress,
 };
@@ -26,6 +26,7 @@ enum RouteOutbound {
     Direct,
     Reject,
     Socks5(Box<socks5::Client>),
+    Mieru(Box<mieru::Client>),
     Vless(Box<VlessOutbound>),
     Anytls(Box<anytls::Client>),
     Trojan(Box<TrojanOutbound>),
@@ -122,6 +123,7 @@ impl Router {
             RouteOutbound::Direct => connect_direct(target).await,
             RouteOutbound::Reject => bail!("rejected by routing"),
             RouteOutbound::Socks5(client) => client.connect(target).await,
+            RouteOutbound::Mieru(client) => client.connect(target).await,
             RouteOutbound::Shadowsocks(client) => client.connect(target).await,
             RouteOutbound::Quic(client) => client.connect(target).await,
             RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
@@ -140,6 +142,7 @@ impl Router {
         match self.select(inbound, source, target, "udp")? {
             RouteOutbound::Direct => Ok(DatagramLink::Direct(target.connect_udp().await?)),
             RouteOutbound::Reject => bail!("rejected by routing"),
+            RouteOutbound::Mieru(client) => Ok(DatagramLink::Mieru(Box::new(client.udp().await?))),
             RouteOutbound::Socks5(client) => {
                 Ok(DatagramLink::Socks5(Box::new(client.udp().await?)))
             }
@@ -219,9 +222,32 @@ impl RouteOutbound {
             config.protocol == Protocol::Tuic || config.tuic.is_none(),
             "tuic settings require the TUIC protocol"
         );
+        ensure!(
+            config.protocol == Protocol::Mieru || config.mieru.is_none(),
+            "mieru settings require the Mieru protocol"
+        );
         match config.protocol {
             Protocol::Direct => Ok(Self::Direct),
             Protocol::Reject => Ok(Self::Reject),
+            Protocol::Mieru => {
+                ensure!(
+                    matches!(config.transport, Transport::Raw)
+                        && matches!(config.security, Security::None),
+                    "Mieru uses its native transport and encryption"
+                );
+                let name = config.username.context("username is required")?;
+                let password = config
+                    .password
+                    .context("password is required")?
+                    .read(base)?;
+                let account = mieru::Account::new(name, &password)?;
+                Ok(Self::Mieru(Box::new(mieru::Client::new(
+                    config.server.context("server is required")?,
+                    config.port.context("port is required")?,
+                    account,
+                    config.mieru.unwrap_or_default(),
+                )?)))
+            }
             Protocol::Socks5 => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)

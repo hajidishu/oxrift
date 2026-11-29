@@ -2,6 +2,7 @@ pub mod address;
 pub mod anytls;
 pub mod datagram;
 pub mod hysteria2;
+pub mod mieru;
 pub mod quic;
 pub mod shadowsocks;
 pub mod socks5;

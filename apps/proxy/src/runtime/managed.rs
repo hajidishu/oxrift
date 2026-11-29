@@ -164,6 +164,7 @@ async fn sync(
                 | NodeProtocol::Anytls { .. }
                 | NodeProtocol::Trojan
                 | NodeProtocol::Vmess
+                | NodeProtocol::Mieru(_)
         )
     {
         // A policy failure must not hold back the listener's user keys.
@@ -250,7 +251,18 @@ async fn apply(
             previous.as_ref().and_then(|state| state.vmess.as_ref()),
         )
     });
+    let mieru = if let NodeProtocol::Mieru(settings) = &node.protocol {
+        let previous = running.as_ref().map(|current| current.state.borrow());
+        Some(super::mieru::managed(
+            users,
+            settings.clone(),
+            previous.as_ref().and_then(|state| state.mieru.as_ref()),
+        )?)
+    } else {
+        None
+    };
     let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
+        NodeProtocol::Mieru(_) => (Protocol::Mieru, None, None),
         NodeProtocol::Vmess => (Protocol::Vmess, None, None),
         NodeProtocol::Trojan => (Protocol::Trojan, None, None),
         NodeProtocol::Hysteria2 { .. } => (Protocol::Hysteria2, None, None),
@@ -297,6 +309,7 @@ async fn apply(
         anytls,
         trojan,
         vmess,
+        mieru,
         users: users.clone(),
         router,
         shadowsocks,
@@ -304,7 +317,13 @@ async fn apply(
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
     if let Some(current) = running.as_mut().filter(|current| {
+        let udp_mieru = |node: &NodeState| {
+            node.mieru
+                .as_ref()
+                .is_some_and(|config| config.network == proxy_config::MieruNetwork::Udp)
+        };
         current.addr == node.listen
+            && udp_mieru(&current.state.borrow()) == udp_mieru(&state)
             && current.endpoint.is_some()
                 == (state.quic.is_some() || state.quic_transport.is_some())
     }) {

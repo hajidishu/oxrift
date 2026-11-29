@@ -6,7 +6,7 @@ use tokio::{
     net::{TcpStream, UdpSocket},
 };
 
-use super::{Destination, Host};
+use super::{Destination, Host, encode_command, read_reply};
 use crate::Stream;
 
 pub struct Client {
@@ -102,21 +102,10 @@ async fn request(
     command: u8,
     destination: &Destination,
 ) -> Result<Destination> {
-    let mut bytes = vec![5, command, 0];
-    destination.write_socks(&mut bytes);
-    stream.write_all(&bytes).await?;
-    let mut response = [0; 3];
-    stream.read_exact(&mut response).await?;
-    ensure!(
-        response[0] == 5 && response[2] == 0,
-        "invalid SOCKS5 upstream response"
-    );
-    ensure!(
-        response[1] == 0,
-        "SOCKS5 upstream request failed with code {}",
-        response[1]
-    );
-    Destination::read_socks_endpoint(stream).await
+    stream
+        .write_all(&encode_command(command, destination))
+        .await?;
+    read_reply(stream).await
 }
 
 pub struct Datagrams {

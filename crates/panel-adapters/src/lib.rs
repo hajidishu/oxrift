@@ -61,6 +61,7 @@ pub enum NodeSecurity {
 pub enum NodeProtocol {
     Trojan,
     Vmess,
+    Mieru(proxy_config::MieruInbound),
     Vless {
         decryption: Option<EncryptionProfile>,
     },
