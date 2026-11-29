@@ -14,7 +14,7 @@ fn alpn(configured: &[String], transport: &Transport) -> Vec<Vec<u8>> {
     }
     match transport {
         Transport::H2 { .. } | Transport::Grpc { .. } => vec![b"h2".to_vec()],
-        Transport::Ws { .. } => vec![b"http/1.1".to_vec()],
+        Transport::Ws { .. } | Transport::HttpUpgrade(_) => vec![b"http/1.1".to_vec()],
         Transport::Raw => Vec::new(),
         Transport::Quic => vec![b"h3".to_vec()],
     }

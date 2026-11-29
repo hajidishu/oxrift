@@ -1409,6 +1409,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "http",
  "serde",
  "uuid",
  "yaml_serde",
@@ -1433,6 +1434,7 @@ dependencies = [
  "h3",
  "h3-quinn",
  "http",
+ "httparse",
  "md-5",
  "ml-kem",
  "proxy-config",

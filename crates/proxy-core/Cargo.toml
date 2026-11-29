@@ -19,6 +19,7 @@ h2.workspace = true
 h3.workspace = true
 h3-quinn.workspace = true
 http.workspace = true
+httparse.workspace = true
 md-5.workspace = true
 ml-kem.workspace = true
 proxy-config = { path = "../proxy-config" }

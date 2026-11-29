@@ -156,6 +156,19 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
             bail!("QUIC transport requires TLS")
         }
         (Transport::H2 { .. }, Security::None) => bail!("HTTP/2 requires TLS"),
+        (Transport::HttpUpgrade(settings), security) => {
+            ensure!(
+                !matches!(security, Security::Reality { .. }),
+                "HTTPUpgrade supports plain TCP or TLS"
+            );
+            if let Security::Tls { alpn, .. } = security {
+                ensure!(
+                    alpn.is_empty() || alpn.as_slice() == ["http/1.1"],
+                    "HTTPUpgrade requires http/1.1 ALPN"
+                );
+            }
+            settings.validate()?;
+        }
         (Transport::Ws { path, .. } | Transport::H2 { path, .. }, _) => {
             ensure!(path.starts_with('/'), "transport.path must start with /");
         }

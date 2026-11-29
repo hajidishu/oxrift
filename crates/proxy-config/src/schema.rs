@@ -165,6 +165,8 @@ pub enum Transport {
     #[serde(alias = "tcp")]
     Raw,
     Quic,
+    #[serde(rename = "httpupgrade")]
+    HttpUpgrade(crate::HttpUpgrade),
     #[serde(alias = "websocket")]
     Ws {
         #[serde(default = "root_path")]

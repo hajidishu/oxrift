@@ -1,4 +1,5 @@
 mod http2;
+mod http_upgrade;
 pub mod quic;
 mod websocket;
 
@@ -70,6 +71,10 @@ impl Ingress {
         key: &str,
         short_ids: &[String],
     ) -> Result<Self> {
+        anyhow::ensure!(
+            !matches!(transport, Transport::HttpUpgrade(_)),
+            "HTTPUpgrade supports plain TCP or TLS"
+        );
         let reality = Some(reality::RealityServer::from_values(
             &transport, target, names, key, short_ids,
         )?);
@@ -97,6 +102,9 @@ impl Ingress {
         match &self.transport {
             Transport::Quic => bail!("QUIC transport requires a UDP listener"),
             Transport::Raw => Ok(Incoming::One(stream)),
+            Transport::HttpUpgrade(settings) => {
+                Ok(Incoming::One(http_upgrade::accept(stream, settings).await?))
+            }
             Transport::Ws { path, .. } => Ok(Incoming::One(websocket::accept(stream, path).await?)),
             Transport::H2 { .. } | Transport::Grpc { .. } => Ok(Incoming::Multiplexed(
                 http2::accept(stream, &self.transport, timeout).await?,
@@ -164,6 +172,17 @@ impl Egress {
         match &self.transport {
             Transport::Quic => bail!("QUIC transport was not configured"),
             Transport::Raw => Ok(stream),
+            Transport::HttpUpgrade(settings) => {
+                let host = self
+                    .server_name
+                    .as_ref()
+                    .and_then(|name| match name {
+                        rustls::pki_types::ServerName::DnsName(name) => Some(name.as_ref()),
+                        _ => None,
+                    })
+                    .unwrap_or(server);
+                http_upgrade::connect(stream, settings, host).await
+            }
             Transport::Ws { path, host } => {
                 websocket::connect(
                     stream,

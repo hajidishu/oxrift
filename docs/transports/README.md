@@ -6,6 +6,7 @@
 | --- | --- |
 | `raw` | [RAW (TCP)](raw.md) |
 | `ws` | [WebSocket](websocket.md) |
+| `httpupgrade` | [HTTPUpgrade](httpupgrade.md) |
 | `h2` | [HTTP/2](h2.md) |
 | `grpc` | [gRPC](grpc.md) |
 | `quic` | [QUIC](quic.md) |
@@ -17,6 +18,7 @@
 | --- | --- |
 | RAW (TCP) | [TLS](../security/tls.md)、[REALITY](../security/reality.md)，或省略 |
 | WebSocket | TLS，或省略 |
+| HTTPUpgrade | TLS，或省略 |
 | HTTP/2 | TLS |
 | gRPC | TLS、REALITY，或省略 |
 | QUIC | TLS |

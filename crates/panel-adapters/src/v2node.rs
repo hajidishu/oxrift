@@ -477,6 +477,24 @@ impl NodeResponse {
                 path: path(),
                 host: None,
             },
+            "httpupgrade" => {
+                let path = path();
+                let settings = proxy_config::HttpUpgrade {
+                    path: path
+                        .split_once('?')
+                        .map_or(path.as_str(), |(path, _)| path)
+                        .into(),
+                    host: self
+                        .network_settings
+                        .get("host")
+                        .and_then(Value::as_str)
+                        .filter(|host| !host.is_empty())
+                        .map(str::to_owned),
+                    ..Default::default()
+                };
+                settings.validate()?;
+                Transport::HttpUpgrade(settings)
+            }
             "h2" | "http" => Transport::H2 {
                 path: path(),
                 hosts: Vec::new(),
@@ -532,6 +550,11 @@ impl NodeResponse {
             !matches!(protocol, NodeProtocol::Anytls { .. })
                 || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::Tls(_)),
             "managed AnyTLS requires its native TCP transport and TLS"
+        );
+        ensure!(
+            !matches!(transport, Transport::HttpUpgrade(_))
+                || !matches!(security, NodeSecurity::Reality { .. }),
+            "managed HTTPUpgrade supports plain TCP or TLS"
         );
         ensure!(
             !matches!(transport, Transport::H2 { .. }) || matches!(security, NodeSecurity::Tls(_)),
