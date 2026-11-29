@@ -313,11 +313,7 @@ async fn apply(
             (Protocol::Shadowsocks, Some(server), None)
         }
     };
-    if vless_flow.is_some() {
-        ensure!(
-            vless_encryption.is_none(),
-            "Vision with VLESS Encryption is unsupported"
-        );
+    if vless_flow.is_some() && vless_encryption.is_none() {
         ingress
             .as_mut()
             .context("managed Vision requires RAW with TLS or REALITY")?

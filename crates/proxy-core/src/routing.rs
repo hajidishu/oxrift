@@ -79,7 +79,7 @@ struct VlessOutbound {
 
 impl VlessOutbound {
     async fn open(&self, target: &Destination, command: vless::Command) -> Result<Stream> {
-        let stream = if self.flow.is_some() {
+        let stream = if self.flow.is_some() && self.encryption.is_none() {
             self.transport
                 .connect_vision(&self.server, self.port)
                 .await?
@@ -402,11 +402,6 @@ impl RouteOutbound {
             Protocol::Vless => {
                 if config.flow.is_some() {
                     ensure!(
-                        matches!(config.transport, Transport::Raw)
-                            && !matches!(config.security, Security::None),
-                        "Vision requires RAW with TLS or REALITY"
-                    );
-                    ensure!(
                         config.packet_encoding != Some(VlessPacketEncoding::Native),
                         "Vision uses XUDP for UDP requests"
                     );
@@ -422,7 +417,6 @@ impl RouteOutbound {
                     .read(base)?
                     .parse()
                     .context("invalid outbound UUID")?;
-                let transport = Egress::new(config.transport, &config.security, &server, base)?;
                 let encryption = config
                     .encryption
                     .as_ref()
@@ -434,10 +428,14 @@ impl RouteOutbound {
                     })
                     .transpose()?
                     .flatten();
-                ensure!(
-                    config.flow.is_none() || encryption.is_none(),
-                    "Vision with VLESS Encryption is unsupported"
-                );
+                if config.flow.is_some() && encryption.is_none() {
+                    ensure!(
+                        matches!(config.transport, Transport::Raw)
+                            && !matches!(config.security, Security::None),
+                        "Vision requires VLESS Encryption or RAW with TLS or REALITY"
+                    );
+                }
+                let transport = Egress::new(config.transport, &config.security, &server, base)?;
                 let packet_encoding = config.packet_encoding.unwrap_or(if config.flow.is_some() {
                     VlessPacketEncoding::Xudp
                 } else {

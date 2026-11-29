@@ -70,6 +70,10 @@ impl Cipher {
         }
     }
 
+    pub fn has_header_mask(&self) -> bool {
+        self.header_mask.is_some()
+    }
+
     fn advance(&mut self) -> io::Result<[u8; 12]> {
         if self.nonce == FINAL_NONCE {
             return Err(io::Error::other("VLESS Encryption nonce exhausted"));

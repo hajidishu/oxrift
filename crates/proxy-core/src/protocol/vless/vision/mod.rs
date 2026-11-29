@@ -1,6 +1,7 @@
 mod probe;
 
 use std::{
+    any::Any,
     io,
     pin::Pin,
     task::{Context, Poll, ready},
@@ -11,8 +12,11 @@ use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use uuid::Uuid;
 
-use super::ResponseHeader;
-use crate::{Stream, security::switchable::Switchable};
+use super::{ResponseHeader, encryption::Records};
+use crate::{
+    Stream,
+    security::switchable::{DirectIo, Switchable},
+};
 
 const MAX_BLOCK: usize = 8192;
 const BLOCK_HEADER: usize = 5;
@@ -62,7 +66,7 @@ struct PaddingWriter {
 }
 
 impl PaddingWriter {
-    fn drain(&mut self, stream: &mut Switchable, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn drain(&mut self, stream: &mut dyn DirectIo, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.offset < self.frame.len() {
             let count = ready!(Pin::new(&mut *stream).poll_write(cx, &self.frame[self.offset..]))?;
             if count == 0 {
@@ -84,7 +88,7 @@ enum WriteMode {
 }
 
 struct Vision {
-    stream: Box<Switchable>,
+    stream: Box<dyn DirectIo>,
     uuid: Uuid,
     response: Option<ResponseHeader>,
     reading: ReadMode,
@@ -98,8 +102,15 @@ struct Vision {
 }
 
 pub fn wrap(stream: Stream, uuid: Uuid, client: bool, tcp: bool) -> Result<Stream> {
+    let stream: Box<dyn DirectIo> = if (&*stream as &dyn Any).is::<Records>() {
+        (stream as Box<dyn Any>)
+            .downcast::<Records>()
+            .expect("VLESS Encryption stream")
+    } else {
+        Switchable::take(stream)?
+    };
     Ok(Box::new(Vision {
-        stream: Switchable::take(stream)?,
+        stream,
         uuid,
         response: client.then(ResponseHeader::default),
         reading: ReadMode::Padding(PaddingReader::default()),
@@ -157,7 +168,7 @@ impl AsyncRead for Vision {
                 ReadMode::Padding(frame) => {
                     let start = output.filled().len();
                     let Some(signal) =
-                        ready!(frame.poll(&mut this.stream, this.uuid, cx, output,))?
+                        ready!(frame.poll(&mut *this.stream, this.uuid, cx, output,))?
                     else {
                         if this.tcp {
                             this.read_probe.observe(
@@ -192,7 +203,7 @@ impl AsyncRead for Vision {
 impl PaddingReader {
     fn poll(
         &mut self,
-        stream: &mut Switchable,
+        stream: &mut dyn DirectIo,
         uuid: Uuid,
         cx: &mut Context<'_>,
         output: &mut ReadBuf<'_>,
@@ -260,7 +271,7 @@ impl PaddingReader {
 
 impl Vision {
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        ready!(self.padded.drain(&mut self.stream, cx))?;
+        ready!(self.padded.drain(&mut *self.stream, cx))?;
         if let WriteMode::Finish(signal) = self.writing {
             ready!(Pin::new(&mut *self.stream).poll_flush(cx))?;
             self.padded.frame = Vec::new();
@@ -353,7 +364,7 @@ impl AsyncWrite for Vision {
         let this = self.get_mut();
         ready!(this.drain(cx))?;
         if matches!(this.writing, WriteMode::Direct) {
-            return Poll::Ready(Ok(()));
+            return this.stream.poll_raw_flush(cx);
         }
         Pin::new(&mut *this.stream).poll_flush(cx)
     }

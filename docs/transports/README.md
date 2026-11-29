@@ -26,4 +26,4 @@
 | XHTTP | 按 HTTP 版本选择，见 [XHTTP](xhttp.md#http-版本) |
 | mKCP | TLS，或省略 |
 
-VLESS 使用 `xtls-rprx-vision` 时选择 RAW 加 TLS 或 REALITY。AnyTLS 使用内置的 TCP 会话层。Shadowsocks 使用自己的传输，参见对应的[入站协议](../inbounds/README.md#协议)或[出站协议](../outbounds/README.md#协议)。
+VLESS Vision 可以使用 VLESS Encryption，或使用 RAW 搭配 TLS 1.3 或 REALITY。AnyTLS 使用内置的 TCP 会话层。Shadowsocks 使用自己的传输，参见对应的[入站协议](../inbounds/README.md#协议)或[出站协议](../outbounds/README.md#协议)。

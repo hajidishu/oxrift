@@ -20,10 +20,12 @@ outbounds:
 | --- | --- |
 | `uuid` | 必填。填写服务端分配的 UUID 或秘密引用。 |
 | `encryption` | 可选。填写与服务端配对的 VLESS Encryption 配置字符串。省略或填 `none` 时关闭。 |
-| `flow` | 可选。服务端用户启用 Vision 时填写 `xtls-rprx-vision`，搭配 [RAW](../transports/raw.md) 与 TLS 1.3 或 REALITY。 |
+| `flow` | 可选。服务端用户启用 Vision 时填写 `xtls-rprx-vision`。可以启用 `encryption`，也可以用 [RAW](../transports/raw.md) 搭配 TLS 1.3 或 REALITY。 |
 | `packet_encoding` | 可选。普通 VLESS 默认 `native`，按原生 VLESS UDP 格式发送。Vision 默认使用 `xudp`。也可为支持 XUDP 的普通 VLESS 出站显式设置 `xudp`。 |
 
 启用 VLESS Encryption 时，模式和认证公钥按服务端配置填写。`1rtt` 每次执行完整握手，`0rtt` 在收到可用票据后尝试复用。
+
+Vision 直传的目标流量继续使用自身的 TLS。配置了 `encryption` 时，直传跳过这一层，外层传输和安全设置继续生效。`random` 模式仍对记录头做掩码。
 
 Vision 出站的 UDP/443 由路由规则决定。
 

@@ -4,7 +4,7 @@ use std::{
     task::{Context, Poll, ready},
 };
 
-use crate::Stream;
+use crate::{Stream, security::switchable::DirectIo};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use zeroize::Zeroizing;
 
@@ -31,6 +31,7 @@ pub struct Records {
     write_record: Vec<u8>,
     write_offset: usize,
     prefix: Vec<u8>,
+    direct_masks: Option<Box<DirectMasks>>,
 }
 
 pub struct ResumeInput {
@@ -98,6 +99,7 @@ impl Records {
             write_record: Vec::new(),
             write_offset: 0,
             prefix,
+            direct_masks: None,
         }
     }
 
@@ -160,6 +162,18 @@ impl Records {
         self.record_read = 0;
         self.plaintext_length = 0;
         self.plaintext_offset = 0;
+    }
+
+    fn copy_plaintext(&mut self, output: &mut ReadBuf<'_>) {
+        let count = output
+            .remaining()
+            .min(self.plaintext_length - self.plaintext_offset);
+        let end = self.plaintext_offset + count;
+        output.put_slice(&self.read_record[self.plaintext_offset..end]);
+        self.plaintext_offset = end;
+        if end == self.plaintext_length {
+            self.reset_reader();
+        }
     }
 }
 
@@ -236,15 +250,130 @@ impl AsyncRead for Records {
             }
             this.resume = None;
         }
-        let len = output
-            .remaining()
-            .min(this.plaintext_length - this.plaintext_offset);
-        output.put_slice(&this.read_record[this.plaintext_offset..this.plaintext_offset + len]);
-        this.plaintext_offset += len;
-        if this.plaintext_offset == this.plaintext_length {
-            this.reset_reader();
+        this.copy_plaintext(output);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl DirectIo for Records {
+    fn poll_raw_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.plaintext_length != 0 {
+            self.copy_plaintext(output);
+            return Poll::Ready(Ok(()));
+        }
+        if !self.at_record_boundary() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Vision cutover within a VLESS Encryption record",
+            )));
+        }
+        let start = output.filled().len();
+        ready!(Pin::new(&mut self.io).poll_read(cx, output))?;
+        if let Some(cipher) = self
+            .read_cipher
+            .as_mut()
+            .filter(|cipher| cipher.has_header_mask())
+        {
+            self.direct_masks
+                .get_or_insert_with(Default::default)
+                .read
+                .transform(
+                    &mut output.filled_mut()[start..],
+                    cipher,
+                    MaskDirection::Receive,
+                );
         }
         Poll::Ready(Ok(()))
+    }
+
+    fn poll_raw_write(&mut self, cx: &mut Context<'_>, input: &[u8]) -> Poll<io::Result<usize>> {
+        if !self.write_cipher.has_header_mask() {
+            return Pin::new(&mut self.io).poll_write(cx, input);
+        }
+        ready!(self.drain(cx))?;
+        let count = input.len().min(WRITE_CHUNK);
+        self.write_record.extend_from_slice(&input[..count]);
+        self.direct_masks
+            .get_or_insert_with(Default::default)
+            .write
+            .transform(
+                &mut self.write_record,
+                &mut self.write_cipher,
+                MaskDirection::Send,
+            );
+        Poll::Ready(Ok(count))
+    }
+
+    fn poll_raw_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self).poll_flush(cx)
+    }
+
+    fn poll_raw_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self).poll_shutdown(cx)
+    }
+
+    fn at_record_boundary(&mut self) -> bool {
+        self.header_read == 0 && self.resume.is_none()
+    }
+}
+
+#[derive(Default)]
+struct DirectMasks {
+    read: HeaderMask,
+    write: HeaderMask,
+}
+
+#[derive(Default)]
+struct HeaderMask {
+    header: [u8; HEADER],
+    filled: usize,
+    remaining: usize,
+}
+
+enum MaskDirection {
+    Send,
+    Receive,
+}
+
+impl HeaderMask {
+    fn transform(&mut self, mut data: &mut [u8], cipher: &mut Cipher, direction: MaskDirection) {
+        // The random appearance keeps masking record headers after Vision stops
+        // applying VLESS Encryption. Continue the same CTR stream over those headers.
+        while !data.is_empty() {
+            let skip = self.remaining.min(data.len());
+            self.remaining -= skip;
+            data = &mut data[skip..];
+            if data.is_empty() {
+                break;
+            }
+            let count = (HEADER - self.filled).min(data.len());
+            let (bytes, rest) = data.split_at_mut(count);
+            let header = &mut self.header[self.filled..self.filled + count];
+            match direction {
+                MaskDirection::Send => {
+                    header.copy_from_slice(bytes);
+                    cipher.mask_header(bytes);
+                }
+                MaskDirection::Receive => {
+                    cipher.mask_header(bytes);
+                    header.copy_from_slice(bytes);
+                }
+            }
+            data = rest;
+            self.filled += count;
+            if self.filled == HEADER {
+                self.remaining = if self.header[..3] == [23, 3, 3] {
+                    usize::from(u16::from_be_bytes([self.header[3], self.header[4]]))
+                } else {
+                    0
+                };
+                self.filled = 0;
+            }
+        }
     }
 }
 

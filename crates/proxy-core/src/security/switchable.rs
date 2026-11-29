@@ -193,6 +193,18 @@ pub(crate) struct Switchable {
     read_direct: bool,
 }
 
+pub(crate) trait DirectIo: ProxyIo {
+    fn poll_raw_read(
+        &mut self,
+        cx: &mut Context<'_>,
+        output: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>>;
+    fn poll_raw_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>>;
+    fn poll_raw_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>;
+    fn poll_raw_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>;
+    fn at_record_boundary(&mut self) -> bool;
+}
+
 impl Switchable {
     pub fn wrap(tls: impl TlsIo) -> Stream {
         Box::new(Self {
@@ -208,8 +220,10 @@ impl Switchable {
         ensure!(stream.tls.tls13(), "Vision requires outer TLS 1.3");
         Ok(stream)
     }
+}
 
-    pub fn poll_raw_read(
+impl DirectIo for Switchable {
+    fn poll_raw_read(
         &mut self,
         cx: &mut Context<'_>,
         output: &mut ReadBuf<'_>,
@@ -235,15 +249,19 @@ impl Switchable {
         self.tls.socket().poll_wire(cx, output)
     }
 
-    pub fn at_record_boundary(&mut self) -> bool {
+    fn at_record_boundary(&mut self) -> bool {
         self.tls.socket().at_boundary()
     }
 
-    pub fn poll_raw_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_raw_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
         Pin::new(self.tls.socket()).poll_write(cx, data)
     }
 
-    pub fn poll_raw_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_raw_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(self.tls.socket()).poll_flush(cx)
+    }
+
+    fn poll_raw_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(self.tls.socket()).poll_shutdown(cx)
     }
 }

@@ -292,14 +292,10 @@ fn prepare_local(
         }
         _ => anyhow::bail!("unsupported inbound protocol"),
     }
-    if vision {
+    if vision && vless_encryption.is_none() {
         ensure!(
             matches!(spec.transport, Transport::Raw) && !matches!(spec.security, Security::None),
-            "Vision requires RAW with TLS or REALITY"
-        );
-        ensure!(
-            vless_encryption.is_none(),
-            "Vision with VLESS Encryption is unsupported"
+            "Vision requires VLESS Encryption or RAW with TLS or REALITY"
         );
     }
     let xhttp_h3 = spec.transport.is_xhttp_h3();
@@ -327,7 +323,7 @@ fn prepare_local(
     };
     let ingress = if quic.is_none() && (quic_transport.is_none() || xhttp_h3) {
         let mut ingress = Ingress::new(spec.transport, &spec.security, base)?;
-        if vision {
+        if vision && vless_encryption.is_none() {
             ingress.enable_vision()?;
         }
         Some(ingress)
