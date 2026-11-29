@@ -408,8 +408,16 @@ impl RouteOutbound {
 fn quic_outbound(config: Outbound, base: &Path) -> Result<quic::Client> {
     quic::validate_transport(&config.transport)?;
     let server = config.server.context("server is required")?;
-    let port = config
-        .port
+    let hops = config
+        .hysteria2
+        .as_ref()
+        .map(|settings| quic::PortHops::new(&settings.ports, settings.hop_interval.as_deref()))
+        .transpose()?
+        .flatten();
+    let port = hops
+        .as_ref()
+        .map(quic::PortHops::first_port)
+        .or(config.port)
         .filter(|&port| port > 0)
         .context("port is required")?;
     let password = config
@@ -428,6 +436,7 @@ fn quic_outbound(config: Outbound, base: &Path) -> Result<quic::Client> {
                 password,
                 send,
                 receive,
+                hops,
             },
             obfs,
         )

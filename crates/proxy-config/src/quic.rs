@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Deserializer, de};
 
-use crate::SecretValue;
+use crate::{PortSpec, SecretValue};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -81,6 +81,9 @@ pub struct Hysteria2Outbound {
     #[serde(default)]
     pub bandwidth: Bandwidth,
     pub obfs: Option<Hysteria2Obfs>,
+    #[serde(default)]
+    pub ports: Vec<PortSpec>,
+    pub hop_interval: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -1,5 +1,6 @@
 mod client;
 mod congestion;
+mod hopping;
 mod packets;
 mod salamander;
 
@@ -22,6 +23,7 @@ use crate::transport::tls;
 
 pub use client::{Client, Credentials, UdpAssociation};
 pub use congestion::set_brutal_rate;
+pub use hopping::PortHops;
 pub use packets::{Fragment, Packet, Reassembly, Wire};
 
 pub fn validate_transport(transport: &Transport) -> Result<()> {
@@ -97,7 +99,8 @@ pub fn server_config(
         quinn::crypto::rustls::QuicServerConfig::try_from(crypto)?,
     ));
     config.transport_config(transport(h3, controller, false));
-    config.migration(false);
+    // Hysteria2 clients can rebind their UDP source port while hopping forwarded ports.
+    config.migration(h3);
     Ok(config)
 }
 

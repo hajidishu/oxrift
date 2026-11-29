@@ -13,7 +13,7 @@ use quinn::{ClientConfig, Connection, Endpoint};
 use tokio::{
     net::lookup_host,
     sync::{Mutex, mpsc},
-    task::JoinSet,
+    task::{JoinHandle, JoinSet},
     time::{interval, timeout},
 };
 use uuid::Uuid;
@@ -23,7 +23,7 @@ use crate::{
     protocol::{Destination, hysteria2, tuic},
 };
 
-use super::{Packet, Reassembly, StreamPair, Wire};
+use super::{Packet, PortHops, Reassembly, StreamPair, Wire};
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ASSOCIATIONS: usize = 1024;
@@ -35,6 +35,7 @@ pub enum Credentials {
         password: String,
         send: u64,
         receive: u64,
+        hops: Option<PortHops>,
     },
     Tuic {
         uuid: Uuid,
@@ -55,6 +56,7 @@ pub struct Client {
 
 struct Peer {
     _endpoint: Endpoint,
+    hopping: Option<JoinHandle<()>>,
     connection: Connection,
     wire: Wire,
     udp_enabled: bool,
@@ -121,7 +123,15 @@ impl Client {
             "[::]:0"
         }
         .parse()?;
-        let endpoint = super::bind(local, None, self.obfs.clone())?;
+        let (endpoint, hopping) = match &self.credentials {
+            Credentials::Hysteria2 {
+                hops: Some(plan), ..
+            } => {
+                let (endpoint, index) = plan.bind(local, address, self.obfs.clone())?;
+                (endpoint, Some((plan.clone(), index)))
+            }
+            _ => (super::bind(local, None, self.obfs.clone())?, None),
+        };
         let connection = timeout(
             AUTH_TIMEOUT,
             endpoint.connect_with(self.config.clone(), address, &self.name)?,
@@ -132,6 +142,7 @@ impl Client {
                 password,
                 send,
                 receive,
+                ..
             } => {
                 let enabled = timeout(
                     AUTH_TIMEOUT,
@@ -150,8 +161,19 @@ impl Client {
             }
         };
         let udp = Arc::new(StdMutex::new(UdpSessions::default()));
+        let hopping = hopping.and_then(|(plan, index)| {
+            plan.run(
+                endpoint.clone(),
+                connection.clone(),
+                local,
+                address,
+                index,
+                self.obfs.clone(),
+            )
+        });
         let peer = Arc::new(Peer {
             _endpoint: endpoint,
+            hopping,
             connection,
             wire,
             udp_enabled,
@@ -224,6 +246,9 @@ impl Client {
 
 impl Drop for Peer {
     fn drop(&mut self) {
+        if let Some(hopping) = &self.hopping {
+            hopping.abort();
+        }
         self.connection.close(0u32.into(), b"");
     }
 }
