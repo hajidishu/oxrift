@@ -191,7 +191,8 @@ async fn apply(
     router: Arc<Router>,
 ) -> Result<()> {
     let quic = quic::panel_config(&node.protocol, &node.security)?;
-    let quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) {
+    let xhttp_h3 = node.transport.is_xhttp_h3();
+    let quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) || xhttp_h3 {
         ensure!(
             matches!(
                 node.protocol,
@@ -202,14 +203,22 @@ async fn apply(
         let NodeSecurity::Tls(pem) = &node.security else {
             anyhow::bail!("managed QUIC transport requires TLS");
         };
-        Some(proxy_core::transport::quic::server_with_pem(
-            &pem.certificate,
-            &pem.private_key,
-        )?)
+        Some(if xhttp_h3 {
+            proxy_core::protocol::quic::server_config(
+                pem.certificate.as_bytes(),
+                pem.private_key.as_bytes(),
+                &[],
+                false,
+                proxy_config::Congestion::Cubic,
+                false,
+            )?
+        } else {
+            proxy_core::transport::quic::server_with_pem(&pem.certificate, &pem.private_key)?
+        })
     } else {
         None
     };
-    let ingress = if quic.is_some() || quic_transport.is_some() {
+    let ingress = if quic.is_some() || (quic_transport.is_some() && !xhttp_h3) {
         None
     } else {
         Some(match &node.security {

@@ -156,6 +156,33 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
             bail!("QUIC transport requires TLS")
         }
         (Transport::H2 { .. }, Security::None) => bail!("HTTP/2 requires TLS"),
+        (Transport::Xhttp(settings), security) => {
+            use crate::HttpVersion;
+            let supported = match settings.http_version {
+                HttpVersion::H1 => matches!(security, Security::None | Security::Tls { .. }),
+                HttpVersion::H2 => matches!(
+                    security,
+                    Security::None | Security::Tls { .. } | Security::Reality { .. }
+                ),
+                HttpVersion::H3 => matches!(security, Security::Tls { .. }),
+            };
+            ensure!(
+                supported,
+                "XHTTP HTTP version and security are incompatible"
+            );
+            if let Security::Tls { alpn, .. } = security {
+                let required = match settings.http_version {
+                    HttpVersion::H1 => "http/1.1",
+                    HttpVersion::H2 => "h2",
+                    HttpVersion::H3 => "h3",
+                };
+                ensure!(
+                    alpn.is_empty() || alpn.as_slice() == [required],
+                    "XHTTP requires {required} ALPN"
+                );
+            }
+            settings.validate()?;
+        }
         (Transport::HttpUpgrade(settings), security) => {
             ensure!(
                 !matches!(security, Security::Reality { .. }),

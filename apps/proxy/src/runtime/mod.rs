@@ -284,7 +284,8 @@ fn prepare_local(
         }
         _ => anyhow::bail!("unsupported inbound protocol"),
     }
-    let quic_transport = if matches!(spec.transport, Transport::Quic) {
+    let xhttp_h3 = spec.transport.is_xhttp_h3();
+    let quic_transport = if matches!(spec.transport, Transport::Quic) || xhttp_h3 {
         ensure!(
             matches!(
                 spec.protocol,
@@ -292,14 +293,21 @@ fn prepare_local(
             ),
             "protocol cannot use the QUIC transport"
         );
-        Some(proxy_core::transport::quic::server_from_files(
-            &spec.security,
-            base,
-        )?)
+        Some(if xhttp_h3 {
+            proxy_core::protocol::quic::server_from_files(
+                &spec.security,
+                base,
+                false,
+                proxy_config::Congestion::Cubic,
+                false,
+            )?
+        } else {
+            proxy_core::transport::quic::server_from_files(&spec.security, base)?
+        })
     } else {
         None
     };
-    let ingress = if quic.is_none() && quic_transport.is_none() {
+    let ingress = if quic.is_none() && (quic_transport.is_none() || xhttp_h3) {
         Some(Ingress::new(spec.transport, &spec.security, base)?)
     } else {
         None

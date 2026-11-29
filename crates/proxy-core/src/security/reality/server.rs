@@ -75,8 +75,9 @@ impl RealityServer {
         short_ids: &[String],
     ) -> Result<Self> {
         ensure!(
-            matches!(transport, Transport::Raw | Transport::Grpc { .. }),
-            "REALITY requires RAW or gRPC"
+            matches!(transport, Transport::Raw)
+                || transport.uses_h2() && !matches!(transport, Transport::H2 { .. }),
+            "REALITY requires RAW, gRPC, or XHTTP over HTTP/2"
         );
         ensure!(
             target
@@ -150,8 +151,8 @@ impl RealityServer {
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(RealityCertificate(Arc::new(certified))));
         config.send_tls13_tickets = 0;
-        config.alpn_protocols = match self.0.transport {
-            Transport::Grpc { .. } => vec![b"h2".to_vec()],
+        config.alpn_protocols = match &self.0.transport {
+            transport if transport.uses_h2() => vec![b"h2".to_vec()],
             _ => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
         };
         let stream = TlsAcceptor::from(Arc::new(config)).accept(prefixed).await?;

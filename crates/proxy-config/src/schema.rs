@@ -167,6 +167,7 @@ pub enum Transport {
     Quic,
     #[serde(rename = "httpupgrade")]
     HttpUpgrade(crate::HttpUpgrade),
+    Xhttp(crate::Xhttp),
     #[serde(alias = "websocket")]
     Ws {
         #[serde(default = "root_path")]
@@ -183,6 +184,17 @@ pub enum Transport {
         service_name: String,
         authority: Option<String>,
     },
+}
+
+impl Transport {
+    pub fn is_xhttp_h3(&self) -> bool {
+        matches!(self, Self::Xhttp(settings) if settings.http_version == crate::HttpVersion::H3)
+    }
+
+    pub fn uses_h2(&self) -> bool {
+        matches!(self, Self::H2 { .. } | Self::Grpc { .. })
+            || matches!(self, Self::Xhttp(settings) if settings.http_version == crate::HttpVersion::H2)
+    }
 }
 
 fn root_path() -> String {

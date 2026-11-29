@@ -37,7 +37,7 @@ pub(crate) struct RealityClient {
     public_key: [u8; 32],
     short_id: [u8; 8],
     server_name: ServerName<'static>,
-    grpc: bool,
+    h2: bool,
 }
 
 impl RealityClient {
@@ -79,7 +79,7 @@ impl RealityClient {
             public_key,
             short_id,
             server_name,
-            grpc: matches!(transport, Transport::Grpc { .. }),
+            h2: transport.uses_h2(),
         })
     }
 
@@ -99,7 +99,7 @@ impl RealityClient {
             .with_no_client_auth();
         config.client_hello_customizer = Some(Arc::new(Plan(auth.clone())));
         config.resumption = Resumption::disabled();
-        config.alpn_protocols = if self.grpc {
+        config.alpn_protocols = if self.h2 {
             vec![b"h2".to_vec()]
         } else {
             vec![b"h2".to_vec(), b"http/1.1".to_vec()]

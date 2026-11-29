@@ -17,6 +17,11 @@ fn alpn(configured: &[String], transport: &Transport) -> Vec<Vec<u8>> {
         Transport::Ws { .. } | Transport::HttpUpgrade(_) => vec![b"http/1.1".to_vec()],
         Transport::Raw => Vec::new(),
         Transport::Quic => vec![b"h3".to_vec()],
+        Transport::Xhttp(settings) => vec![match settings.http_version {
+            proxy_config::HttpVersion::H1 => b"http/1.1".to_vec(),
+            proxy_config::HttpVersion::H2 => b"h2".to_vec(),
+            proxy_config::HttpVersion::H3 => b"h3".to_vec(),
+        }],
     }
 }
 

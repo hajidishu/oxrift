@@ -477,6 +477,11 @@ impl NodeResponse {
                 path: path(),
                 host: None,
             },
+            "xhttp" => Transport::Xhttp(decode_xhttp(
+                &self.network_settings,
+                &self.tls_settings,
+                self.tls.unwrap_or(0),
+            )?),
             "httpupgrade" => {
                 let path = path();
                 let settings = proxy_config::HttpUpgrade {
@@ -552,6 +557,15 @@ impl NodeResponse {
             "managed AnyTLS requires its native TCP transport and TLS"
         );
         ensure!(
+            !transport.is_xhttp_h3() || matches!(security, NodeSecurity::Tls(_)),
+            "managed XHTTP HTTP/3 requires TLS"
+        );
+        ensure!(
+            !matches!(&transport, Transport::Xhttp(settings) if settings.http_version != proxy_config::HttpVersion::H2)
+                || !matches!(security, NodeSecurity::Reality { .. }),
+            "managed XHTTP REALITY requires HTTP/2"
+        );
+        ensure!(
             !matches!(transport, Transport::HttpUpgrade(_))
                 || !matches!(security, NodeSecurity::Reality { .. }),
             "managed HTTPUpgrade supports plain TCP or TLS"
@@ -587,6 +601,94 @@ impl NodeResponse {
                 .saturating_mul(1000),
         })
     }
+}
+
+fn decode_xhttp(network: &Value, tls: &Value, security: u8) -> Result<proxy_config::Xhttp> {
+    use proxy_config::{HttpVersion, Xhttp, XhttpMode};
+
+    let mut result = Xhttp {
+        path: network
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("/")
+            .to_owned(),
+        host: network
+            .get("host")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+        mode: match network
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("auto")
+        {
+            "" | "auto" => XhttpMode::Auto,
+            "packet-up" => XhttpMode::PacketUp,
+            "stream-up" => XhttpMode::StreamUp,
+            "stream-one" => XhttpMode::StreamOne,
+            _ => bail!("invalid managed XHTTP mode"),
+        },
+        http_version: match network.get("http_version").and_then(Value::as_str) {
+            Some("h1") => HttpVersion::H1,
+            Some("h2") => HttpVersion::H2,
+            Some("h3") => HttpVersion::H3,
+            Some(_) => bail!("invalid managed XHTTP HTTP version"),
+            None if security == 0 => HttpVersion::H1,
+            None => match tls.get("alpn").and_then(Value::as_array).map(Vec::as_slice) {
+                Some([alpn]) if alpn.as_str() == Some("h3") => HttpVersion::H3,
+                Some([alpn]) if alpn.as_str() == Some("http/1.1") => HttpVersion::H1,
+                _ => HttpVersion::H2,
+            },
+        },
+        ..Xhttp::default()
+    };
+    if let Some(extra) = network.get("extra").and_then(Value::as_object) {
+        ensure!(
+            extra.get("xPaddingObfsMode").and_then(Value::as_bool) != Some(true),
+            "managed XHTTP custom padding placement is unsupported"
+        );
+        for (field, default) in [
+            ("sessionPlacement", "path"),
+            ("seqPlacement", "path"),
+            ("uplinkDataPlacement", "body"),
+            ("uplinkHTTPMethod", "POST"),
+        ] {
+            ensure!(
+                extra
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_none_or(|value| value.is_empty() || value == default),
+                "unsupported managed XHTTP {field}"
+            );
+        }
+        if let Some(padding) = extra.get("xPaddingBytes") {
+            let number = |text: &str| text.parse::<u16>().context("invalid managed XHTTP padding");
+            result.padding_bytes = if let Some(text) = padding.as_str() {
+                let (min, max) = text.split_once('-').unwrap_or((text, text));
+                [number(min)?, number(max)?]
+            } else {
+                let size = padding
+                    .as_u64()
+                    .and_then(|num| u16::try_from(num).ok())
+                    .context("invalid managed XHTTP padding")?;
+                [size, size]
+            };
+        }
+        if let Some(size) = extra.get("scMaxEachPostBytes") {
+            let max = if let Some(value) = size.as_str() {
+                value
+                    .rsplit('-')
+                    .next()
+                    .and_then(|value| value.parse::<usize>().ok())
+            } else {
+                size.as_u64().and_then(|value| usize::try_from(value).ok())
+            };
+            result.max_post_bytes = max.context("invalid managed XHTTP POST size")?;
+        }
+    }
+    result.validate()?;
+    Ok(result)
 }
 
 fn decode_reality(settings: &Value) -> Result<NodeSecurity> {

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use proxy_core::protocol::quic::StreamPair;
+use proxy_core::{Stream, protocol::quic::StreamPair};
+use tokio::sync::mpsc;
 use tokio::{sync::watch, task::JoinSet, time::timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -35,20 +36,21 @@ pub(super) async fn serve(
                     };
                     drop(handshake);
                     let Ok(Ok(conn)) = conn else { return; };
+                    let mut http = states.borrow().ingress.as_ref()
+                        .and_then(|ingress| ingress.accept_http3(conn.clone()));
                     let mut tasks = JoinSet::new();
                     loop {
                         tokio::select! {
                             _ = cancellation.cancelled() => break,
                             _ = tasks.join_next(), if !tasks.is_empty() => {},
-                            stream = conn.accept_bi() => {
-                                let Ok((send, receive)) = stream else { break; };
+                            stream = accept(&conn, &mut http) => {
+                                let Some(stream) = stream else { break; };
                                 let Ok(permit) = shared.permits.clone().try_acquire_owned() else { continue; };
                                 let node = states.borrow().clone();
                                 let shared = shared.clone();
                                 let cancellation = cancellation.clone();
                                 let peer = conn.remote_address();
                                 tasks.spawn(async move {
-                                    let stream = Box::new(StreamPair(send, receive));
                                     if let Err(error) = connection(node, shared.clone(), stream, peer, cancellation, permit).await
                                         && shared.debug {
                                         eprintln!("QUIC stream from {peer}: {error:#}");
@@ -65,4 +67,15 @@ pub(super) async fn serve(
     }
     endpoint.close(0u32.into(), b"listener closed");
     while carriers.join_next().await.is_some() {}
+}
+
+async fn accept(
+    conn: &quinn::Connection,
+    http: &mut Option<mpsc::Receiver<Stream>>,
+) -> Option<Stream> {
+    if let Some(http) = http {
+        return http.recv().await;
+    }
+    let (send, receive) = conn.accept_bi().await.ok()?;
+    Some(Box::new(StreamPair(send, receive)))
 }

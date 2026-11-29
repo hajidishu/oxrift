@@ -2,8 +2,9 @@ mod http2;
 mod http_upgrade;
 pub mod quic;
 mod websocket;
+mod xhttp;
 
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Result, bail};
 use proxy_config::{Security, Transport};
@@ -25,6 +26,7 @@ pub struct Ingress {
     transport: Transport,
     tls: Option<tokio_rustls::TlsAcceptor>,
     reality: Option<reality::RealityServer>,
+    xhttp: Option<Arc<xhttp::Server>>,
 }
 
 pub enum Incoming {
@@ -35,6 +37,7 @@ pub enum Incoming {
 
 impl Ingress {
     pub fn new(transport: Transport, security: &Security, base: &Path) -> Result<Self> {
+        proxy_config::validate_layers(&transport, security)?;
         let (tls, reality) = if matches!(security, Security::Reality { .. }) {
             (
                 None,
@@ -44,6 +47,7 @@ impl Ingress {
             (tls::acceptor(security, &transport, base)?, None)
         };
         Ok(Self {
+            xhttp: xhttp_server(&transport)?,
             transport,
             tls,
             reality,
@@ -58,6 +62,7 @@ impl Ingress {
             &[],
         )?);
         Ok(Self {
+            xhttp: xhttp_server(&transport)?,
             transport,
             tls,
             reality: None,
@@ -79,10 +84,18 @@ impl Ingress {
             &transport, target, names, key, short_ids,
         )?);
         Ok(Self {
+            xhttp: xhttp_server(&transport)?,
             transport,
             tls: None,
             reality,
         })
+    }
+
+    pub fn accept_http3(&self, connection: quinn::Connection) -> Option<mpsc::Receiver<Stream>> {
+        self.xhttp
+            .as_ref()
+            .filter(|_| self.transport.is_xhttp_h3())
+            .map(|server| xhttp::serve_h3(connection, server.clone()))
     }
 
     pub async fn accept(&self, socket: TcpStream, timeout: Duration) -> Result<Incoming> {
@@ -106,6 +119,20 @@ impl Ingress {
                 Ok(Incoming::One(http_upgrade::accept(stream, settings).await?))
             }
             Transport::Ws { path, .. } => Ok(Incoming::One(websocket::accept(stream, path).await?)),
+            Transport::Xhttp(settings)
+                if settings.http_version == proxy_config::HttpVersion::H3 =>
+            {
+                bail!("XHTTP HTTP/3 requires a UDP listener")
+            }
+            Transport::Xhttp(settings) => {
+                let server = self.xhttp.as_ref().expect("configured XHTTP server");
+                Ok(Incoming::Multiplexed(xhttp::serve_tcp(
+                    stream,
+                    settings.http_version,
+                    server.clone(),
+                    timeout,
+                )))
+            }
             Transport::H2 { .. } | Transport::Grpc { .. } => Ok(Incoming::Multiplexed(
                 http2::accept(stream, &self.transport, timeout).await?,
             )),
@@ -113,13 +140,44 @@ impl Ingress {
     }
 }
 
+fn xhttp_server(transport: &Transport) -> Result<Option<Arc<xhttp::Server>>> {
+    let Transport::Xhttp(settings) = transport else {
+        return Ok(None);
+    };
+    settings.validate()?;
+    Ok(Some(Arc::new(xhttp::Server::new(settings.clone()))))
+}
+
 #[derive(Clone)]
 pub struct Egress {
     transport: Transport,
+    tcp: TcpDial,
+    quic: Option<Arc<quic::Client>>,
+    xhttp: Option<Arc<xhttp::Client>>,
+}
+
+#[derive(Clone)]
+struct TcpDial {
     tls: Option<tokio_rustls::TlsConnector>,
     server_name: Option<rustls::pki_types::ServerName<'static>>,
     reality: Option<reality::RealityClient>,
-    quic: Option<std::sync::Arc<quic::Client>>,
+}
+
+impl TcpDial {
+    async fn connect(&self, server: &str, port: u16) -> Result<Stream> {
+        let socket = TcpStream::connect((server, port)).await?;
+        socket.set_nodelay(true)?;
+        if let Some(reality) = &self.reality {
+            reality.connect(socket).await
+        } else if let Some(tls) = &self.tls {
+            let Some(name) = self.server_name.clone() else {
+                bail!("TLS server name missing");
+            };
+            Ok(Box::new(tls.connect(name, socket).await?))
+        } else {
+            Ok(Box::new(socket))
+        }
+    }
 }
 
 impl Egress {
@@ -129,10 +187,11 @@ impl Egress {
         server: &str,
         base: &Path,
     ) -> Result<Self> {
+        proxy_config::validate_layers(&transport, security)?;
         let quic = matches!(transport, Transport::Quic)
-            .then(|| quic::Client::new(security, server, base).map(std::sync::Arc::new))
+            .then(|| quic::Client::new(security, server, base).map(Arc::new))
             .transpose()?;
-        let (tls, server_name, reality) = if quic.is_some() {
+        let (tls, server_name, reality) = if quic.is_some() || transport.is_xhttp_h3() {
             (None, None, None)
         } else if matches!(security, Security::Reality { .. }) {
             (
@@ -144,12 +203,26 @@ impl Egress {
             let (tls, server_name) = tls::connector(security, &transport, server, base)?;
             (tls, server_name, None)
         };
-        Ok(Self {
-            transport,
+        let tcp = TcpDial {
             tls,
             server_name,
             reality,
+        };
+        let xhttp = match &transport {
+            Transport::Xhttp(settings) => Some(Arc::new(xhttp::Client::new(
+                settings,
+                security,
+                tcp.clone(),
+                server,
+                base,
+            )?)),
+            _ => None,
+        };
+        Ok(Self {
+            transport,
+            tcp,
             quic,
+            xhttp,
         })
     }
 
@@ -157,23 +230,17 @@ impl Egress {
         if let Some(quic) = &self.quic {
             return quic.open(server, port).await;
         }
-        let socket = TcpStream::connect((server, port)).await?;
-        socket.set_nodelay(true)?;
-        let stream: Stream = if let Some(reality) = &self.reality {
-            reality.connect(socket).await?
-        } else if let Some(tls) = &self.tls {
-            let Some(name) = self.server_name.clone() else {
-                bail!("TLS server name missing");
-            };
-            Box::new(tls.connect(name, socket).await?)
-        } else {
-            Box::new(socket)
-        };
+        if let Some(xhttp) = &self.xhttp {
+            return xhttp.open(server, port);
+        }
+        let stream = self.tcp.connect(server, port).await?;
         match &self.transport {
             Transport::Quic => bail!("QUIC transport was not configured"),
+            Transport::Xhttp(_) => bail!("XHTTP transport was not configured"),
             Transport::Raw => Ok(stream),
             Transport::HttpUpgrade(settings) => {
                 let host = self
+                    .tcp
                     .server_name
                     .as_ref()
                     .and_then(|name| match name {
@@ -188,7 +255,7 @@ impl Egress {
                     stream,
                     path,
                     host.as_deref().unwrap_or(server),
-                    self.tls.is_some(),
+                    self.tcp.tls.is_some(),
                 )
                 .await
             }
@@ -197,7 +264,7 @@ impl Egress {
                     stream,
                     &self.transport,
                     server,
-                    self.tls.is_some() || self.reality.is_some(),
+                    self.tcp.tls.is_some() || self.tcp.reality.is_some(),
                 )
                 .await
             }
