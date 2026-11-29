@@ -8,7 +8,8 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
-    Config, LocalNodes, Mode, Outbound, Routing, SecretReference, SecretValue, Security, Transport,
+    Config, Fingerprint, LocalNodes, Mode, Outbound, Routing, SecretReference, SecretValue,
+    Security, Transport,
 };
 
 pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
@@ -116,19 +117,13 @@ pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
             parse_duration(value).with_context(|| format!("v2node.{name}.max_user_staleness"))?;
         }
     }
-    for (name, transport, security) in config
-        .inbounds
-        .iter()
-        .chain(manual.nodes.iter())
-        .map(|(name, inbound)| (name, &inbound.transport, &inbound.security))
-        .chain(
-            config
-                .outbounds
-                .iter()
-                .map(|(name, outbound)| (name, &outbound.transport, &outbound.security)),
-        )
-    {
-        validate_layers(transport, security).with_context(|| format!("node {name}"))?;
+    for (name, inbound) in config.inbounds.iter().chain(manual.nodes.iter()) {
+        validate_inbound_layers(&inbound.transport, &inbound.security)
+            .with_context(|| format!("inbound {name}"))?;
+    }
+    for (name, outbound) in &config.outbounds {
+        validate_layers(&outbound.transport, &outbound.security)
+            .with_context(|| format!("outbound {name}"))?;
     }
     if let Some(routing) = &config.routing {
         routing.validate_outbounds(&config.outbounds)?;
@@ -153,6 +148,27 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()> {
+    if security.fingerprint() != Fingerprint::Rustls {
+        ensure!(
+            !matches!(transport, Transport::Quic) && !transport.is_xhttp_h3(),
+            "security.fingerprint requires TLS over a stream"
+        );
+        if let Security::Tls { alpn, .. } = security {
+            let required = match transport {
+                transport if transport.uses_h2() => Some("h2"),
+                Transport::Ws { .. } | Transport::HttpUpgrade(_) | Transport::Xhttp(_) => {
+                    Some("http/1.1")
+                }
+                _ => None,
+            };
+            if let Some(required) = required {
+                ensure!(
+                    alpn.is_empty() || alpn.as_slice() == [required],
+                    "security.fingerprint with this transport requires {required} ALPN"
+                );
+            }
+        }
+    }
     match (transport, security) {
         (Transport::Ws { .. } | Transport::H2 { .. }, Security::Reality { .. }) => {
             bail!("REALITY requires RAW or gRPC")
@@ -220,6 +236,14 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
         _ => {}
     }
     Ok(())
+}
+
+pub fn validate_inbound_layers(transport: &Transport, security: &Security) -> Result<()> {
+    ensure!(
+        security.fingerprint() == Fingerprint::Rustls,
+        "security.fingerprint applies to outbounds"
+    );
+    validate_layers(transport, security)
 }
 
 pub fn parse_duration(value: &str) -> Result<Duration> {

@@ -43,7 +43,7 @@ serde_json = "1"
 sha2 = "0.11"
 shake = "0.1"
 shadowsocks = { version = "=1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022", "security-replay-attack-detect"] }
-shaped-tls = { package = "shaped-rustls", version = "=0.23.4600", default-features = false, features = ["std", "ring"] }
+shaped-tls = { package = "shaped-rustls", version = "=0.23.4600", default-features = false, features = ["std", "aws_lc_rs", "ring", "tls12", "brotli", "zlib"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util", "fs"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
@@ -54,6 +54,7 @@ x25519-dalek = "2"
 x509-parser = "0.18"
 yaml_serde = "0.10"
 zeroize = "1"
+zstd-safe = { version = "7", default-features = false, features = ["std"] }
 
 [profile.release]
 lto = "thin"

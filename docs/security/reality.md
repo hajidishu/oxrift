@@ -30,7 +30,7 @@ security:
   public_key:
     env: REALITY_PUBLIC_KEY
   short_id: "0123456789abcdef"
-  fingerprint: rustls
+  fingerprint: chrome
 ```
 
 | 字段 | 说明 |
@@ -38,6 +38,6 @@ security:
 | `server_name` | 必填。填写入站 `server_names` 中的一项。 |
 | `public_key` | 必填。填写服务端公钥或对应的 `env`、`file` 引用。 |
 | `short_id` | 必填。填写入站 `short_ids` 中的一项。 |
-| `fingerprint` | 可选。TLS ClientHello 模板，初始版本使用 `rustls`。 |
+| `fingerprint` | 可选。默认 `rustls`。也可选 `chrome` 或 `firefox`，版本见 [TLS 出站字段](tls.md#出站)。 |
 
 握手字段见 [REALITY 上游示例](https://github.com/XTLS/REALITY)。

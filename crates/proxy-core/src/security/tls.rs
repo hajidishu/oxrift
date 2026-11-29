@@ -1,9 +1,40 @@
 use std::{fs, io::Cursor, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use proxy_config::{Security, Transport};
+use proxy_config::{Fingerprint, Security, Transport};
 use rustls::{ClientConfig, RootCertStore, ServerConfig, pki_types::ServerName};
+use shaped_tls::ClientConnection;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+use super::{
+    fingerprint::{self, BrowserHello},
+    shaped_io::TlsStream,
+};
+use crate::{Stream, transport::ProxyIo};
+
+#[derive(Clone)]
+pub(crate) enum Connector {
+    Rustls(TlsConnector),
+    Browser(Arc<shaped_tls::ClientConfig>),
+}
+
+impl Connector {
+    pub async fn connect(
+        &self,
+        name: ServerName<'static>,
+        stream: impl ProxyIo + 'static,
+    ) -> Result<Stream> {
+        match self {
+            Self::Rustls(connector) => Ok(Box::new(connector.connect(name, stream).await?)),
+            Self::Browser(config) => {
+                let connection = ClientConnection::new(config.clone(), name)?;
+                let mut tls = TlsStream::new(stream, connection);
+                tls.handshake().await?;
+                Ok(Box::new(tls))
+            }
+        }
+    }
+}
 
 fn alpn(configured: &[String], transport: &Transport) -> Vec<Vec<u8>> {
     if !configured.is_empty() {
@@ -81,6 +112,12 @@ pub(crate) fn server_config(certificate: &[u8], key: &[u8]) -> Result<ServerConf
 }
 
 pub(crate) fn client_config(ca_file: Option<&Path>, base: &Path) -> Result<ClientConfig> {
+    Ok(ClientConfig::builder()
+        .with_root_certificates(trust_roots(ca_file, base)?)
+        .with_no_client_auth())
+}
+
+fn trust_roots(ca_file: Option<&Path>, base: &Path) -> Result<RootCertStore> {
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = ca_file {
         let pem = fs::read(base.join(path)).context("read TLS trust certificates")?;
@@ -88,9 +125,7 @@ pub(crate) fn client_config(ca_file: Option<&Path>, base: &Path) -> Result<Clien
             roots.add(cert?)?;
         }
     }
-    Ok(ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth())
+    Ok(roots)
 }
 
 pub(crate) fn connector(
@@ -98,7 +133,7 @@ pub(crate) fn connector(
     transport: &Transport,
     server: &str,
     base: &Path,
-) -> Result<(Option<TlsConnector>, Option<ServerName<'static>>)> {
+) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
     match security {
         Security::None => Ok((None, None)),
         Security::Reality { .. } => bail!("REALITY is not implemented"),
@@ -108,10 +143,32 @@ pub(crate) fn connector(
             alpn: configured,
             ..
         } => {
-            let mut config = client_config(ca_file.as_deref(), base)?;
-            config.alpn_protocols = alpn(configured, transport);
+            let fingerprint = security.fingerprint();
             let name = ServerName::try_from(server_name.as_deref().unwrap_or(server).to_owned())?;
-            Ok((Some(TlsConnector::from(Arc::new(config))), Some(name)))
+            let mut protocols = alpn(configured, transport);
+            let connector = if fingerprint == Fingerprint::Rustls {
+                let mut config = client_config(ca_file.as_deref(), base)?;
+                config.alpn_protocols = protocols;
+                Connector::Rustls(TlsConnector::from(Arc::new(config)))
+            } else {
+                if protocols.is_empty() {
+                    protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+                }
+                let roots = shaped_tls::RootCertStore {
+                    roots: trust_roots(ca_file.as_deref(), base)?.roots,
+                };
+                let mut config = shaped_tls::ClientConfig::builder_with_provider(Arc::new(
+                    shaped_tls::crypto::aws_lc_rs::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+                config.alpn_protocols = protocols;
+                fingerprint::configure(&mut config, fingerprint);
+                config.client_hello_customizer = Some(Arc::new(BrowserHello(fingerprint)));
+                Connector::Browser(Arc::new(config))
+            };
+            Ok((Some(connector), Some(name)))
         }
     }
 }

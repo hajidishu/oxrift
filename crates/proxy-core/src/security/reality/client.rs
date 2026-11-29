@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_768};
-use proxy_config::{Security, Transport};
+use proxy_config::{Fingerprint, Security, Transport};
 use ring::{
     aead, hmac,
     rand::{SecureRandom, SystemRandom},
@@ -19,7 +19,9 @@ use shaped_tls::{
         Resumption,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
     },
-    crypto::{ActiveKeyExchange, SharedSecret, SupportedKxGroup, verify_tls13_signature},
+    crypto::{
+        ActiveKeyExchange, CryptoProvider, SharedSecret, SupportedKxGroup, verify_tls13_signature,
+    },
     pki_types::{CertificateDer, ServerName, UnixTime},
 };
 use tokio::net::TcpStream;
@@ -28,9 +30,13 @@ use zeroize::Zeroizing;
 
 use super::{
     KEM_CIPHER_LEN, KEM_PUBLIC_LEN, RANDOM_START, SESSION_START, aead_key, nonce, parse_id,
-    parse_key, session_key, shaped_io::TlsStream, unix_time,
+    parse_key, session_key, unix_time,
 };
 use crate::Stream;
+use crate::security::{
+    fingerprint::{self, BrowserHello},
+    shaped_io::TlsStream,
+};
 
 #[derive(Clone)]
 pub(crate) struct RealityClient {
@@ -38,6 +44,8 @@ pub(crate) struct RealityClient {
     short_id: [u8; 8],
     server_name: ServerName<'static>,
     h2: bool,
+    fingerprint: Fingerprint,
+    provider: Arc<CryptoProvider>,
 }
 
 impl RealityClient {
@@ -46,16 +54,11 @@ impl RealityClient {
             public_key,
             short_id,
             server_name,
-            fingerprint,
             ..
         } = security
         else {
             unreachable!()
         };
-        ensure!(
-            fingerprint.as_deref().is_none_or(|value| value == "rustls"),
-            "unsupported REALITY fingerprint"
-        );
         let public_key = parse_key(
             &public_key
                 .as_ref()
@@ -75,11 +78,24 @@ impl RealityClient {
             matches!(server_name, ServerName::DnsName(_)),
             "REALITY server name must be a DNS name"
         );
+        let fingerprint = security.fingerprint();
+        let mut provider = shaped_tls::crypto::ring::default_provider();
+        provider
+            .cipher_suites
+            .retain(|suite| suite.tls13().is_some());
+        use shaped_tls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+        provider.kx_groups = if fingerprint == Fingerprint::Rustls {
+            vec![&Hybrid, X25519]
+        } else {
+            vec![&Hybrid, X25519, SECP256R1, SECP384R1]
+        };
         Ok(Self {
             public_key,
             short_id,
             server_name,
             h2: transport.uses_h2(),
+            fingerprint,
+            provider: Arc::new(provider),
         })
     }
 
@@ -90,14 +106,16 @@ impl RealityClient {
             shared: OnceLock::new(),
             key: OnceLock::new(),
         });
-        let mut provider = shaped_tls::crypto::ring::default_provider();
-        provider.kx_groups = vec![&Hybrid, shaped_tls::crypto::ring::kx_group::X25519];
-        let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
+        let mut config = ClientConfig::builder_with_provider(self.provider.clone())
             .with_protocol_versions(&[&shaped_tls::version::TLS13])?
             .dangerous()
             .with_custom_certificate_verifier(auth.clone())
             .with_no_client_auth();
-        config.client_hello_customizer = Some(Arc::new(Plan(auth.clone())));
+        config.client_hello_customizer = Some(Arc::new(Plan {
+            profile: BrowserHello(self.fingerprint),
+            auth: auth.clone(),
+        }));
+        fingerprint::configure(&mut config, self.fingerprint);
         config.resumption = Resumption::disabled();
         config.alpn_protocols = if self.h2 {
             vec![b"h2".to_vec()]
@@ -135,14 +153,21 @@ impl fmt::Debug for Authentication {
 }
 
 #[derive(Debug)]
-struct Plan(Arc<Authentication>);
+struct Plan {
+    profile: BrowserHello,
+    auth: Arc<Authentication>,
+}
 
 impl ClientHelloCustomizer for Plan {
     fn build_client_hello_plan(
         &self,
-        _: ClientHelloContext<'_>,
+        context: ClientHelloContext<'_>,
     ) -> std::result::Result<Option<ClientHelloPlan>, Error> {
-        Ok(Some(ClientHelloPlan::new().with_finalizer(self.0.clone())))
+        let plan = self
+            .profile
+            .build_client_hello_plan(context)?
+            .unwrap_or_default();
+        Ok(Some(plan.with_finalizer(self.auth.clone())))
     }
 }
 
@@ -233,6 +258,23 @@ impl ServerCertVerifier for Authentication {
 #[derive(Debug)]
 struct Hybrid;
 
+fn ephemeral_x25519() -> std::result::Result<Zeroizing<[u8; 32]>, Error> {
+    let mut secret = Zeroizing::new([0u8; 32]);
+    SystemRandom::new()
+        .fill(&mut *secret)
+        .map_err(|_| Error::FailedToGetRandomBytes)?;
+    STARTING_AUTH.with(|slot| {
+        if let Some(auth) = slot.borrow().as_ref() {
+            let shared = curve_secret(*secret, &auth.server_public)?;
+            auth.shared
+                .set(Zeroizing::new(shared))
+                .map_err(|_| Error::General("duplicate REALITY authentication key share".into()))?;
+        }
+        Ok::<_, Error>(())
+    })?;
+    Ok(secret)
+}
+
 struct HybridShare {
     kyber: DecapsulationKey,
     secret: Zeroizing<[u8; 32]>,
@@ -246,10 +288,7 @@ impl SupportedKxGroup for Hybrid {
 
     fn start(&self) -> std::result::Result<Box<dyn ActiveKeyExchange>, Error> {
         let error = || Error::General("could not generate hybrid key share".into());
-        let mut secret = Zeroizing::new([0u8; 32]);
-        SystemRandom::new()
-            .fill(&mut *secret)
-            .map_err(|_| error())?;
+        let secret = ephemeral_x25519()?;
         let kyber = DecapsulationKey::generate(&ML_KEM_768).map_err(|_| error())?;
         let key = kyber
             .encapsulation_key()
@@ -258,14 +297,6 @@ impl SupportedKxGroup for Hybrid {
         ensure_key_length(key.as_ref().len(), KEM_PUBLIC_LEN)?;
         let mut public = key.as_ref().to_vec();
         public.extend(x25519(*secret, X25519_BASEPOINT_BYTES));
-        STARTING_AUTH.with(|slot| {
-            if let Some(auth) = slot.borrow().as_ref() {
-                auth.shared
-                    .set(Zeroizing::new(x25519(*secret, auth.server_public)))
-                    .map_err(|_| error())?;
-            }
-            Ok::<_, Error>(())
-        })?;
         Ok(Box::new(HybridShare {
             kyber,
             secret,

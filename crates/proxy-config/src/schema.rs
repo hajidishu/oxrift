@@ -203,6 +203,15 @@ fn root_path() -> String {
     "/".to_owned()
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Fingerprint {
+    #[default]
+    Rustls,
+    Chrome,
+    Firefox,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Security {
@@ -215,6 +224,7 @@ pub enum Security {
         private_key: Option<SecretReference>,
         #[serde(default)]
         alpn: Vec<String>,
+        fingerprint: Option<Fingerprint>,
     },
     Reality {
         target: Option<String>,
@@ -226,8 +236,19 @@ pub enum Security {
         public_key: Option<SecretValue>,
         server_name: Option<String>,
         short_id: Option<String>,
-        fingerprint: Option<String>,
+        fingerprint: Option<Fingerprint>,
     },
+}
+
+impl Security {
+    pub fn fingerprint(&self) -> Fingerprint {
+        match self {
+            Self::None => Fingerprint::Rustls,
+            Self::Tls { fingerprint, .. } | Self::Reality { fingerprint, .. } => {
+                fingerprint.unwrap_or_default()
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

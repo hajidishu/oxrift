@@ -1,7 +1,6 @@
 mod client;
 mod hello;
 mod server;
-mod shaped_io;
 
 pub(crate) use client::RealityClient;
 pub(crate) use server::{Accepted, RealityServer};

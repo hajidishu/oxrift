@@ -15,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use proxy_config::{Congestion, Security, Transport};
+use proxy_config::{Congestion, Fingerprint, Security, Transport};
 use quinn::{ClientConfig, Endpoint, RecvStream, SendStream, ServerConfig, TransportConfig};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -111,6 +111,10 @@ pub(crate) fn client_config(
     h3: bool,
     controller: Congestion,
 ) -> Result<(ClientConfig, String)> {
+    ensure!(
+        security.fingerprint() == Fingerprint::Rustls,
+        "security.fingerprint requires TLS over a stream"
+    );
     let Security::Tls {
         ca_file,
         server_name,

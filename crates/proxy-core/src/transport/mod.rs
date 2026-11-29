@@ -39,7 +39,7 @@ pub enum Incoming {
 
 impl Ingress {
     pub fn new(transport: Transport, security: &Security, base: &Path) -> Result<Self> {
-        proxy_config::validate_layers(&transport, security)?;
+        proxy_config::validate_inbound_layers(&transport, security)?;
         let mkcp = match &transport {
             Transport::Mkcp(settings) => Some(Arc::new(mkcp::Config::new(settings, base)?)),
             _ => None,
@@ -186,7 +186,7 @@ pub struct Egress {
 
 #[derive(Clone)]
 struct TcpDial {
-    tls: Option<tokio_rustls::TlsConnector>,
+    tls: Option<tls::Connector>,
     server_name: Option<rustls::pki_types::ServerName<'static>>,
     reality: Option<reality::RealityClient>,
 }
@@ -208,7 +208,7 @@ impl TcpDial {
         let Some(name) = self.server_name.clone() else {
             bail!("TLS server name missing");
         };
-        Ok(Box::new(tls.connect(name, stream).await?))
+        tls.connect(name, stream).await
     }
 }
 

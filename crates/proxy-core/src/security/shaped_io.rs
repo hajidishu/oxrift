@@ -6,19 +6,18 @@ use std::{
 };
 
 use shaped_tls::ClientConnection;
-use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::TcpStream,
-};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub(super) struct TlsStream {
-    socket: TcpStream,
+use crate::transport::ProxyIo;
+
+pub(super) struct TlsStream<T> {
+    socket: T,
     connection: ClientConnection,
     closing: bool,
 }
 
-impl TlsStream {
-    pub fn new(socket: TcpStream, mut connection: ClientConnection) -> Self {
+impl<T: ProxyIo> TlsStream<T> {
+    pub fn new(socket: T, mut connection: ClientConnection) -> Self {
         connection.set_buffer_limit(Some(32 * 1024));
         Self {
             socket,
@@ -76,7 +75,7 @@ impl TlsStream {
     }
 }
 
-impl AsyncRead for TlsStream {
+impl<T: ProxyIo> AsyncRead for TlsStream<T> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -102,7 +101,7 @@ impl AsyncRead for TlsStream {
     }
 }
 
-impl AsyncWrite for TlsStream {
+impl<T: ProxyIo> AsyncWrite for TlsStream<T> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -126,12 +125,12 @@ impl AsyncWrite for TlsStream {
     }
 }
 
-struct AsyncSocket<'a, 'b> {
-    socket: &'a mut TcpStream,
+struct AsyncSocket<'a, 'b, T> {
+    socket: &'a mut T,
     cx: &'a mut Context<'b>,
 }
 
-impl Read for AsyncSocket<'_, '_> {
+impl<T: AsyncRead + Unpin> Read for AsyncSocket<'_, '_, T> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         let mut buffer = ReadBuf::new(output);
         match Pin::new(&mut *self.socket).poll_read(self.cx, &mut buffer) {
@@ -141,7 +140,7 @@ impl Read for AsyncSocket<'_, '_> {
     }
 }
 
-impl Write for AsyncSocket<'_, '_> {
+impl<T: AsyncWrite + Unpin> Write for AsyncSocket<'_, '_, T> {
     fn write(&mut self, input: &[u8]) -> io::Result<usize> {
         match Pin::new(&mut *self.socket).poll_write(self.cx, input) {
             Poll::Ready(result) => result,
