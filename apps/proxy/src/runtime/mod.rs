@@ -271,15 +271,15 @@ fn prepare_local(
                 }
             }
             ensure!(
-                !cipher.starts_with("2022-") || !keys.is_empty(),
-                "Shadowsocks 2022 needs a user_set"
+                !cipher.starts_with("2022-") || spec.user_set.is_none() || !keys.is_empty(),
+                "Shadowsocks user_set is empty"
             );
             users.replace(specs)?;
             shadowsocks = Some(proxy_core::protocol::shadowsocks::Server::new(
                 spec.listen,
                 cipher,
                 password,
-                keys,
+                (!keys.is_empty()).then_some(keys),
             )?);
         }
         _ => anyhow::bail!("unsupported inbound protocol"),

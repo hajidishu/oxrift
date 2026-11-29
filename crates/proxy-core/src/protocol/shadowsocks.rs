@@ -97,18 +97,23 @@ impl Server {
         listen: SocketAddr,
         cipher: &str,
         password: String,
-        user_keys: Vec<(Uuid, String)>,
+        user_keys: Option<Vec<(Uuid, String)>>,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         let mut config = ServerConfig::new(listen, password, method)
             .map_err(|_| anyhow::anyhow!("invalid Shadowsocks server credentials"))?;
-        let mut users = HashMap::with_capacity(user_keys.len());
-        let multi_user = cipher.starts_with("2022-");
-        ensure!(
-            multi_user || user_keys.is_empty(),
-            "Shadowsocks users require an AEAD-2022 cipher"
-        );
-        if multi_user {
+        let mut users = HashMap::new();
+        let multi_user = user_keys.is_some();
+        if let Some(user_keys) = user_keys {
+            ensure!(
+                matches!(
+                    method,
+                    CipherKind::AEAD2022_BLAKE3_AES_128_GCM
+                        | CipherKind::AEAD2022_BLAKE3_AES_256_GCM
+                ),
+                "Shadowsocks user_set requires an AEAD-2022 AES cipher"
+            );
+            users.reserve(user_keys.len());
             let mut manager = ServerUserManager::new();
             for (uid, value) in user_keys {
                 let user = ServerUser::with_encoded_key(uid.to_string(), &value)
@@ -313,7 +318,8 @@ fn cipher_kind(cipher: &str) -> Result<CipherKind> {
         | "aes-256-gcm"
         | "chacha20-ietf-poly1305"
         | "2022-blake3-aes-128-gcm"
-        | "2022-blake3-aes-256-gcm" => cipher
+        | "2022-blake3-aes-256-gcm"
+        | "2022-blake3-chacha20-poly1305" => cipher
             .parse()
             .ok()
             .context("configured Shadowsocks cipher is unavailable"),

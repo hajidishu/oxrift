@@ -295,7 +295,7 @@ async fn apply(
                 node.listen,
                 cipher,
                 server_key.clone(),
-                keys,
+                Some(keys),
             )?;
             (Protocol::Shadowsocks, Some(server), None)
         }
