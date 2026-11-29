@@ -2,6 +2,7 @@ mod h2mux;
 mod padding;
 mod pool;
 mod smux;
+mod yamux;
 
 use std::{
     io,
@@ -55,6 +56,7 @@ pub async fn accept(mut stream: Stream, settings: &MultiplexInbound) -> Result<I
     ensure!(version <= 1, "unknown sing-mux version");
     let protocol = match stream.read_u8().await? {
         0 => MultiplexProtocol::Smux,
+        1 => MultiplexProtocol::Yamux,
         2 => MultiplexProtocol::H2mux,
         _ => bail!("unsupported sing-mux protocol"),
     };
@@ -83,6 +85,7 @@ pub async fn accept(mut stream: Stream, settings: &MultiplexInbound) -> Result<I
                 match protocol {
                     MultiplexProtocol::H2mux => h2mux::accept(stream, sender, limit).await,
                     MultiplexProtocol::Smux => smux::accept(stream, sender, limit).await,
+                    MultiplexProtocol::Yamux => yamux::accept(stream, sender, limit).await,
                 }
             } => {},
         }
@@ -96,6 +99,7 @@ pub async fn accept(mut stream: Stream, settings: &MultiplexInbound) -> Result<I
 async fn start(mut stream: Stream, protocol: MultiplexProtocol, padded: bool) -> Result<Stream> {
     let code = match protocol {
         MultiplexProtocol::Smux => 0,
+        MultiplexProtocol::Yamux => 1,
         MultiplexProtocol::H2mux => 2,
     };
     if padded {

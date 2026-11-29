@@ -46,5 +46,6 @@ uuid.workspace = true
 webpki-roots.workspace = true
 x25519-dalek.workspace = true
 x509-parser.workspace = true
+yamux.workspace = true
 zeroize.workspace = true
 zstd-safe.workspace = true

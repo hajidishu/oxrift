@@ -12,7 +12,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Open, h2mux, smux};
+use super::{Open, h2mux, smux, yamux};
 use crate::{Stream, protocol::Destination};
 
 pub(crate) struct Pool {
@@ -127,6 +127,7 @@ impl Pool {
                     match protocol {
                         MultiplexProtocol::H2mux => h2mux::connect(stream, &mut receiver, cancel.clone()).await,
                         MultiplexProtocol::Smux => smux::connect(stream, &mut receiver, limit).await,
+                        MultiplexProtocol::Yamux => yamux::connect(stream, &mut receiver, limit).await,
                     }
                 } => result,
             };

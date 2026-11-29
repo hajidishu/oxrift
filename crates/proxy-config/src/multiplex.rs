@@ -11,10 +11,11 @@ pub enum MultiplexProtocol {
     #[default]
     H2mux,
     Smux,
+    Yamux,
 }
 
 impl MultiplexProtocol {
-    pub const ALL: &'static [Self] = &[Self::H2mux, Self::Smux];
+    pub const ALL: &'static [Self] = &[Self::H2mux, Self::Smux, Self::Yamux];
 }
 
 #[derive(Clone, Debug, Deserialize)]
