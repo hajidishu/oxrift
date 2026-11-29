@@ -126,6 +126,7 @@ fn prepare_local(
     let mut trojan = None;
     let mut vmess = None;
     let mut mieru = None;
+    let mut vision = false;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
         "hysteria2 settings require the Hysteria2 protocol"
@@ -203,7 +204,10 @@ fn prepare_local(
                 .values()
                 .enumerate()
                 .map(|(i, user)| {
-                    ensure!(user.flow.is_none(), "VLESS Vision is not implemented");
+                    ensure!(
+                        spec.protocol == Protocol::Vless || user.flow.is_none(),
+                        "flow requires VLESS"
+                    );
                     let uuid = user
                         .uuid
                         .as_ref()
@@ -215,11 +219,13 @@ fn prepare_local(
                     Ok(UserSpec {
                         uid: 1 + i as u64,
                         uuid,
+                        flow: user.flow,
                         speed_limit,
                         device_limit: user.device_limit.unwrap_or(0),
                     })
                 })
                 .collect::<Result<_>>()?;
+            vision = users_to_load.iter().any(|user| user.flow.is_some());
             if spec.protocol == Protocol::Vmess {
                 ensure!(!users_to_load.is_empty(), "VMess user_set is empty");
                 vmess = Some(proxy_core::protocol::vmess::Server::new(
@@ -266,6 +272,7 @@ fn prepare_local(
                     specs.push(UserSpec {
                         uid,
                         uuid: proxy_core::users::synthetic_uid(uid),
+                        flow: None,
                         speed_limit: user.speed_limit.as_deref().map_or(Ok(0), parse_speed)?,
                         device_limit: user.device_limit.unwrap_or(0),
                     });
@@ -284,6 +291,16 @@ fn prepare_local(
             )?);
         }
         _ => anyhow::bail!("unsupported inbound protocol"),
+    }
+    if vision {
+        ensure!(
+            matches!(spec.transport, Transport::Raw) && !matches!(spec.security, Security::None),
+            "Vision requires RAW with TLS or REALITY"
+        );
+        ensure!(
+            vless_encryption.is_none(),
+            "Vision with VLESS Encryption is unsupported"
+        );
     }
     let xhttp_h3 = spec.transport.is_xhttp_h3();
     let quic_transport = if matches!(spec.transport, Transport::Quic) || xhttp_h3 {
@@ -309,7 +326,11 @@ fn prepare_local(
         None
     };
     let ingress = if quic.is_none() && (quic_transport.is_none() || xhttp_h3) {
-        Some(Ingress::new(spec.transport, &spec.security, base)?)
+        let mut ingress = Ingress::new(spec.transport, &spec.security, base)?;
+        if vision {
+            ingress.enable_vision()?;
+        }
+        Some(ingress)
     } else {
         None
     };

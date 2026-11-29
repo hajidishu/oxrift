@@ -3,7 +3,9 @@ mod matcher;
 use std::{collections::BTreeMap, net::SocketAddr, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use proxy_config::{Outbound, Protocol, Routing, Security, Transport, VlessPacketEncoding};
+use proxy_config::{
+    Outbound, Protocol, Routing, Security, Transport, VlessFlow, VlessPacketEncoding,
+};
 use uuid::Uuid;
 
 use crate::{
@@ -72,17 +74,28 @@ struct VlessOutbound {
     transport: Egress,
     encryption: Option<vless::encryption::Client>,
     packet_encoding: VlessPacketEncoding,
+    flow: Option<VlessFlow>,
 }
 
 impl VlessOutbound {
     async fn open(&self, target: &Destination, command: vless::Command) -> Result<Stream> {
-        let stream = self.transport.connect(&self.server, self.port).await?;
+        let stream = if self.flow.is_some() {
+            self.transport
+                .connect_vision(&self.server, self.port)
+                .await?
+        } else {
+            self.transport.connect(&self.server, self.port).await?
+        };
         let mut stream = match &self.encryption {
             Some(client) => client.connect(stream).await?,
             None => stream,
         };
-        vless::write_request(&mut *stream, self.uuid, target, command).await?;
-        Ok(vless::response_stream(stream))
+        vless::write_request_with_flow(&mut *stream, self.uuid, target, command, self.flow).await?;
+        if self.flow.is_some() {
+            vless::vision::wrap(stream, self.uuid, true, command == vless::Command::Tcp)
+        } else {
+            Ok(vless::response_stream(stream))
+        }
     }
 
     async fn udp(&self, target: &Destination) -> Result<DatagramLink> {
@@ -227,6 +240,10 @@ impl RouteOutbound {
         ensure!(
             config.protocol == Protocol::Vless || config.packet_encoding.is_none(),
             "packet_encoding requires VLESS"
+        );
+        ensure!(
+            config.protocol == Protocol::Vless || config.flow.is_none(),
+            "flow requires VLESS"
         );
         ensure!(
             config.protocol == Protocol::Hysteria2 || config.hysteria2.is_none(),
@@ -383,7 +400,17 @@ impl RouteOutbound {
                 )?)))
             }
             Protocol::Vless => {
-                ensure!(config.flow.is_none(), "VLESS Vision is not implemented");
+                if config.flow.is_some() {
+                    ensure!(
+                        matches!(config.transport, Transport::Raw)
+                            && !matches!(config.security, Security::None),
+                        "Vision requires RAW with TLS or REALITY"
+                    );
+                    ensure!(
+                        config.packet_encoding != Some(VlessPacketEncoding::Native),
+                        "Vision uses XUDP for UDP requests"
+                    );
+                }
                 let server = config.server.context("server is required")?;
                 let port = config
                     .port
@@ -407,13 +434,23 @@ impl RouteOutbound {
                     })
                     .transpose()?
                     .flatten();
+                ensure!(
+                    config.flow.is_none() || encryption.is_none(),
+                    "Vision with VLESS Encryption is unsupported"
+                );
+                let packet_encoding = config.packet_encoding.unwrap_or(if config.flow.is_some() {
+                    VlessPacketEncoding::Xudp
+                } else {
+                    VlessPacketEncoding::Native
+                });
                 Ok(Self::Vless(Box::new(VlessOutbound {
                     server,
                     port,
                     uuid,
                     transport,
                     encryption,
-                    packet_encoding: config.packet_encoding.unwrap_or_default(),
+                    packet_encoding,
+                    flow: config.flow,
                 })))
             }
         }

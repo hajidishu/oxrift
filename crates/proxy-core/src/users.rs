@@ -8,6 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
+use proxy_config::VlessFlow;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -17,6 +18,7 @@ use crate::relay::{Flow, RateLimit};
 pub struct UserSpec {
     pub uid: u64,
     pub uuid: Uuid,
+    pub flow: Option<VlessFlow>,
     pub speed_limit: u32,
     pub device_limit: usize,
 }
@@ -188,6 +190,10 @@ impl User {
 }
 
 impl Session {
+    pub fn vless_flow(&self) -> Option<VlessFlow> {
+        self.user.spec.flow
+    }
+
     pub fn cancel(&self) -> &CancellationToken {
         &self.user.removed
     }

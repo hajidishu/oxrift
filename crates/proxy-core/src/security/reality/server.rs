@@ -18,7 +18,10 @@ use super::{
     RANDOM_START, SESSION_START, aead_key, hello, nonce, parse_id, parse_key, session_key,
     unix_time,
 };
-use crate::Stream;
+use crate::{
+    Stream,
+    security::switchable::{RecordSocket, Switchable},
+};
 
 #[derive(Clone)]
 pub(crate) struct RealityServer(Arc<Settings>);
@@ -123,14 +126,13 @@ impl RealityServer {
         })))
     }
 
-    pub async fn accept(&self, mut socket: TcpStream) -> Result<Accepted> {
+    pub async fn accept(&self, mut socket: TcpStream, switchable: bool) -> Result<Accepted> {
         let (prefix, handshake) = hello::read(&mut socket).await?;
-        let prefixed = hello::Prefixed::new(socket, prefix);
         let key = match self.authenticate(handshake) {
             Ok(key) => key,
             Err(error) => {
                 return Ok(Accepted::Forward(
-                    Box::new(prefixed),
+                    Box::new(hello::Prefixed::new(socket, prefix)),
                     self.0.target.clone(),
                     error,
                 ));
@@ -155,8 +157,21 @@ impl RealityServer {
             transport if transport.uses_h2() => vec![b"h2".to_vec()],
             _ => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
         };
-        let stream = TlsAcceptor::from(Arc::new(config)).accept(prefixed).await?;
-        Ok(Accepted::Authenticated(Box::new(stream)))
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let stream: Stream = if switchable {
+            Switchable::wrap(
+                acceptor
+                    .accept(RecordSocket::with_prefix(socket, prefix))
+                    .await?,
+            )
+        } else {
+            Box::new(
+                acceptor
+                    .accept(hello::Prefixed::new(socket, prefix))
+                    .await?,
+            )
+        };
+        Ok(Accepted::Authenticated(stream))
     }
 
     fn authenticate(&self, mut hello_bytes: Vec<u8>) -> Result<Zeroizing<[u8; 32]>> {

@@ -5,9 +5,9 @@ pub mod quic;
 mod websocket;
 mod xhttp;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{any::Any, path::Path, sync::Arc, time::Duration};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use proxy_config::{Security, Transport};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -16,10 +16,14 @@ use tokio::{
 };
 
 pub use crate::security::init_crypto;
-use crate::security::{reality, tls};
+use crate::security::{
+    reality,
+    switchable::{RecordSocket, Switchable},
+    tls,
+};
 
-pub trait ProxyIo: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> ProxyIo for T {}
+pub trait ProxyIo: AsyncRead + AsyncWrite + Unpin + Send + Any {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + Any> ProxyIo for T {}
 pub type Stream = Box<dyn ProxyIo>;
 
 #[derive(Clone)]
@@ -29,6 +33,7 @@ pub struct Ingress {
     reality: Option<reality::RealityServer>,
     xhttp: Option<Arc<xhttp::Server>>,
     mkcp: Option<Arc<mkcp::Config>>,
+    switchable: bool,
 }
 
 pub enum Incoming {
@@ -58,6 +63,7 @@ impl Ingress {
             transport,
             tls,
             reality,
+            switchable: false,
         })
     }
 
@@ -74,6 +80,7 @@ impl Ingress {
             transport,
             tls,
             reality: None,
+            switchable: false,
         })
     }
 
@@ -97,11 +104,22 @@ impl Ingress {
             transport,
             tls: None,
             reality,
+            switchable: false,
         })
     }
 
     pub fn uses_mkcp(&self) -> bool {
         self.mkcp.is_some()
+    }
+
+    pub fn enable_vision(&mut self) -> Result<()> {
+        ensure!(
+            matches!(self.transport, Transport::Raw)
+                && (self.tls.is_some() || self.reality.is_some()),
+            "Vision requires RAW with TLS or REALITY"
+        );
+        self.switchable = true;
+        Ok(())
     }
 
     pub fn mkcp_listener(&self, socket: tokio::net::UdpSocket) -> Option<mkcp::Listener> {
@@ -127,14 +145,18 @@ impl Ingress {
     pub async fn accept(&self, socket: TcpStream, timeout: Duration) -> Result<Incoming> {
         socket.set_nodelay(true)?;
         let stream: Stream = if let Some(reality) = &self.reality {
-            match reality.accept(socket).await? {
+            match reality.accept(socket, self.switchable).await? {
                 reality::Accepted::Authenticated(stream) => stream,
                 reality::Accepted::Forward(stream, target, reason) => {
                     return Ok(Incoming::Fallback(stream, target, reason));
                 }
             }
         } else if let Some(tls) = &self.tls {
-            Box::new(tls.accept(socket).await?)
+            if self.switchable {
+                Switchable::wrap(tls.accept(RecordSocket::new(socket)).await?)
+            } else {
+                Box::new(tls.accept(socket).await?)
+            }
         } else {
             Box::new(socket)
         };
@@ -315,5 +337,28 @@ impl Egress {
                 .await
             }
         }
+    }
+
+    pub(crate) async fn connect_vision(&self, server: &str, port: u16) -> Result<Stream> {
+        ensure!(
+            matches!(self.transport, Transport::Raw),
+            "Vision requires RAW transport"
+        );
+        let socket = TcpStream::connect((server, port)).await?;
+        socket.set_nodelay(true)?;
+        if let Some(reality) = &self.tcp.reality {
+            return reality.connect_switchable(socket).await;
+        }
+        let connector = self
+            .tcp
+            .tls
+            .as_ref()
+            .context("Vision requires TLS or REALITY")?;
+        let name = self
+            .tcp
+            .server_name
+            .clone()
+            .context("TLS server name missing")?;
+        connector.connect_switchable(name, socket).await
     }
 }

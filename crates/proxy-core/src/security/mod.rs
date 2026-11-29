@@ -1,6 +1,7 @@
 mod fingerprint;
 pub(crate) mod reality;
 mod shaped_io;
+pub(crate) mod switchable;
 pub(crate) mod tls;
 
 pub fn init_crypto() {

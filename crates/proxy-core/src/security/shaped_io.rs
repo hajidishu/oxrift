@@ -26,6 +26,14 @@ impl<T: ProxyIo> TlsStream<T> {
         }
     }
 
+    pub fn get_mut(&mut self) -> (&mut T, &mut ClientConnection) {
+        (&mut self.socket, &mut self.connection)
+    }
+
+    pub fn connection(&self) -> &ClientConnection {
+        &self.connection
+    }
+
     pub async fn handshake(&mut self) -> io::Result<()> {
         poll_fn(|cx| {
             loop {

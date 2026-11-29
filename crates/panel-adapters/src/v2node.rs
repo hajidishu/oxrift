@@ -176,6 +176,7 @@ impl Panel for V2Node {
                             Ok(UserSpec {
                                 uid: user.id,
                                 uuid: user.uuid.parse().context("invalid panel user UUID")?,
+                                flow: None,
                                 speed_limit: user.speed_limit.unwrap_or(0),
                                 device_limit: user.device_limit.unwrap_or(0),
                             })
@@ -379,6 +380,11 @@ impl NodeResponse {
             }
             "vless" => NodeProtocol::Vless {
                 decryption: vless_decryption(self.encryption.as_deref(), self.encryption_settings)?,
+                flow: match self.flow.as_deref() {
+                    None | Some("") => None,
+                    Some("xtls-rprx-vision") => Some(proxy_config::VlessFlow::Vision),
+                    Some(_) => bail!("unknown managed VLESS flow"),
+                },
             },
             "hysteria2" => {
                 let [send, receive] = proxy_config::Bandwidth {
@@ -437,8 +443,8 @@ impl NodeResponse {
             _ => bail!("unsupported managed node protocol"),
         };
         ensure!(
-            self.flow.as_deref().is_none_or(str::is_empty),
-            "managed VLESS Vision is not implemented"
+            self.protocol == "vless" || self.flow.as_deref().is_none_or(str::is_empty),
+            "flow requires VLESS"
         );
         ensure!(
             self.routes.is_empty(),

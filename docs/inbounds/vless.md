@@ -21,7 +21,7 @@ user_sets:
 | `user_set` | 必填。引用本地用户集合。 |
 | `decryption` | 可选。VLESS Encryption 配置字符串或秘密引用。省略或填 `none` 时关闭。 |
 | `uuid` | 每个用户必填。填写 UUID 或秘密引用。 |
-| `flow` | 用户可选字段。使用 Vision 时填写 `xtls-rprx-vision`，并选择 [RAW](../transports/raw.md) 加 [TLS](../security/tls.md) 或 [REALITY](../security/reality.md)。普通 VLESS 可省略。 |
+| `flow` | 用户可选字段。填写 `xtls-rprx-vision` 时，TCP 客户端须填写相同值。监听器使用 [RAW](../transports/raw.md) 加 [TLS 1.3](../security/tls.md) 或 [REALITY](../security/reality.md)。普通 VLESS 可省略。 |
 
 [传输组合](../transports/README.md#vless-组合)按需选择。上面的最小片段省略了外层安全设置，[TLS 入站示例](../security/tls.md#入站)包含服务端证书字段。
 

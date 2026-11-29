@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
+use proxy_config::VlessFlow;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
@@ -12,7 +13,10 @@ use super::Destination;
 use crate::Stream;
 
 pub mod encryption;
+pub mod vision;
 pub mod xudp;
+
+const VISION_FLOW: &[u8] = b"xtls-rprx-vision";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -25,14 +29,21 @@ pub struct Request {
     pub user: Uuid,
     pub command: Command,
     pub destination: Option<Destination>,
+    pub flow: Option<VlessFlow>,
 }
 
 pub async fn read_request(stream: &mut (impl AsyncRead + Unpin + ?Sized)) -> Result<Request> {
     ensure!(stream.read_u8().await? == 0, "unsupported VLESS version");
     let mut uuid = [0; 16];
     stream.read_exact(&mut uuid).await?;
-    let addon_length = stream.read_u8().await?;
-    ensure!(addon_length == 0, "unsupported VLESS addons");
+    let addon_length = usize::from(stream.read_u8().await?);
+    let flow = if addon_length == 0 {
+        None
+    } else {
+        let mut addons = [0u8; 255];
+        stream.read_exact(&mut addons[..addon_length]).await?;
+        decode_flow(&addons[..addon_length])?
+    };
     let command = match stream.read_u8().await? {
         1 => Command::Tcp,
         2 => Command::Udp,
@@ -48,6 +59,7 @@ pub async fn read_request(stream: &mut (impl AsyncRead + Unpin + ?Sized)) -> Res
         user: Uuid::from_bytes(uuid),
         command,
         destination,
+        flow,
     })
 }
 
@@ -57,6 +69,16 @@ pub async fn write_request(
     destination: &Destination,
     command: Command,
 ) -> Result<()> {
+    write_request_with_flow(stream, user, destination, command, None).await
+}
+
+pub async fn write_request_with_flow(
+    stream: &mut (impl AsyncWrite + Unpin + ?Sized),
+    user: Uuid,
+    destination: &Destination,
+    command: Command,
+    flow: Option<VlessFlow>,
+) -> Result<()> {
     let mut header = Vec::with_capacity(64);
     header.push(0);
     header.extend(user.as_bytes());
@@ -65,13 +87,54 @@ pub async fn write_request(
         Command::Udp => 2,
         Command::Xudp => 3,
     };
-    header.extend([0, method]);
+    match flow {
+        None => header.push(0),
+        Some(VlessFlow::Vision) => {
+            let length = VISION_FLOW.len() as u8;
+            header.extend([length + 2, 0x0a, length]);
+            header.extend_from_slice(VISION_FLOW);
+        }
+    }
+    header.push(method);
     if method != 3 {
         destination.write_vless(&mut header);
     }
     stream.write_all(&header).await?;
     stream.flush().await?;
     Ok(())
+}
+
+fn decode_flow(mut addons: &[u8]) -> Result<Option<VlessFlow>> {
+    let mut flow = None;
+    while !addons.is_empty() {
+        ensure!(addons.len() >= 2, "truncated VLESS addon field");
+        let field = addons[0];
+        let first = addons[1];
+        addons = &addons[2..];
+        let length = if first < 128 {
+            usize::from(first)
+        } else {
+            ensure!(addons.first() == Some(&1), "invalid VLESS addon length");
+            addons = &addons[1..];
+            usize::from(first)
+        };
+        let (value, rest) = addons
+            .split_at_checked(length)
+            .ok_or_else(|| anyhow::anyhow!("truncated VLESS addon value"))?;
+        addons = rest;
+        match field {
+            0x0a => {
+                ensure!(
+                    flow.is_none() && value == VISION_FLOW,
+                    "unsupported VLESS flow"
+                );
+                flow = Some(VlessFlow::Vision);
+            }
+            0x12 => {}
+            _ => anyhow::bail!("unsupported VLESS addon field"),
+        }
+    }
+    Ok(flow)
 }
 
 pub async fn write_response(stream: &mut (impl AsyncWrite + Unpin + ?Sized)) -> Result<()> {
@@ -83,14 +146,17 @@ pub async fn write_response(stream: &mut (impl AsyncWrite + Unpin + ?Sized)) -> 
 pub fn response_stream(stream: Stream) -> Stream {
     Box::new(ResponseStream {
         stream,
-        header: [0; 2],
-        read: 0,
-        skip: 0,
+        response: ResponseHeader::default(),
     })
 }
 
 struct ResponseStream {
     stream: Stream,
+    response: ResponseHeader,
+}
+
+#[derive(Default)]
+struct ResponseHeader {
     header: [u8; 2],
     read: usize,
     skip: usize,
@@ -106,30 +172,41 @@ impl AsyncRead for ResponseStream {
         if output.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        while this.read < 2 {
-            let mut buffer = ReadBuf::new(&mut this.header[this.read..]);
-            ready!(Pin::new(&mut this.stream).poll_read(cx, &mut buffer))?;
+        ready!(this.response.poll(&mut *this.stream, cx))?;
+        Pin::new(&mut this.stream).poll_read(cx, output)
+    }
+}
+
+impl ResponseHeader {
+    fn poll(
+        &mut self,
+        stream: &mut (impl AsyncRead + Unpin + ?Sized),
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        while self.read < 2 {
+            let mut buffer = ReadBuf::new(&mut self.header[self.read..]);
+            ready!(Pin::new(&mut *stream).poll_read(cx, &mut buffer))?;
             if buffer.filled().is_empty() {
                 return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
             }
-            this.read += buffer.filled().len();
-            if this.read == 2 {
-                if this.header[0] != 0 {
+            self.read += buffer.filled().len();
+            if self.read == 2 {
+                if self.header[0] != 0 {
                     return Poll::Ready(Err(io::Error::other("invalid VLESS response version")));
                 }
-                this.skip = this.header[1] as usize;
+                self.skip = self.header[1] as usize;
             }
         }
-        while this.skip != 0 {
+        while self.skip != 0 {
             let mut scratch = [0; 255];
-            let mut buffer = ReadBuf::new(&mut scratch[..this.skip]);
-            ready!(Pin::new(&mut this.stream).poll_read(cx, &mut buffer))?;
+            let mut buffer = ReadBuf::new(&mut scratch[..self.skip]);
+            ready!(Pin::new(&mut *stream).poll_read(cx, &mut buffer))?;
             if buffer.filled().is_empty() {
                 return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
             }
-            this.skip -= buffer.filled().len();
+            self.skip -= buffer.filled().len();
         }
-        Pin::new(&mut this.stream).poll_read(cx, output)
+        Poll::Ready(Ok(()))
     }
 }
 

@@ -69,6 +69,7 @@ pub(super) fn local(
         specs.push(UserSpec {
             uid,
             uuid,
+            flow: None,
             speed_limit: user
                 .speed_limit
                 .as_deref()

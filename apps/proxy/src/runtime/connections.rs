@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use proxy_config::Protocol;
+use proxy_config::{Protocol, VlessFlow};
 use proxy_core::{
     Stream,
     protocol::{shadowsocks, socks5, trojan, vless, vmess},
@@ -47,6 +47,7 @@ pub struct NodeState {
     pub router: Arc<Router>,
     pub shadowsocks: Option<shadowsocks::Server>,
     pub vless_encryption: Option<Arc<vless::encryption::Server>>,
+    pub vless_flow: Option<VlessFlow>,
     pub staleness: Option<(Arc<Mutex<Instant>>, Duration)>,
 }
 
@@ -78,6 +79,7 @@ impl NodeState {
             router,
             shadowsocks: None,
             vless_encryption: None,
+            vless_flow: None,
             staleness: None,
         }
     }
@@ -251,6 +253,19 @@ pub async fn connection(
             })
             .await??;
             let session = node.users.connect(request.user, peer.ip())?;
+            let flow = node.vless_flow.or(session.vless_flow());
+            ensure!(
+                request.flow.is_none() || request.flow == flow,
+                "VLESS flow is not enabled for this user"
+            );
+            ensure!(
+                request.command != vless::Command::Tcp || request.flow == flow,
+                "VLESS flow must match the user configuration"
+            );
+            ensure!(
+                request.command != vless::Command::Udp || request.flow.is_none(),
+                "Vision uses XUDP for UDP requests"
+            );
             match request.command {
                 vless::Command::Tcp => {
                     let destination = request
@@ -263,6 +278,9 @@ pub async fn connection(
                     )
                     .await??;
                     vless::write_response(&mut stream).await?;
+                    if request.flow.is_some() {
+                        stream = vless::vision::wrap(stream, request.user, false, true)?;
+                    }
                     tokio::select! {
                         result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |flow, count| session.count(flow, count)) => result?,
                         _ = session.cancel().cancelled() => {}
@@ -286,6 +304,9 @@ pub async fn connection(
                 }
                 vless::Command::Xudp => {
                     vless::write_response(&mut stream).await?;
+                    if request.flow.is_some() {
+                        stream = vless::vision::wrap(stream, request.user, false, false)?;
+                    }
                     tokio::select! {
                         result = super::xudp::serve(stream, node, shared, Arc::new(session), peer) => result?,
                         _ = cancellation.cancelled() => {}

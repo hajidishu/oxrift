@@ -51,6 +51,7 @@ pub(in crate::runtime) fn local_config(
         specs.push(UserSpec {
             uid: i as u64 + 1,
             uuid,
+            flow: None,
             speed_limit: user
                 .speed_limit
                 .as_deref()

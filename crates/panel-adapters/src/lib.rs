@@ -64,6 +64,7 @@ pub enum NodeProtocol {
     Mieru(proxy_config::MieruInbound),
     Vless {
         decryption: Option<EncryptionProfile>,
+        flow: Option<proxy_config::VlessFlow>,
     },
     Hysteria2 {
         send: u64,

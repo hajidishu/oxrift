@@ -33,6 +33,7 @@ pub(super) fn local<const N: usize>(
         specs.push(UserSpec {
             uid,
             uuid,
+            flow: None,
             speed_limit: user
                 .speed_limit
                 .as_deref()

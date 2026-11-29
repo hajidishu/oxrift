@@ -4,11 +4,13 @@ use anyhow::{Context, Result, bail};
 use proxy_config::{Fingerprint, Security, Transport};
 use rustls::{ClientConfig, RootCertStore, ServerConfig, pki_types::ServerName};
 use shaped_tls::ClientConnection;
+use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{
     fingerprint::{self, BrowserHello},
     shaped_io::TlsStream,
+    switchable::{RecordSocket, Switchable},
 };
 use crate::{Stream, transport::ProxyIo};
 
@@ -31,6 +33,23 @@ impl Connector {
                 let mut tls = TlsStream::new(stream, connection);
                 tls.handshake().await?;
                 Ok(Box::new(tls))
+            }
+        }
+    }
+
+    pub async fn connect_switchable(
+        &self,
+        name: ServerName<'static>,
+        socket: TcpStream,
+    ) -> Result<Stream> {
+        let socket = RecordSocket::new(socket);
+        match self {
+            Self::Rustls(connector) => Ok(Switchable::wrap(connector.connect(name, socket).await?)),
+            Self::Browser(config) => {
+                let connection = ClientConnection::new(config.clone(), name)?;
+                let mut tls = TlsStream::new(socket, connection);
+                tls.handshake().await?;
+                Ok(Switchable::wrap(tls))
             }
         }
     }

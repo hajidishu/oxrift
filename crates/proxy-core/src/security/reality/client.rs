@@ -36,7 +36,9 @@ use crate::Stream;
 use crate::security::{
     fingerprint::{self, BrowserHello},
     shaped_io::TlsStream,
+    switchable::{RecordSocket, Switchable},
 };
+use crate::transport::ProxyIo;
 
 #[derive(Clone)]
 pub(crate) struct RealityClient {
@@ -100,6 +102,16 @@ impl RealityClient {
     }
 
     pub async fn connect(&self, socket: TcpStream) -> Result<Stream> {
+        Ok(Box::new(self.handshake(socket).await?))
+    }
+
+    pub async fn connect_switchable(&self, socket: TcpStream) -> Result<Stream> {
+        Ok(Switchable::wrap(
+            self.handshake(RecordSocket::new(socket)).await?,
+        ))
+    }
+
+    async fn handshake<T: ProxyIo>(&self, socket: T) -> Result<TlsStream<T>> {
         let auth = Arc::new(Authentication {
             server_public: self.public_key,
             short_id: self.short_id,
@@ -130,7 +142,7 @@ impl RealityClient {
         })?;
         let mut tls = TlsStream::new(socket, connection);
         tls.handshake().await?;
-        Ok(Box::new(tls))
+        Ok(tls)
     }
 }
 

@@ -218,7 +218,7 @@ async fn apply(
     } else {
         None
     };
-    let ingress = if quic.is_some() || (quic_transport.is_some() && !xhttp_h3) {
+    let mut ingress = if quic.is_some() || (quic_transport.is_some() && !xhttp_h3) {
         None
     } else {
         Some(match &node.security {
@@ -270,6 +270,10 @@ async fn apply(
     } else {
         None
     };
+    let vless_flow = match &node.protocol {
+        NodeProtocol::Vless { flow, .. } => *flow,
+        _ => None,
+    };
     let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
         NodeProtocol::Mieru(_) => (Protocol::Mieru, None, None),
         NodeProtocol::Vmess => (Protocol::Vmess, None, None),
@@ -277,7 +281,7 @@ async fn apply(
         NodeProtocol::Hysteria2 { .. } => (Protocol::Hysteria2, None, None),
         NodeProtocol::Tuic(_) => (Protocol::Tuic, None, None),
         NodeProtocol::Anytls { .. } => (Protocol::Anytls, None, None),
-        NodeProtocol::Vless { decryption } => {
+        NodeProtocol::Vless { decryption, .. } => {
             let encryption = decryption
                 .clone()
                 .map(proxy_core::protocol::vless::encryption::Server::from_profile)
@@ -309,6 +313,16 @@ async fn apply(
             (Protocol::Shadowsocks, Some(server), None)
         }
     };
+    if vless_flow.is_some() {
+        ensure!(
+            vless_encryption.is_none(),
+            "Vision with VLESS Encryption is unsupported"
+        );
+        ingress
+            .as_mut()
+            .context("managed Vision requires RAW with TLS or REALITY")?
+            .enable_vision()?;
+    }
     let state = Arc::new(NodeState {
         name: binding.name.clone(),
         protocol,
@@ -323,6 +337,7 @@ async fn apply(
         router,
         shadowsocks,
         vless_encryption,
+        vless_flow,
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
     if let Some(current) = running.as_mut().filter(|current| {

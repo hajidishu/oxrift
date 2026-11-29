@@ -148,7 +148,7 @@ pub struct Outbound {
     pub hysteria2: Option<Hysteria2Outbound>,
     pub tuic: Option<TuicOutbound>,
     pub mieru: Option<MieruSettings>,
-    pub flow: Option<String>,
+    pub flow: Option<VlessFlow>,
     pub packet_encoding: Option<VlessPacketEncoding>,
     pub username: Option<String>,
     pub cipher: Option<String>,
@@ -165,6 +165,12 @@ pub enum VlessPacketEncoding {
     #[default]
     Native,
     Xudp,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+pub enum VlessFlow {
+    #[serde(rename = "xtls-rprx-vision")]
+    Vision,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -275,7 +281,7 @@ pub struct LocalUser {
     pub uuid: Option<SecretValue>,
     pub key: Option<SecretValue>,
     pub password: Option<SecretValue>,
-    pub flow: Option<String>,
+    pub flow: Option<VlessFlow>,
     pub speed_limit: Option<String>,
     pub device_limit: Option<usize>,
 }
