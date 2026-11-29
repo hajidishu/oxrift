@@ -3,7 +3,7 @@ mod matcher;
 use std::{collections::BTreeMap, net::SocketAddr, path::Path};
 
 use anyhow::{Context, Result, bail, ensure};
-use proxy_config::{Outbound, Protocol, Routing, Security, Transport};
+use proxy_config::{Outbound, Protocol, Routing, Security, Transport, VlessPacketEncoding};
 use uuid::Uuid;
 
 use crate::{
@@ -71,6 +71,7 @@ struct VlessOutbound {
     uuid: Uuid,
     transport: Egress,
     encryption: Option<vless::encryption::Client>,
+    packet_encoding: VlessPacketEncoding,
 }
 
 impl VlessOutbound {
@@ -82,6 +83,18 @@ impl VlessOutbound {
         };
         vless::write_request(&mut *stream, self.uuid, target, command).await?;
         Ok(vless::response_stream(stream))
+    }
+
+    async fn udp(&self, target: &Destination) -> Result<DatagramLink> {
+        match self.packet_encoding {
+            VlessPacketEncoding::Native => Ok(DatagramLink::LengthPrefixed {
+                stream: self.open(target, vless::Command::Udp).await?,
+                input: Default::default(),
+            }),
+            VlessPacketEncoding::Xudp => Ok(DatagramLink::Xudp(Box::new(
+                vless::xudp::Datagrams::new(self.open(target, vless::Command::Xudp).await?),
+            ))),
+        }
     }
 }
 
@@ -161,10 +174,7 @@ impl Router {
                 stream: client.udp(target).await?,
                 input: Default::default(),
             }),
-            RouteOutbound::Vless(outbound) => Ok(DatagramLink::LengthPrefixed {
-                stream: outbound.open(target, vless::Command::Udp).await?,
-                input: Default::default(),
-            }),
+            RouteOutbound::Vless(outbound) => outbound.udp(target).await,
         }
     }
 
@@ -213,6 +223,10 @@ impl RouteOutbound {
         ensure!(
             config.protocol == Protocol::Vless || config.encryption.is_none(),
             "encryption requires VLESS"
+        );
+        ensure!(
+            config.protocol == Protocol::Vless || config.packet_encoding.is_none(),
+            "packet_encoding requires VLESS"
         );
         ensure!(
             config.protocol == Protocol::Hysteria2 || config.hysteria2.is_none(),
@@ -399,6 +413,7 @@ impl RouteOutbound {
                     uuid,
                     transport,
                     encryption,
+                    packet_encoding: config.packet_encoding.unwrap_or_default(),
                 })))
             }
         }

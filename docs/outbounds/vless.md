@@ -21,6 +21,7 @@ outbounds:
 | `uuid` | 必填。填写服务端分配的 UUID 或秘密引用。 |
 | `encryption` | 可选。填写与服务端配对的 VLESS Encryption 配置字符串。省略或填 `none` 时关闭。 |
 | `flow` | 可选。服务端用户启用 Vision 时填写 `xtls-rprx-vision`，搭配 [RAW](../transports/raw.md) 与 TLS 或 REALITY。 |
+| `packet_encoding` | 可选。默认 `native`，按原生 VLESS UDP 格式发送。填写 `xudp` 时使用 XUDP，请选支持 XUDP 的服务端。 |
 
 启用 VLESS Encryption 时，模式和认证公钥按服务端配置填写。`1rtt` 每次执行完整握手，`0rtt` 在收到可用票据后尝试复用。
 

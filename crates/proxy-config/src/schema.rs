@@ -149,6 +149,7 @@ pub struct Outbound {
     pub tuic: Option<TuicOutbound>,
     pub mieru: Option<MieruSettings>,
     pub flow: Option<String>,
+    pub packet_encoding: Option<VlessPacketEncoding>,
     pub username: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,
@@ -156,6 +157,14 @@ pub struct Outbound {
     pub transport: Transport,
     #[serde(default)]
     pub security: Security,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum VlessPacketEncoding {
+    #[default]
+    Native,
+    Xudp,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

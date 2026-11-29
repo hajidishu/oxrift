@@ -56,8 +56,9 @@ async fn receive_frames(
     let mut destinations = HashMap::<u16, Destination>::new();
     let mut targets = HashMap::<(u16, Destination), mpsc::Sender<Payload>>::new();
     let mut jobs = JoinSet::new();
+    let mut frames = xudp::Reader::default();
     loop {
-        let frame = timeout(shared.idle, xudp::read(&mut reader)).await??;
+        let frame = timeout(shared.idle, frames.read(&mut reader)).await??;
         while jobs.try_join_next().is_some() {}
         targets.retain(|_, send| !send.is_closed());
         let destination = match frame.status {
