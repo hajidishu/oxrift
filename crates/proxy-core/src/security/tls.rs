@@ -20,7 +20,7 @@ fn alpn(configured: &[String], transport: &Transport) -> Vec<Vec<u8>> {
     }
 }
 
-pub(super) fn acceptor(
+pub(crate) fn acceptor(
     security: &Security,
     transport: &Transport,
     base: &Path,
@@ -55,7 +55,7 @@ pub(super) fn acceptor(
     }
 }
 
-pub(super) fn accept_pem(
+pub(crate) fn accept_pem(
     certificate: &[u8],
     key: &[u8],
     transport: &Transport,
@@ -88,7 +88,7 @@ pub(crate) fn client_config(ca_file: Option<&Path>, base: &Path) -> Result<Clien
         .with_no_client_auth())
 }
 
-pub(super) fn connector(
+pub(crate) fn connector(
     security: &Security,
     transport: &Transport,
     server: &str,

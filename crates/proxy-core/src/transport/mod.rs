@@ -1,7 +1,5 @@
 mod http2;
 pub mod quic;
-mod reality;
-pub(crate) mod tls;
 mod websocket;
 
 use std::{path::Path, time::Duration};
@@ -13,6 +11,9 @@ use tokio::{
     net::TcpStream,
     sync::mpsc,
 };
+
+pub use crate::security::init_crypto;
+use crate::security::{reality, tls};
 
 pub trait ProxyIo: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> ProxyIo for T {}
@@ -183,8 +184,4 @@ impl Egress {
             }
         }
     }
-}
-
-pub fn init_crypto() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
 }

@@ -3,8 +3,8 @@ mod hello;
 mod server;
 mod shaped_io;
 
-pub(super) use client::RealityClient;
-pub(super) use server::{Accepted, RealityServer};
+pub(crate) use client::RealityClient;
+pub(crate) use server::{Accepted, RealityServer};
 
 use anyhow::{Context, Result, ensure};
 use base64::{

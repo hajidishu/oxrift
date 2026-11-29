@@ -21,7 +21,7 @@ async fn main() -> Result<()> {
     let path = args.next().context("missing config path")?;
     ensure!(args.next().is_none(), "unexpected argument");
     let path = Path::new(&path);
-    proxy_core::transport::init_crypto();
+    proxy_core::security::init_crypto();
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let (config, manual) = proxy_config::load(path)?;
     let prepared = runtime::prepare(config, manual, base)?;

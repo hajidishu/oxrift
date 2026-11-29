@@ -15,6 +15,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 | `apps/proxy/src/` | Program entry point, commands, and client and server startup and shutdown. |
 | `crates/proxy-core/src/protocol/` | Wire formats, handshake, and protocol behavior. Give each protocol its own module. |
 | `crates/proxy-core/src/transport/` | Shared network and transport handling. |
+| `crates/proxy-core/src/security/` | Reusable transport security, including TLS, REALITY, and shared cryptographic initialization. |
 | `crates/proxy-core/src/relay/` | Bidirectional forwarding, buffer budgets, backpressure, and connection cleanup. |
 | `crates/proxy-core/src/routing/` | Rule matching and outbound selection. |
 | `crates/proxy-core/src/dns/` | Name resolution and DNS upstream selection. |

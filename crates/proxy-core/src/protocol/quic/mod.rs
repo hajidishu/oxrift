@@ -19,7 +19,7 @@ use proxy_config::{Congestion, Security, Transport};
 use quinn::{ClientConfig, Endpoint, RecvStream, SendStream, ServerConfig, TransportConfig};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::transport::tls;
+use crate::security::tls;
 
 pub use client::{Client, Credentials, UdpAssociation};
 pub use congestion::set_brutal_rate;

@@ -21,7 +21,7 @@ use super::{
 use crate::Stream;
 
 #[derive(Clone)]
-pub(in crate::transport) struct RealityServer(Arc<Settings>);
+pub(crate) struct RealityServer(Arc<Settings>);
 
 struct Settings {
     key: Zeroizing<[u8; 32]>,
@@ -35,7 +35,7 @@ struct Settings {
     transport: Transport,
 }
 
-pub(in crate::transport) enum Accepted {
+pub(crate) enum Accepted {
     Authenticated(Stream),
     Forward(Stream, String, anyhow::Error),
 }

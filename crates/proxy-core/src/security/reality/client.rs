@@ -33,7 +33,7 @@ use super::{
 use crate::Stream;
 
 #[derive(Clone)]
-pub(in crate::transport) struct RealityClient {
+pub(crate) struct RealityClient {
     public_key: [u8; 32],
     short_id: [u8; 8],
     server_name: ServerName<'static>,
