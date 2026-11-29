@@ -1,6 +1,7 @@
 mod h2mux;
 mod padding;
 mod pool;
+mod smux;
 
 use std::{
     io,
@@ -53,6 +54,7 @@ pub async fn accept(mut stream: Stream, settings: &MultiplexInbound) -> Result<I
     let version = stream.read_u8().await?;
     ensure!(version <= 1, "unknown sing-mux version");
     let protocol = match stream.read_u8().await? {
+        0 => MultiplexProtocol::Smux,
         2 => MultiplexProtocol::H2mux,
         _ => bail!("unsupported sing-mux protocol"),
     };
@@ -71,13 +73,18 @@ pub async fn accept(mut stream: Stream, settings: &MultiplexInbound) -> Result<I
         stream = Box::new(padding::Padding::new(stream));
     }
     let limit = settings.stream_limit()?;
-    let (sender, streams) = mpsc::channel(limit.min(16));
+    let (sender, streams) = mpsc::channel(limit);
     let cancel = CancellationToken::new();
     let lifetime = cancel.clone();
     tokio::spawn(async move {
         tokio::select! {
             _ = lifetime.cancelled() => {},
-            _ = h2mux::accept(stream, sender, limit) => {},
+            _ = async {
+                match protocol {
+                    MultiplexProtocol::H2mux => h2mux::accept(stream, sender, limit).await,
+                    MultiplexProtocol::Smux => smux::accept(stream, sender, limit).await,
+                }
+            } => {},
         }
     });
     Ok(Incoming {
@@ -88,6 +95,7 @@ pub async fn accept(mut stream: Stream, settings: &MultiplexInbound) -> Result<I
 
 async fn start(mut stream: Stream, protocol: MultiplexProtocol, padded: bool) -> Result<Stream> {
     let code = match protocol {
+        MultiplexProtocol::Smux => 0,
         MultiplexProtocol::H2mux => 2,
     };
     if padded {
@@ -108,7 +116,7 @@ pub async fn read_target(stream: &mut Stream) -> Result<Destination> {
     ensure!(flags == 0, "only TCP sing-mux streams are supported");
     let target = Destination::read_socks(stream).await?;
     ensure!(
-        !matches!(&target.host, Host::Domain(host) if host == SERVICE || host == "brutal.mux.sing-box.arpa"),
+        !matches!(&target.host, Host::Domain(host) if host == SERVICE || host == "_BrutalBwExchange"),
         "invalid sing-mux target"
     );
     Ok(target)

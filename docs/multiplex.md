@@ -18,7 +18,7 @@ multiplex:
 | 字段 | 说明 |
 | --- | --- |
 | `enabled` | 填 `true` 开启，默认 `false`。 |
-| `protocol` | 默认为 `h2mux`。对端需要接受此协议。 |
+| `protocol` | 可选 `h2mux` 或 `smux`，默认为 `h2mux`。`smux` 使用 v1。对端需要接受所选协议。 |
 | `max_connections` | 此出站的承载连接上限，默认 2，范围 1–64。 |
 | `max_streams_per_connection` | 每条承载连接的活跃子流上限，默认 8，范围 1–128。 |
 | `idle_timeout` | 承载连接没有子流后保留多久，默认 `"30s"`。 |

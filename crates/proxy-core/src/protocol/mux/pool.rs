@@ -12,7 +12,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Open, h2mux};
+use super::{Open, h2mux, smux};
 use crate::{Stream, protocol::Destination};
 
 pub(crate) struct Pool {
@@ -116,6 +116,7 @@ impl Pool {
         let protocol = self.protocol;
         let padded = self.padding;
         let idle = self.idle;
+        let limit = self.streams;
         tokio::spawn(async move {
             let cancel = usage.cancel.clone();
             let result = tokio::select! {
@@ -123,7 +124,10 @@ impl Pool {
                 _ = usage.wait_idle(idle) => Ok(()),
                 result = async {
                     let stream = super::start(dial.await?, protocol, padded).await?;
-                    h2mux::connect(stream, &mut receiver, cancel.clone()).await
+                    match protocol {
+                        MultiplexProtocol::H2mux => h2mux::connect(stream, &mut receiver, cancel.clone()).await,
+                        MultiplexProtocol::Smux => smux::connect(stream, &mut receiver, limit).await,
+                    }
                 } => result,
             };
             cancel.cancel();

@@ -10,10 +10,11 @@ use crate::parse_duration;
 pub enum MultiplexProtocol {
     #[default]
     H2mux,
+    Smux,
 }
 
 impl MultiplexProtocol {
-    pub const ALL: &'static [Self] = &[Self::H2mux];
+    pub const ALL: &'static [Self] = &[Self::H2mux, Self::Smux];
 }
 
 #[derive(Clone, Debug, Deserialize)]
