@@ -2,12 +2,35 @@ use std::io::Cursor;
 
 use anyhow::{Result, bail, ensure};
 use bytes::{Buf, BytesMut};
+use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::{Stream, protocol::Destination};
 
 const SINGLE_SESSION: u16 = 0;
 const MAX_METADATA: usize = 512;
+
+pub type GlobalId = [u8; 8];
+
+pub(crate) struct SessionIds([u8; 32]);
+
+impl SessionIds {
+    pub fn new() -> Result<Self> {
+        let mut seed = [0; 32];
+        SystemRandom::new()
+            .fill(&mut seed)
+            .map_err(|_| anyhow::anyhow!("XUDP session ID RNG failed"))?;
+        Ok(Self(seed))
+    }
+
+    pub fn destination(&self, association: u64, destination: &Destination) -> GlobalId {
+        let mut input = Vec::with_capacity(40);
+        input.extend(association.to_be_bytes());
+        destination.write_vless(&mut input);
+        let digest = blake3::keyed_hash(&self.0, &input);
+        digest.as_bytes()[..8].try_into().expect("eight ID bytes")
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -23,6 +46,7 @@ pub struct Frame {
     pub status: Status,
     pub destination: Option<Destination>,
     pub payload: Option<Vec<u8>>,
+    pub global_id: Option<GlobalId>,
 }
 
 #[derive(Default)]
@@ -58,12 +82,21 @@ impl Reader {
         } else {
             None
         };
+        let mut global_id = None;
         let destination = if status == Status::New || status == Status::Keep && length > 4 {
             ensure!(
                 length > 5 && self.input[6] == 2,
                 "only UDP multiplexed frames are supported"
             );
-            Some(Destination::read_vless(&mut Cursor::new(&self.input[7..end])).await?)
+            let mut address = Cursor::new(&self.input[7..end]);
+            let destination = Destination::read_vless(&mut address).await?;
+            if status == Status::New && payload.is_some() {
+                global_id = address.get_ref()[address.position() as usize..]
+                    .get(..8)
+                    .map(|id| id.try_into().expect("eight ID bytes"))
+                    .filter(|id| *id != [0; 8]);
+            }
+            Some(destination)
         } else {
             None
         };
@@ -74,6 +107,7 @@ impl Reader {
             status,
             destination,
             payload,
+            global_id,
         })
     }
 
@@ -99,7 +133,7 @@ pub async fn reply(
     destination: &Destination,
     data: &[u8],
 ) -> Result<()> {
-    write(stream, id, Status::Keep, Some(destination), data).await
+    write(stream, id, Status::Keep, Some(destination), None, data).await
 }
 
 async fn write(
@@ -107,6 +141,7 @@ async fn write(
     id: u16,
     status: Status,
     destination: Option<&Destination>,
+    global_id: Option<GlobalId>,
     data: &[u8],
 ) -> Result<()> {
     let payload_length = u16::try_from(data.len())?;
@@ -117,6 +152,9 @@ async fn write(
     if let Some(destination) = destination {
         header.push(2);
         destination.write_vless(&mut header);
+    }
+    if let Some(id) = global_id {
+        header.extend(id);
     }
     let size = (header.len() - 2) as u16;
     header[..2].copy_from_slice(&size.to_be_bytes());
@@ -132,15 +170,17 @@ pub struct Datagrams {
     reader: Reader,
     destination: Option<Destination>,
     ended: bool,
+    global_id: Option<GlobalId>,
 }
 
 impl Datagrams {
-    pub fn new(stream: Stream) -> Self {
+    pub fn new(stream: Stream, global_id: Option<GlobalId>) -> Self {
         Self {
             stream,
             reader: Reader::default(),
             destination: None,
             ended: false,
+            global_id,
         }
     }
 
@@ -153,7 +193,20 @@ impl Datagrams {
                 (initial != destination).then_some(destination),
             ),
         };
-        write(&mut *self.stream, SINGLE_SESSION, status, address, data).await?;
+        let global_id = if status == Status::New {
+            self.global_id
+        } else {
+            None
+        };
+        write(
+            &mut *self.stream,
+            SINGLE_SESSION,
+            status,
+            address,
+            global_id,
+            data,
+        )
+        .await?;
         if self.destination.is_none() {
             self.destination = Some(destination.clone());
         }

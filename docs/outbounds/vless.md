@@ -29,4 +29,6 @@ Vision 直传的目标流量继续使用自身的 TLS。配置了 `encryption` �
 
 Vision 出站的 UDP/443 由路由规则决定。
 
+同一个 SOCKS5 UDP 关联访问同一个目标时，XUDP 重连沿用 Global ID。
+
 `server` 和 `port` 见[出站通用字段](README.md)。`transport` 和 `security` 分别填写服务端采用的[传输](../transports/README.md#vless-组合)与[安全方式](../security/README.md)。

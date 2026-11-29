@@ -27,4 +27,6 @@ user_sets:
 
 UDP 请求可以使用原生数据报或 XUDP。两种方式都使用入站的用户认证和路由配置。
 
+带 Global ID 的 XUDP 会话在承载断开后最多保留 30 秒，受空闲超时限制。已认证用户、来源 IP、目标和所选出站都相同时，新承载可以复用原来的 UDP 源端口。
+
 VLESS Encryption 支持 `native`、`xorpub`、`random`，认证密钥可选 X25519、ML-KEM-768 或两者的组合。可用 Xray 的 `vlessenc` 生成参数。服务端填 `0s` 时只允许 1-RTT，填写带秒单位的正数或范围时允许客户端复用票据。请通过 `env` 或 `file` 引用服务端配置。

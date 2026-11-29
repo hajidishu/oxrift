@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     io::Cursor,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -22,6 +25,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::connections::{NodeState, Shared};
 
+static NEXT_ASSOCIATION: AtomicU64 = AtomicU64::new(0);
+
 struct Packet {
     data: Box<[u8]>,
     _budget: OwnedSemaphorePermit,
@@ -40,6 +45,7 @@ pub(super) async fn serve(
         "[::1]:0"
     };
     let socket = Arc::new(UdpSocket::bind(listen).await?);
+    let association = NEXT_ASSOCIATION.fetch_add(1, Ordering::Relaxed);
     socks5::respond_at(&mut control, 0, socket.local_addr()?).await?;
     let shutdown = cancellation.child_token();
     let _cancel = shutdown.clone().drop_guard();
@@ -106,7 +112,7 @@ pub(super) async fn serve(
             let _permit = permit;
             let link = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                link = timeout(duration, node.router.udp(&node.name, peer, &destination)) => link,
+                link = timeout(duration, node.router.udp_for_association(&node.name, peer, &destination, Some(association))) => link,
             };
             if let Ok(Ok(link)) = link {
                 let _ = forward(server, peer, destination, link, receive, shutdown).await;

@@ -13,8 +13,10 @@ use tokio::{
     task::JoinSet,
     time::{Instant, sleep, timeout},
 };
+use tokio_util::sync::CancellationToken;
 
 use super::connections::{NodeState, Shared};
+pub(super) use global::Registry;
 
 const MAX_TARGETS: usize = 128;
 
@@ -27,6 +29,35 @@ struct Reply {
     id: u16,
     destination: Destination,
     payload: Payload,
+    lease: Option<CancellationToken>,
+}
+
+struct Association {
+    initial: Destination,
+    global_id: Option<xudp::GlobalId>,
+}
+
+enum Target {
+    Local(mpsc::Sender<Payload>),
+    Global(global::Attachment),
+}
+
+impl Target {
+    fn needs_reopen(&self) -> bool {
+        match self {
+            Self::Local(send) => send.is_closed(),
+            Self::Global(link) => link.needs_reopen(),
+        }
+    }
+
+    fn send(&self, payload: Payload) {
+        match self {
+            Self::Local(send) => {
+                let _ = send.try_send(payload);
+            }
+            Self::Global(link) => link.send(payload),
+        }
+    }
 }
 
 pub(super) async fn serve(
@@ -53,15 +84,22 @@ async fn receive_frames(
     replies: mpsc::Sender<Reply>,
     peer: SocketAddr,
 ) -> Result<()> {
-    let mut destinations = HashMap::<u16, Destination>::new();
-    let mut targets = HashMap::<(u16, Destination), mpsc::Sender<Payload>>::new();
+    let mut destinations = HashMap::<u16, Association>::new();
+    let mut targets = HashMap::<(u16, Destination), Target>::new();
     let mut jobs = JoinSet::new();
     let mut frames = xudp::Reader::default();
+    let carrier = global::Carrier {
+        node: &node,
+        shared: &shared,
+        user: &user,
+        peer,
+        replies: &replies,
+    };
     loop {
         let frame = timeout(shared.idle, frames.read(&mut reader)).await??;
         while jobs.try_join_next().is_some() {}
-        targets.retain(|_, send| !send.is_closed());
-        let destination = match frame.status {
+        targets.retain(|_, target| !target.needs_reopen());
+        let (destination, global_id) = match frame.status {
             xudp::Status::New => {
                 ensure!(
                     destinations.len() < MAX_TARGETS || destinations.contains_key(&frame.id),
@@ -70,15 +108,26 @@ async fn receive_frames(
                 let Some(destination) = frame.destination else {
                     continue;
                 };
-                destinations.insert(frame.id, destination.clone());
+                destinations.insert(
+                    frame.id,
+                    Association {
+                        initial: destination.clone(),
+                        global_id: frame.global_id,
+                    },
+                );
                 targets.retain(|(id, _), _| *id != frame.id);
-                destination
+                (destination, frame.global_id)
             }
             xudp::Status::Keep => {
-                let Some(initial) = destinations.get(&frame.id) else {
+                let Some(association) = destinations.get(&frame.id) else {
                     continue;
                 };
-                frame.destination.unwrap_or_else(|| initial.clone())
+                (
+                    frame
+                        .destination
+                        .unwrap_or_else(|| association.initial.clone()),
+                    association.global_id,
+                )
             }
             xudp::Status::End => {
                 destinations.remove(&frame.id);
@@ -98,11 +147,18 @@ async fn receive_frames(
             _budget: budget,
         };
         let key = (frame.id, destination.clone());
-        if let Some(send) = targets.get(&key) {
-            let _ = send.try_send(payload);
+        if let Some(target) = targets.get(&key) {
+            target.send(payload);
             continue;
         }
         if targets.len() >= MAX_TARGETS {
+            continue;
+        }
+        if let Some(global_id) = global_id {
+            if let Ok(link) = carrier.attach(frame.id, global_id, &destination) {
+                link.send(payload);
+                targets.insert(key, Target::Global(link));
+            }
             continue;
         }
         let Ok(permit) = shared.permits.clone().try_acquire_owned() else {
@@ -112,7 +168,7 @@ async fn receive_frames(
         if send.try_send(payload).is_err() {
             continue;
         }
-        targets.insert(key, send);
+        targets.insert(key, Target::Local(send));
         let replies = replies.clone();
         let node = node.clone();
         let shared = shared.clone();
@@ -162,7 +218,7 @@ async fn datagrams(
             data = link.receive() => {
                 let data = data?;
                 if let Ok(budget) = shared.budget.try_packet(data.len()) {
-                    let _ = replies.try_send(Reply { id, destination: destination.clone(), payload: Payload { data, _budget: budget } });
+                    let _ = replies.try_send(Reply { id, destination: destination.clone(), payload: Payload { data, _budget: budget }, lease: None });
                 }
             }
         }
@@ -178,7 +234,21 @@ async fn send_frames(
     while let Some(reply) = replies.recv().await {
         let size = reply.payload.data.len();
         if let Some(rate) = user.rate() {
-            rate.wait(size).await;
+            if let Some(lease) = &reply.lease {
+                tokio::select! {
+                    _ = lease.cancelled() => continue,
+                    _ = rate.wait(size) => {}
+                }
+            } else {
+                rate.wait(size).await;
+            }
+        }
+        if reply
+            .lease
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            continue;
         }
         xudp::reply(
             &mut writer,
@@ -191,3 +261,4 @@ async fn send_frames(
     }
     Ok(())
 }
+mod global;

@@ -48,6 +48,7 @@ pub struct NodeState {
     pub shadowsocks: Option<shadowsocks::Server>,
     pub vless_encryption: Option<Arc<vless::encryption::Server>>,
     pub vless_flow: Option<VlessFlow>,
+    pub(super) xudp: Arc<super::xudp::Registry>,
     pub staleness: Option<(Arc<Mutex<Instant>>, Duration)>,
 }
 
@@ -80,6 +81,7 @@ impl NodeState {
             shadowsocks: None,
             vless_encryption: None,
             vless_flow: None,
+            xudp: Default::default(),
             staleness: None,
         }
     }

@@ -190,6 +190,10 @@ impl User {
 }
 
 impl Session {
+    pub fn uuid(&self) -> Uuid {
+        self.user.spec.uuid
+    }
+
     pub fn vless_flow(&self) -> Option<VlessFlow> {
         self.user.spec.flow
     }

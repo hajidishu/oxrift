@@ -73,7 +73,7 @@ struct VlessOutbound {
     uuid: Uuid,
     transport: Egress,
     encryption: Option<vless::encryption::Client>,
-    packet_encoding: VlessPacketEncoding,
+    xudp_ids: Option<vless::xudp::SessionIds>,
     flow: Option<VlessFlow>,
 }
 
@@ -98,16 +98,18 @@ impl VlessOutbound {
         }
     }
 
-    async fn udp(&self, target: &Destination) -> Result<DatagramLink> {
-        match self.packet_encoding {
-            VlessPacketEncoding::Native => Ok(DatagramLink::LengthPrefixed {
-                stream: self.open(target, vless::Command::Udp).await?,
-                input: Default::default(),
-            }),
-            VlessPacketEncoding::Xudp => Ok(DatagramLink::Xudp(Box::new(
-                vless::xudp::Datagrams::new(self.open(target, vless::Command::Xudp).await?),
-            ))),
+    async fn udp(&self, target: &Destination, association: Option<u64>) -> Result<DatagramLink> {
+        if let Some(ids) = &self.xudp_ids {
+            let global_id = association.map(|association| ids.destination(association, target));
+            let stream = self.open(target, vless::Command::Xudp).await?;
+            return Ok(DatagramLink::Xudp(Box::new(vless::xudp::Datagrams::new(
+                stream, global_id,
+            ))));
         }
+        Ok(DatagramLink::LengthPrefixed {
+            stream: self.open(target, vless::Command::Udp).await?,
+            input: Default::default(),
+        })
     }
 }
 
@@ -165,6 +167,17 @@ impl Router {
         source: SocketAddr,
         target: &Destination,
     ) -> Result<DatagramLink> {
+        self.udp_for_association(inbound, source, target, None)
+            .await
+    }
+
+    pub async fn udp_for_association(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+        association: Option<u64>,
+    ) -> Result<DatagramLink> {
         match self.select(inbound, source, target, "udp")? {
             RouteOutbound::Direct => Ok(DatagramLink::Direct(target.connect_udp().await?)),
             RouteOutbound::Reject => bail!("rejected by routing"),
@@ -187,8 +200,24 @@ impl Router {
                 stream: client.udp(target).await?,
                 input: Default::default(),
             }),
-            RouteOutbound::Vless(outbound) => outbound.udp(target).await,
+            RouteOutbound::Vless(outbound) => outbound.udp(target, association).await,
         }
+    }
+
+    pub fn udp_route_name(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+    ) -> Result<Option<&str>> {
+        let route = self.route_name(inbound, source, target, "udp");
+        if let Some(name) = route {
+            ensure!(
+                !matches!(self.outbounds.get(name), Some(RouteOutbound::Reject)),
+                "rejected by routing"
+            );
+        }
+        Ok(route)
     }
 
     pub fn validate_direct_udp(
@@ -214,11 +243,22 @@ impl Router {
         target: &Destination,
         network: &str,
     ) -> Result<&RouteOutbound> {
-        let Some(settings) = &self.routes else {
+        let Some(route) = self.route_name(inbound, source, target, network) else {
             return Ok(&RouteOutbound::Direct);
         };
-        let route = settings.outbound(inbound, source, target, network);
         self.outbounds.get(route).context("outbound missing")
+    }
+
+    fn route_name(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+        network: &str,
+    ) -> Option<&str> {
+        self.routes
+            .as_ref()
+            .map(|settings| settings.outbound(inbound, source, target, network))
     }
 }
 
@@ -441,13 +481,16 @@ impl RouteOutbound {
                 } else {
                     VlessPacketEncoding::Native
                 });
+                let xudp_ids = (packet_encoding == VlessPacketEncoding::Xudp)
+                    .then(vless::xudp::SessionIds::new)
+                    .transpose()?;
                 Ok(Self::Vless(Box::new(VlessOutbound {
                     server,
                     port,
                     uuid,
                     transport,
                     encryption,
-                    packet_encoding,
+                    xudp_ids,
                     flow: config.flow,
                 })))
             }

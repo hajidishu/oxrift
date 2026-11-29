@@ -334,6 +334,7 @@ async fn apply(
         shadowsocks,
         vless_encryption,
         vless_flow,
+        xudp: Default::default(),
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
     if let Some(current) = running.as_mut().filter(|current| {
