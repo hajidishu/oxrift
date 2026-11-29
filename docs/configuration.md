@@ -39,6 +39,7 @@ limits:
 - [路由](routing.md) · [规则提供者](rule-providers.md)
 - [入站通用字段](inbounds/README.md)
 - [出站通用字段](outbounds/README.md) · [出站组](outbound-groups.md) · [代理提供者](proxy-providers.md)
+- [多路复用](multiplex.md)
 - [传输配置](transports/README.md)
 - [安全设置](security/README.md)
 - [V2Node 接口](panels/v2node.md)

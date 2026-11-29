@@ -1,6 +1,6 @@
 mod matcher;
 
-use std::{collections::BTreeMap, net::SocketAddr, path::Path};
+use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 use proxy_config::{
@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::{
     Stream,
     protocol::{
-        Destination, anytls, datagram::DatagramLink, mieru, quic, shadowsocks, socks5, trojan,
+        Destination, anytls, datagram::DatagramLink, mieru, mux, quic, shadowsocks, socks5, trojan,
         vless, vmess,
     },
     transport::Egress,
@@ -29,7 +29,7 @@ enum RouteOutbound {
     Reject,
     Socks5(Box<socks5::Client>),
     Mieru(Box<mieru::Client>),
-    Vless(Box<VlessOutbound>),
+    Vless(Arc<VlessOutbound>),
     Anytls(Box<anytls::Client>),
     Trojan(Box<TrojanOutbound>),
     Vmess(Box<VmessOutbound>),
@@ -75,9 +75,22 @@ struct VlessOutbound {
     encryption: Option<vless::encryption::Client>,
     xudp_ids: Option<vless::xudp::SessionIds>,
     flow: Option<VlessFlow>,
+    multiplex: Option<mux::Pool>,
 }
 
 impl VlessOutbound {
+    async fn tcp(self: &Arc<Self>, target: &Destination) -> Result<Stream> {
+        if let Some(pool) = &self.multiplex {
+            let outbound = self.clone();
+            return pool
+                .connect(target, async move {
+                    outbound.open(&mux::service(), vless::Command::Tcp).await
+                })
+                .await;
+        }
+        self.open(target, vless::Command::Tcp).await
+    }
+
     async fn open(&self, target: &Destination, command: vless::Command) -> Result<Stream> {
         let stream = if self.flow.is_some() && self.encryption.is_none() {
             self.transport
@@ -154,7 +167,7 @@ impl Router {
             RouteOutbound::Mieru(client) => client.connect(target).await,
             RouteOutbound::Shadowsocks(client) => client.connect(target).await,
             RouteOutbound::Quic(client) => client.connect(target).await,
-            RouteOutbound::Vless(outbound) => outbound.open(target, vless::Command::Tcp).await,
+            RouteOutbound::Vless(outbound) => outbound.tcp(target).await,
             RouteOutbound::Anytls(client) => client.connect(target).await,
             RouteOutbound::Trojan(outbound) => outbound.open(target, false).await,
             RouteOutbound::Vmess(outbound) => outbound.open(target, false).await,
@@ -265,6 +278,10 @@ impl Router {
 impl RouteOutbound {
     fn new(config: Outbound, base: &Path) -> Result<Self> {
         proxy_config::validate_layers(&config.transport, &config.security)?;
+        ensure!(
+            config.protocol == Protocol::Vless || config.multiplex.is_none(),
+            "multiplex requires VLESS"
+        );
         ensure!(
             !matches!(config.transport, Transport::Quic)
                 || matches!(
@@ -484,7 +501,17 @@ impl RouteOutbound {
                 let xudp_ids = (packet_encoding == VlessPacketEncoding::Xudp)
                     .then(vless::xudp::SessionIds::new)
                     .transpose()?;
-                Ok(Self::Vless(Box::new(VlessOutbound {
+                let multiplex = config
+                    .multiplex
+                    .as_ref()
+                    .filter(|settings| settings.enabled)
+                    .map(mux::Pool::new)
+                    .transpose()?;
+                ensure!(
+                    multiplex.is_none() || config.flow.is_none(),
+                    "multiplex requires a VLESS account without Vision"
+                );
+                Ok(Self::Vless(Arc::new(VlessOutbound {
                     server,
                     port,
                     uuid,
@@ -492,6 +519,7 @@ impl RouteOutbound {
                     encryption,
                     xudp_ids,
                     flow: config.flow,
+                    multiplex,
                 })))
             }
         }

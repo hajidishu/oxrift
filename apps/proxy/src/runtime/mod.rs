@@ -5,6 +5,7 @@ mod listeners;
 mod managed;
 mod mieru;
 mod mkcp;
+mod multiplex;
 mod passwords;
 mod quic;
 mod quic_transport;
@@ -339,6 +340,11 @@ fn prepare_local(
     state.vmess = vmess;
     state.mieru = mieru;
     state.vless_encryption = vless_encryption;
+    if let Some(settings) = &spec.multiplex {
+        ensure!(spec.protocol == Protocol::Vless, "multiplex requires VLESS");
+        settings.stream_limit()?;
+    }
+    state.multiplex = spec.multiplex;
     Ok(state)
 }
 

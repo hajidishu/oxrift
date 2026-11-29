@@ -1,4 +1,4 @@
-mod http2;
+pub(crate) mod http2;
 mod http_upgrade;
 mod mkcp;
 pub mod quic;

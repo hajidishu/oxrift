@@ -2,7 +2,10 @@ use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
 
 use serde::Deserialize;
 
-use crate::{Hysteria2Inbound, Hysteria2Outbound, TuicInbound, TuicOutbound};
+use crate::{
+    Hysteria2Inbound, Hysteria2Outbound, MultiplexInbound, MultiplexOutbound, TuicInbound,
+    TuicOutbound,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,6 +102,7 @@ pub struct Inbound {
     pub tuic: Option<TuicInbound>,
     pub anytls: Option<AnyTlsInbound>,
     pub mieru: Option<MieruInbound>,
+    pub multiplex: Option<MultiplexInbound>,
     #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
@@ -150,6 +154,7 @@ pub struct Outbound {
     pub mieru: Option<MieruSettings>,
     pub flow: Option<VlessFlow>,
     pub packet_encoding: Option<VlessPacketEncoding>,
+    pub multiplex: Option<MultiplexOutbound>,
     pub username: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,

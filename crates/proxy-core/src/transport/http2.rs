@@ -201,6 +201,21 @@ enum Body {
     Ready(RecvStream),
 }
 
+pub(crate) fn request_stream(
+    response: h2::client::ResponseFuture,
+    writer: SendStream<Bytes>,
+) -> Stream {
+    Box::new(HttpStream::new(
+        Body::Waiting(response),
+        writer,
+        Framing::Raw,
+    ))
+}
+
+pub(crate) fn accepted_stream(reader: RecvStream, writer: SendStream<Bytes>) -> Stream {
+    Box::new(HttpStream::new(Body::Ready(reader), writer, Framing::Raw))
+}
+
 impl HttpStream {
     fn new(body_reader: Body, writer: SendStream<Bytes>, format: Framing) -> Self {
         Self {

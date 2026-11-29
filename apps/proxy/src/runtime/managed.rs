@@ -334,6 +334,7 @@ async fn apply(
         shadowsocks,
         vless_encryption,
         vless_flow,
+        multiplex: None,
         xudp: Default::default(),
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     });
