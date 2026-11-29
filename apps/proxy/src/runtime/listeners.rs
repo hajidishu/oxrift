@@ -16,11 +16,19 @@ use super::connections::{NodeState, Shared, connection};
 pub(super) enum Bound {
     Tcp(TcpListener),
     MieruUdp(UdpSocket),
+    Mkcp(UdpSocket),
     Quic(quinn::Endpoint),
 }
 
 impl Bound {
     pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
+        if node
+            .ingress
+            .as_ref()
+            .is_some_and(proxy_core::transport::Ingress::uses_mkcp)
+        {
+            return Ok(Self::Mkcp(UdpSocket::bind(address).await?));
+        }
         if node
             .mieru
             .as_ref()
@@ -43,7 +51,7 @@ impl Bound {
 
     pub fn endpoint(&self) -> Option<quinn::Endpoint> {
         match self {
-            Self::Tcp(_) | Self::MieruUdp(_) => None,
+            Self::Tcp(_) | Self::MieruUdp(_) | Self::Mkcp(_) => None,
             Self::Quic(endpoint) => Some(endpoint.clone()),
         }
     }
@@ -56,6 +64,7 @@ impl Bound {
     ) {
         match self {
             Self::Tcp(listener) => serve_tcp(listener, state, shared, cancellation).await,
+            Self::Mkcp(socket) => super::mkcp::serve(socket, state, shared, cancellation).await,
             Self::MieruUdp(socket) => {
                 super::mieru::serve_udp(socket, state, shared, cancellation).await
             }

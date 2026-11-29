@@ -54,6 +54,11 @@ pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
             {
                 password.make_absolute(local_base);
             }
+            if let Transport::Mkcp(settings) = &mut node.transport
+                && let Some(seed) = &mut settings.seed
+            {
+                seed.make_absolute(local_base);
+            }
             if let Some(secret) = &mut node.decryption {
                 secret.make_absolute(local_base);
             }
@@ -156,6 +161,13 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
             bail!("QUIC transport requires TLS")
         }
         (Transport::H2 { .. }, Security::None) => bail!("HTTP/2 requires TLS"),
+        (Transport::Mkcp(settings), security) => {
+            ensure!(
+                !matches!(security, Security::Reality { .. }),
+                "mKCP supports plain UDP or TLS over the mKCP stream"
+            );
+            settings.validate()?;
+        }
         (Transport::Xhttp(settings), security) => {
             use crate::HttpVersion;
             let supported = match settings.http_version {

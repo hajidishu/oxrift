@@ -168,6 +168,8 @@ pub enum Transport {
     #[serde(rename = "httpupgrade")]
     HttpUpgrade(crate::HttpUpgrade),
     Xhttp(crate::Xhttp),
+    #[serde(alias = "kcp")]
+    Mkcp(crate::Mkcp),
     #[serde(alias = "websocket")]
     Ws {
         #[serde(default = "root_path")]

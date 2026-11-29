@@ -69,12 +69,17 @@ fn uses_local_resources(outbound: &Outbound) -> bool {
         .as_ref()
         .and_then(|settings| settings.obfs.as_ref())
         .map(|Hysteria2Obfs::Salamander { password }| password);
+    let mkcp_seed = match &outbound.transport {
+        proxy_config::Transport::Mkcp(settings) => settings.seed.as_ref(),
+        _ => None,
+    };
     [
         outbound.uuid.as_ref(),
         outbound.password.as_ref(),
         outbound.encryption.as_ref(),
         public_key,
         obfs_password,
+        mkcp_seed,
     ]
     .into_iter()
     .any(|secret| matches!(secret, Some(SecretValue::Reference(_))))

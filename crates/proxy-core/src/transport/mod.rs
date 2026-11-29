@@ -1,5 +1,6 @@
 mod http2;
 mod http_upgrade;
+mod mkcp;
 pub mod quic;
 mod websocket;
 mod xhttp;
@@ -27,6 +28,7 @@ pub struct Ingress {
     tls: Option<tokio_rustls::TlsAcceptor>,
     reality: Option<reality::RealityServer>,
     xhttp: Option<Arc<xhttp::Server>>,
+    mkcp: Option<Arc<mkcp::Config>>,
 }
 
 pub enum Incoming {
@@ -38,6 +40,10 @@ pub enum Incoming {
 impl Ingress {
     pub fn new(transport: Transport, security: &Security, base: &Path) -> Result<Self> {
         proxy_config::validate_layers(&transport, security)?;
+        let mkcp = match &transport {
+            Transport::Mkcp(settings) => Some(Arc::new(mkcp::Config::new(settings, base)?)),
+            _ => None,
+        };
         let (tls, reality) = if matches!(security, Security::Reality { .. }) {
             (
                 None,
@@ -48,6 +54,7 @@ impl Ingress {
         };
         Ok(Self {
             xhttp: xhttp_server(&transport)?,
+            mkcp,
             transport,
             tls,
             reality,
@@ -63,6 +70,7 @@ impl Ingress {
         )?);
         Ok(Self {
             xhttp: xhttp_server(&transport)?,
+            mkcp: None,
             transport,
             tls,
             reality: None,
@@ -85,10 +93,28 @@ impl Ingress {
         )?);
         Ok(Self {
             xhttp: xhttp_server(&transport)?,
+            mkcp: None,
             transport,
             tls: None,
             reality,
         })
+    }
+
+    pub fn uses_mkcp(&self) -> bool {
+        self.mkcp.is_some()
+    }
+
+    pub fn mkcp_listener(&self, socket: tokio::net::UdpSocket) -> Option<mkcp::Listener> {
+        self.mkcp
+            .as_ref()
+            .map(|config| mkcp::Listener::new(socket, config.clone()))
+    }
+
+    pub async fn accept_mkcp(&self, stream: Stream) -> Result<Stream> {
+        if let Some(tls) = &self.tls {
+            return Ok(Box::new(tls.accept(stream).await?));
+        }
+        Ok(stream)
     }
 
     pub fn accept_http3(&self, connection: quinn::Connection) -> Option<mpsc::Receiver<Stream>> {
@@ -114,6 +140,7 @@ impl Ingress {
         };
         match &self.transport {
             Transport::Quic => bail!("QUIC transport requires a UDP listener"),
+            Transport::Mkcp(_) => bail!("mKCP transport requires a UDP listener"),
             Transport::Raw => Ok(Incoming::One(stream)),
             Transport::HttpUpgrade(settings) => {
                 Ok(Incoming::One(http_upgrade::accept(stream, settings).await?))
@@ -154,6 +181,7 @@ pub struct Egress {
     tcp: TcpDial,
     quic: Option<Arc<quic::Client>>,
     xhttp: Option<Arc<xhttp::Client>>,
+    mkcp: Option<Arc<mkcp::Config>>,
 }
 
 #[derive(Clone)]
@@ -169,14 +197,18 @@ impl TcpDial {
         socket.set_nodelay(true)?;
         if let Some(reality) = &self.reality {
             reality.connect(socket).await
-        } else if let Some(tls) = &self.tls {
-            let Some(name) = self.server_name.clone() else {
-                bail!("TLS server name missing");
-            };
-            Ok(Box::new(tls.connect(name, socket).await?))
+        } else if self.tls.is_some() {
+            self.connect_tls(socket).await
         } else {
             Ok(Box::new(socket))
         }
+    }
+    async fn connect_tls(&self, stream: impl ProxyIo + 'static) -> Result<Stream> {
+        let tls = self.tls.as_ref().expect("TLS connector configured");
+        let Some(name) = self.server_name.clone() else {
+            bail!("TLS server name missing");
+        };
+        Ok(Box::new(tls.connect(name, stream).await?))
     }
 }
 
@@ -218,11 +250,16 @@ impl Egress {
             )?)),
             _ => None,
         };
+        let mkcp = match &transport {
+            Transport::Mkcp(settings) => Some(Arc::new(mkcp::Config::new(settings, base)?)),
+            _ => None,
+        };
         Ok(Self {
             transport,
             tcp,
             quic,
             xhttp,
+            mkcp,
         })
     }
 
@@ -233,9 +270,18 @@ impl Egress {
         if let Some(xhttp) = &self.xhttp {
             return xhttp.open(server, port);
         }
+        if let Some(config) = &self.mkcp {
+            let stream = mkcp::connect(config.clone(), server, port).await?;
+            return if self.tcp.tls.is_some() {
+                self.tcp.connect_tls(stream).await
+            } else {
+                Ok(stream)
+            };
+        }
         let stream = self.tcp.connect(server, port).await?;
         match &self.transport {
             Transport::Quic => bail!("QUIC transport was not configured"),
+            Transport::Mkcp(_) => bail!("mKCP transport was not configured"),
             Transport::Xhttp(_) => bail!("XHTTP transport was not configured"),
             Transport::Raw => Ok(stream),
             Transport::HttpUpgrade(settings) => {
