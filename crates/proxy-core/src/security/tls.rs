@@ -136,7 +136,7 @@ pub(crate) fn client_config(ca_file: Option<&Path>, base: &Path) -> Result<Clien
         .with_no_client_auth())
 }
 
-fn trust_roots(ca_file: Option<&Path>, base: &Path) -> Result<RootCertStore> {
+pub(super) fn trust_roots(ca_file: Option<&Path>, base: &Path) -> Result<RootCertStore> {
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = ca_file {
         let pem = fs::read(base.join(path)).context("read TLS trust certificates")?;

@@ -148,25 +148,20 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()> {
-    if security.fingerprint() != Fingerprint::Rustls {
-        ensure!(
-            !matches!(transport, Transport::Quic) && !transport.is_xhttp_h3(),
-            "security.fingerprint requires TLS over a stream"
-        );
-        if let Security::Tls { alpn, .. } = security {
-            let required = match transport {
-                transport if transport.uses_h2() => Some("h2"),
-                Transport::Ws { .. } | Transport::HttpUpgrade(_) | Transport::Xhttp(_) => {
-                    Some("http/1.1")
-                }
-                _ => None,
-            };
-            if let Some(required) = required {
-                ensure!(
-                    alpn.is_empty() || alpn.as_slice() == [required],
-                    "security.fingerprint with this transport requires {required} ALPN"
-                );
-            }
+    if security.fingerprint() != Fingerprint::Rustls
+        && let Security::Tls { alpn, .. } = security
+    {
+        let required = match transport {
+            Transport::Xhttp(_) => None,
+            transport if transport.uses_h2() => Some("h2"),
+            Transport::Ws { .. } | Transport::HttpUpgrade(_) => Some("http/1.1"),
+            _ => None,
+        };
+        if let Some(required) = required {
+            ensure!(
+                alpn.is_empty() || alpn.as_slice() == [required],
+                "security.fingerprint with this transport requires {required} ALPN"
+            );
         }
     }
     match (transport, security) {

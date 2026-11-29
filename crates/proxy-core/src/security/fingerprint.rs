@@ -62,7 +62,7 @@ pub(super) fn configure(config: &mut ClientConfig, fingerprint: Fingerprint) {
 }
 
 #[derive(Debug)]
-struct ZstdCertificate;
+pub(super) struct ZstdCertificate;
 
 impl CertDecompressor for ZstdCertificate {
     fn decompress(&self, input: &[u8], output: &mut [u8]) -> Result<(), DecompressionFailed> {
@@ -243,7 +243,7 @@ fn firefox() -> Result<ClientHelloPlan, Error> {
     .with_extension_order(order.try_into()?))
 }
 
-fn base_plan(
+pub(super) fn base_plan(
     ciphers: &[u16],
     signatures: &[u16],
     versions: Vec<ProtocolVersion>,
@@ -272,7 +272,7 @@ fn forced_extensions() -> ClientHelloForcedExtensions {
         .with_session_ticket_request()
 }
 
-fn u16_vector(values: &[u16]) -> Vec<u8> {
+pub(super) fn u16_vector(values: &[u16]) -> Vec<u8> {
     let mut payload = ((2 * values.len()) as u16).to_be_bytes().to_vec();
     payload.extend(values.iter().flat_map(|value| value.to_be_bytes()));
     payload
@@ -282,7 +282,7 @@ fn grease_value(sample: u8) -> u16 {
     u16::from(sample & 0xf0 | 0x0a) * 0x0101
 }
 
-fn grease_ech(aead: u8, length: u16, config_id: u8) -> Result<Vec<u8>, Error> {
+pub(super) fn grease_ech(aead: u8, length: u16, config_id: u8) -> Result<Vec<u8>, Error> {
     use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
 
     // RFC 9849 outer extension with an ephemeral X25519 encapsulation and a
@@ -298,7 +298,7 @@ fn grease_ech(aead: u8, length: u16, config_id: u8) -> Result<Vec<u8>, Error> {
     Ok(output)
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
+pub(super) fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
     let mut output = [0; N];
     SystemRandom::new()
         .fill(&mut output)

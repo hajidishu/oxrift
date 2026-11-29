@@ -32,9 +32,11 @@ security:
 | `server_name` | 可选。用于服务器身份校验和 SNI 的域名。省略时按出站 `server` 校验证书身份。 |
 | `ca_file` | 可选。用于信任私有证书颁发机构的 PEM 文件。 |
 | `alpn` | 可选。客户端提供的协议列表。值需与传输及服务端协商设置一致。 |
-| `fingerprint` | 可选。默认 `rustls`。支持 `chrome`（Chrome 133）和 `firefox`（Firefox 148），按对应的 uTLS ClientHello 模板。仅用于基于流的 TLS 出站。 |
+| `fingerprint` | 可选。默认 `rustls`。可选 `chrome`、`firefox`。用于流式 TLS、QUIC 和 XHTTP H3 出站。 |
 
 出站验证证书链和服务器身份。WebSocket 和 HTTPUpgrade 使用 `http/1.1`，HTTP/2 和 gRPC 使用 `h2`。XHTTP 按[所选 HTTP 版本](../transports/xhttp.md#http-版本)配置。
+
+流式 TLS 使用 Chrome 133 或 Firefox 148 的 uTLS 模板。QUIC 使用 Chromium 156（关闭 Trust Anchor IDs）或 Firefox 148 的 HTTP/3 ClientHello。QUIC 传输参数由 Quinn 生成，HTTP/3 帧由 Oxrift 的 HTTP/3 实现处理。Hysteria2 和 TUIC 使用各自的原生 QUIC 握手。
 
 使用浏览器指纹时，RAW 和 mKCP 出站默认提供 `h2` 和 `http/1.1`，可用 `alpn` 自定义。QUIC 和 XHTTP 的 HTTP/3 模式使用各自的握手配置。
 

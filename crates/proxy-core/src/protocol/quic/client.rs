@@ -87,6 +87,10 @@ impl Client {
         credentials: Credentials,
         obfs: Option<Arc<str>>,
     ) -> Result<Self> {
+        anyhow::ensure!(
+            security.fingerprint() == proxy_config::Fingerprint::Rustls,
+            "security.fingerprint is not supported by native Hysteria2 or TUIC"
+        );
         let (config, name) = super::client_config(
             security,
             &remote,

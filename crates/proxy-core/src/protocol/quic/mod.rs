@@ -19,7 +19,7 @@ use proxy_config::{Congestion, Fingerprint, Security, Transport};
 use quinn::{ClientConfig, Endpoint, RecvStream, SendStream, ServerConfig, TransportConfig};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::security::tls;
+use crate::security::{quic as quic_tls, tls};
 
 pub use client::{Client, Credentials, UdpAssociation};
 pub use congestion::set_brutal_rate;
@@ -111,10 +111,6 @@ pub(crate) fn client_config(
     h3: bool,
     controller: Congestion,
 ) -> Result<(ClientConfig, String)> {
-    ensure!(
-        security.fingerprint() == Fingerprint::Rustls,
-        "security.fingerprint requires TLS over a stream"
-    );
     let Security::Tls {
         ca_file,
         server_name,
@@ -124,13 +120,19 @@ pub(crate) fn client_config(
     else {
         bail!("QUIC requires TLS");
     };
-    let mut crypto = tls::client_config(ca_file.as_deref(), base)?;
-    crypto.alpn_protocols = alpn(protocols, h3)?;
     let name = server_name.as_deref().unwrap_or(server).to_owned();
     rustls::pki_types::ServerName::try_from(name.clone()).context("invalid QUIC server name")?;
-    let mut config = ClientConfig::new(Arc::new(
-        quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?,
-    ));
+    let alpn = alpn(protocols, h3)?;
+    let crypto = match security.fingerprint() {
+        Fingerprint::Rustls => {
+            let mut crypto = tls::client_config(ca_file.as_deref(), base)?;
+            crypto.alpn_protocols = alpn;
+            Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?)
+                as Arc<dyn quinn::crypto::ClientConfig>
+        }
+        fingerprint => quic_tls::client_config(fingerprint, ca_file.as_deref(), base, alpn)?,
+    };
+    let mut config = ClientConfig::new(crypto);
     config.transport_config(transport(h3, controller, true));
     Ok((config, name))
 }

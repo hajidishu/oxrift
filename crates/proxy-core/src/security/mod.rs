@@ -1,4 +1,5 @@
 mod fingerprint;
+pub(crate) mod quic;
 pub(crate) mod reality;
 mod shaped_io;
 pub(crate) mod switchable;
