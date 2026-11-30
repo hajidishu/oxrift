@@ -20,33 +20,49 @@ pub(super) enum Bound {
     Quic(quinn::Endpoint),
 }
 
-impl Bound {
-    pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum SocketKind {
+    Tcp,
+    MieruUdp,
+    Mkcp,
+    Quic,
+}
+
+impl SocketKind {
+    pub fn for_node(node: &NodeState) -> Self {
         if node
             .ingress
             .as_ref()
             .is_some_and(proxy_core::transport::Ingress::uses_mkcp)
         {
-            return Ok(Self::Mkcp(UdpSocket::bind(address).await?));
-        }
-        if node
+            Self::Mkcp
+        } else if node
             .mieru
             .as_ref()
             .is_some_and(|config| config.network == proxy_config::MieruNetwork::Udp)
         {
-            return Ok(Self::MieruUdp(UdpSocket::bind(address).await?));
+            Self::MieruUdp
+        } else if node.quic.is_some() || node.quic_transport.is_some() {
+            Self::Quic
+        } else {
+            Self::Tcp
         }
-        match &node.quic {
-            Some(config) => Ok(Self::Quic(config.bind(address)?)),
-            None => match &node.quic_transport {
-                Some(config) => Ok(Self::Quic(proxy_core::protocol::quic::bind(
-                    address,
-                    Some(config.clone()),
-                    None,
-                )?)),
-                None => Ok(Self::Tcp(TcpListener::bind(address).await?)),
-            },
-        }
+    }
+}
+
+impl Bound {
+    pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
+        Ok(match SocketKind::for_node(node) {
+            SocketKind::Tcp => Self::Tcp(TcpListener::bind(address).await?),
+            SocketKind::Mkcp => Self::Mkcp(UdpSocket::bind(address).await?),
+            SocketKind::MieruUdp => Self::MieruUdp(UdpSocket::bind(address).await?),
+            SocketKind::Quic => Self::Quic(match &node.quic {
+                Some(config) => config.bind(address)?,
+                None => {
+                    proxy_core::protocol::quic::bind(address, node.quic_transport.clone(), None)?
+                }
+            }),
+        })
     }
 
     pub fn endpoint(&self) -> Option<quinn::Endpoint> {

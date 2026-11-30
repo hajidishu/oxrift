@@ -15,7 +15,7 @@ mod socks_udp;
 mod stream_udp;
 mod xudp;
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use panel_adapters::V2Node;
@@ -100,11 +100,51 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                 .with_context(|| format!("config_files.{name} ({})", file.display()))?,
         );
     }
+    validate_listeners(&local)?;
     Ok(Prepared {
         shared,
         local,
         panels,
     })
+}
+
+fn validate_listeners(sources: &[local::Prepared]) -> Result<()> {
+    let mut bindings = HashMap::<_, HashMap<SocketAddr, &str>>::new();
+    for (address, node) in sources.iter().flat_map(|source| &source.listeners) {
+        if address.port() == 0 {
+            continue;
+        }
+        let tcp = listeners::SocketKind::for_node(node) == listeners::SocketKind::Tcp;
+        let udp = !tcp || node.shadowsocks.is_some();
+        for (enabled, network) in [(tcp, "TCP"), (udp, "UDP")] {
+            if !enabled {
+                continue;
+            }
+            let addresses = bindings
+                .entry((network, address.is_ipv4(), address.port()))
+                .or_default();
+            let wildcard = if address.is_ipv4() {
+                std::net::Ipv4Addr::UNSPECIFIED.into()
+            } else {
+                std::net::Ipv6Addr::UNSPECIFIED.into()
+            };
+            let conflict = if address.ip().is_unspecified() {
+                addresses.values().next()
+            } else {
+                addresses
+                    .get(address)
+                    .or_else(|| addresses.get(&SocketAddr::new(wildcard, address.port())))
+            };
+            if let Some(previous) = conflict {
+                anyhow::bail!(
+                    "{} and {previous} have conflicting {network} listeners on {address}",
+                    node.label
+                );
+            }
+            addresses.insert(*address, node.label.as_str());
+        }
+    }
+    Ok(())
 }
 
 fn parse_bytes(text: &str) -> Result<usize> {

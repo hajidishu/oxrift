@@ -51,6 +51,8 @@ oxrift check --config oxrift.yaml
 oxrift run --config oxrift.yaml
 ```
 
+`check` 会检查各本地代理文件中重复或重叠的监听地址。实际端口是否空闲，以及面板节点的监听地址，由 `run` 检查。
+
 ## 代理配置专题
 
 - [入站通用字段](inbounds/README.md) · [出站通用字段](outbounds/README.md)

@@ -21,7 +21,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     connections::{NodeState, Shared},
-    listeners, quic,
+    listeners::{self, SocketKind},
+    quic,
 };
 
 #[derive(Clone)]
@@ -346,15 +347,8 @@ async fn apply(
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     };
     if let Some(current) = running.as_mut().filter(|current| {
-        let udp_mieru = |node: &NodeState| {
-            node.mieru
-                .as_ref()
-                .is_some_and(|config| config.network == proxy_config::MieruNetwork::Udp)
-        };
         current.addr == node.listen
-            && udp_mieru(&current.state.borrow()) == udp_mieru(&state)
-            && current.endpoint.is_some()
-                == (state.quic.is_some() || state.quic_transport.is_some())
+            && SocketKind::for_node(&current.state.borrow()) == SocketKind::for_node(&state)
     }) {
         ensure!(
             current.state.borrow().quic_transport.is_some() == state.quic_transport.is_some(),
