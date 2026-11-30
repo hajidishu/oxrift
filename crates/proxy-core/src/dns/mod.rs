@@ -209,7 +209,7 @@ impl State {
             kind,
         };
         self.cache
-            .lookup(key, work, QUERY_TIMEOUT, async move {
+            .lookup(key, work, QUERY_TIMEOUT, move || async move {
                 let Upstream::Network(endpoint) = &state.settings.upstreams[id].upstream else {
                     unreachable!("system resolver does not issue wire queries");
                 };
@@ -266,21 +266,26 @@ impl State {
             kind,
         };
         self.cache
-            .lookup(key, Work::Bootstrap, BOOTSTRAP_TIMEOUT, async move {
-                let endpoint = &state.settings.bootstrap[index];
-                let Host::Ip(ip) = endpoint.host else {
-                    unreachable!("bootstrap has an IP address")
-                };
-                endpoint
-                    .lookup(
-                        &[SocketAddr::new(ip, endpoint.port)],
-                        name,
-                        kind,
-                        &state.settings.connectors,
-                        None,
-                    )
-                    .await
-            })
+            .lookup(
+                key,
+                Work::Bootstrap,
+                BOOTSTRAP_TIMEOUT,
+                move || async move {
+                    let endpoint = &state.settings.bootstrap[index];
+                    let Host::Ip(ip) = endpoint.host else {
+                        unreachable!("bootstrap has an IP address")
+                    };
+                    endpoint
+                        .lookup(
+                            &[SocketAddr::new(ip, endpoint.port)],
+                            name,
+                            kind,
+                            &state.settings.connectors,
+                            None,
+                        )
+                        .await
+                },
+            )
             .await
     }
 }

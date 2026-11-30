@@ -70,13 +70,16 @@ impl Cache {
         }
     }
 
-    pub(super) async fn lookup(
+    pub(super) async fn lookup<F>(
         self: &Arc<Self>,
         key: Key,
         work: Work,
         deadline: Duration,
-        fetch: impl Future<Output = Result<Answer>> + Send + 'static,
-    ) -> Result<Arc<[IpAddr]>> {
+        fetch: impl FnOnce() -> F + Send + 'static,
+    ) -> Result<Arc<[IpAddr]>>
+    where
+        F: Future<Output = Result<Answer>> + Send + 'static,
+    {
         let mut pending = {
             let mut state = self.state.lock().expect("DNS cache lock poisoned");
             if let Some(entry) = state.answers.get(&key) {
@@ -96,7 +99,8 @@ impl Cache {
                 state.pending.insert(key.clone(), pending.clone());
                 let cache = self.clone();
                 tokio::spawn(async move {
-                    let result = timeout(deadline, fetch)
+                    // Construct the upstream future in its task. Callers only hold a factory.
+                    let result = timeout(deadline, fetch())
                         .await
                         .context("DNS query timed out")
                         .and_then(|result| result);
