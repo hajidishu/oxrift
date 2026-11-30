@@ -34,9 +34,10 @@ pub struct Prepared {
     shared: Arc<Shared>,
     local: Vec<(SocketAddr, Arc<NodeState>)>,
     panels: Vec<managed::Binding>,
+    geodata_refresh: Option<geodata::Refresh>,
 }
 
-pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepared> {
+pub async fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepared> {
     let limits = &config.limits;
     let duration = |value: &Option<String>, default| {
         value
@@ -52,7 +53,7 @@ pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepar
         .relay_buffer_budget
         .as_deref()
         .map_or(Ok(128 * 1024 * 1024), parse_bytes)?;
-    let geodata = geodata::prepare(config.geodata, base)?;
+    let (geodata, mut geodata_refresh) = geodata::prepare(config.geodata, base).await?;
     let router = Arc::new(Router::with_dns(
         config.routing,
         config.outbounds,
@@ -100,10 +101,14 @@ pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepar
             });
         }
     }
+    if let Some(refresh) = &mut geodata_refresh {
+        refresh.commit_initial()?;
+    }
     Ok(Prepared {
         shared,
         local,
         panels,
+        geodata_refresh,
     })
 }
 
@@ -416,6 +421,12 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     }
     for binding in prepared.panels {
         tasks.push(tokio::spawn(managed::run(binding, prepared.shared.clone())));
+    }
+    if let Some(refresh) = prepared.geodata_refresh {
+        tasks.push(tokio::spawn(refresh.run(
+            Arc::clone(&prepared.shared.geodata),
+            prepared.shared.shutdown.clone(),
+        )));
     }
     tokio::signal::ctrl_c().await?;
     prepared.shared.shutdown.cancel();

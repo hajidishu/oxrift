@@ -2,6 +2,7 @@
 /benchmarks/
 /docs/benchmarking.md
 /.local/
+/.oxrift-cache/
 /.env
 /.env.*
 *.log

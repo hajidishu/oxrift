@@ -41,10 +41,9 @@ pub(super) fn category(value: &str) -> Result<String> {
     ensure!(
         !value.is_empty()
             && value.len() <= 255
-            && value.bytes().all(|b| b.is_ascii()
-                && !b.is_ascii_control()
-                && !b.is_ascii_whitespace()
-                && b != b'@'),
+            && value
+                .bytes()
+                .all(|b| b.is_ascii() && !b.is_ascii_control() && !b.is_ascii_whitespace()),
         "invalid Geo category or attribute name"
     );
     Ok(value.to_ascii_lowercase())
@@ -86,13 +85,15 @@ impl GeoData {
     }
 
     pub(super) fn resolve(&self, kind: Kind, selector: &str) -> Result<Arc<Category>> {
-        let mut parts = selector.split('@');
-        let code = category(parts.next().expect("split yields a first part"))?;
-        let mut attributes = parts.map(category).collect::<Result<Vec<_>>>()?;
-        ensure!(
-            kind == Kind::Site || attributes.is_empty(),
-            "GeoIP does not accept attributes"
-        );
+        let (code, mut attributes) = match kind {
+            Kind::Site => {
+                let mut parts = selector.split('@');
+                let code = category(parts.next().expect("split yields a first part"))?;
+                (code, parts.map(category).collect::<Result<Vec<_>>>()?)
+            }
+            // Some databases use @ in the name of a GeoIP category, such as IN-CN@CMCC.
+            Kind::Ip => (category(selector)?, Vec::new()),
+        };
         attributes.sort_unstable();
         attributes.dedup();
         ensure!(attributes.len() <= 64, "too many GeoSite attributes");

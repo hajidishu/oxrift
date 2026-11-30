@@ -25,6 +25,7 @@ async fn main() -> Result<()> {
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let (config, manual) = proxy_config::load(path)?;
     let prepared = runtime::prepare(config, manual, base)
+        .await
         .with_context(|| format!("prepare {}", path.display()))?;
     if command == "check" {
         println!("configuration is valid");

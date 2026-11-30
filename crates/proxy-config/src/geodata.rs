@@ -7,10 +7,12 @@ use serde::Deserialize;
 pub struct GeoData {
     pub geosite: Option<GeoSource>,
     pub geoip: Option<GeoSource>,
+    pub refresh_interval: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GeoSource {
-    pub file: PathBuf,
+#[serde(untagged, deny_unknown_fields)]
+pub enum GeoSource {
+    File { file: PathBuf },
+    Remote { url: String, sha256: Option<String> },
 }
