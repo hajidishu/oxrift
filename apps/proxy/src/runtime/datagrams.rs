@@ -5,6 +5,7 @@ use proxy_core::{
     dns::Resolver,
     protocol::{
         Destination,
+        datagram::{DatagramBuffer, MAX_DATAGRAM, receive},
         shadowsocks::{PacketWindow, ServerDatagram, UdpServer},
     },
     relay::Flow,
@@ -20,7 +21,6 @@ use uuid::Uuid;
 
 use super::connections::{NodeState, Shared};
 
-const MAX_PACKET: usize = 65_536;
 const IDLE_LIMIT: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -32,7 +32,7 @@ struct Association {
 }
 
 struct Packet {
-    bytes: Box<[u8]>,
+    bytes: DatagramBuffer,
     _budget: OwnedSemaphorePermit,
 }
 
@@ -50,7 +50,7 @@ pub async fn serve(
     let server = Arc::new(server);
     let mut jobs = JoinSet::new();
     let mut peers = HashMap::<Association, Entry>::new();
-    let mut buffer = vec![0; MAX_PACKET];
+    let mut buffer = vec![0; MAX_DATAGRAM];
     let prune = sleep(Duration::from_secs(1));
     tokio::pin!(prune);
     loop {
@@ -77,7 +77,7 @@ pub async fn serve(
             client_session_id: packet.client_session_id(),
         };
         let payload = Packet {
-            bytes: buffer[..packet.len].into(),
+            bytes: DatagramBuffer::copy(&buffer[..packet.len]),
             _budget: budget,
         };
         if let Some(entry) = peers.get_mut(&key)
@@ -166,17 +166,12 @@ async fn associate(
                 let count = socket.send(&packet.bytes).await?;
                 if let Some(session) = session { session.count(Flow::Upload, count); }
             }
-            available = socket.readable() => {
-                available?;
-                let mut buffer = vec![0; MAX_PACKET];
-                let size = match socket.try_recv(&mut buffer) {
-                    Ok(size) => size,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => continue,
-                    Err(err) => return Err(err.into()),
-                };
+            packet = receive(&socket) => {
+                let packet = packet?;
+                let size = packet.len();
                 if let Some(rate) = session.and_then(Session::rate) { rate.wait(size).await; }
                 control.packet_id = control.packet_id.checked_add(1).ok_or_else(|| anyhow::anyhow!("UDP packet counter exhausted"))?;
-                server.reply(&first, &control, &buffer[..size]).await?;
+                server.reply(&first, &control, &packet).await?;
                 if let Some(session) = session { session.count(Flow::Download, size); }
             }
         }

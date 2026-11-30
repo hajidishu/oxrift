@@ -42,26 +42,17 @@ impl DatagramLink {
         Ok(())
     }
 
-    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+    pub async fn receive(&mut self) -> Result<DatagramBuffer> {
         match self {
-            Self::Direct(socket) => loop {
-                socket.readable().await?;
-                let mut buffer = vec![0; 65_536];
-                match socket.try_recv(&mut buffer) {
-                    Ok(size) => {
-                        buffer.truncate(size);
-                        return Ok(buffer);
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                    Err(error) => return Err(error.into()),
-                }
-            },
+            Self::Direct(socket) => Ok(receive(socket).await?),
             Self::LengthPrefixed { stream, input } => loop {
                 if input.len() >= 2 {
                     let length = u16::from_be_bytes([input[0], input[1]]) as usize;
                     if input.len() >= length + 2 {
                         input.advance(2);
-                        return Ok(input.split_to(length).to_vec());
+                        let packet = DatagramBuffer::copy(&input[..length]);
+                        input.advance(length);
+                        return Ok(packet);
                     }
                     input.reserve(length + 2 - input.len());
                 } else {
@@ -69,12 +60,15 @@ impl DatagramLink {
                 }
                 ensure!(stream.read_buf(input).await? != 0, "datagram stream closed");
             },
-            Self::Mieru(socket) => socket.receive().await,
+            Self::Mieru(socket) => Ok(socket.receive().await?.into()),
             Self::Socks5(socket) => socket.receive().await,
             Self::Shadowsocks(socket) => socket.receive().await,
-            Self::Quic(socket) => socket.receive().await,
-            Self::Trojan(socket) => socket.receive().await,
-            Self::Xudp(socket) => socket.receive().await,
+            Self::Quic(socket) => Ok(socket.receive().await?.into()),
+            Self::Trojan(socket) => Ok(socket.receive().await?.into()),
+            Self::Xudp(socket) => Ok(socket.receive().await?.into()),
         }
     }
 }
+mod buffer;
+
+pub use buffer::{DatagramBuffer, MAX_DATAGRAM, receive, receive_from, with_receive_buffer};

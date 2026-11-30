@@ -396,30 +396,31 @@ async fn udp_relay(
     idle: Duration,
     stats: &proxy_core::users::Session,
 ) -> Result<()> {
+    use proxy_core::protocol::datagram::{DatagramBuffer, receive};
     use relay::Flow;
     let (mut reader, mut writer) = tokio::io::split(stream);
     let pull = async {
-        let mut buffer = vec![0; 65535];
         loop {
             let size = timeout(idle, reader.read_u16()).await?? as usize;
-            timeout(idle, reader.read_exact(&mut buffer[..size])).await??;
+            let mut packet = DatagramBuffer::new(size);
+            timeout(idle, reader.read_exact(&mut packet)).await??;
             if let Some(rate) = stats.rate() {
                 rate.wait(size).await;
             }
-            stats.count(Flow::Upload, socket.send(&buffer[..size]).await?);
+            stats.count(Flow::Upload, socket.send(&packet).await?);
         }
         #[allow(unreachable_code)]
         Ok::<(), anyhow::Error>(())
     };
     let push = async {
-        let mut buffer = vec![0; 65535];
         loop {
-            let size = timeout(idle, socket.recv(&mut buffer)).await??;
+            let packet = timeout(idle, receive(&socket)).await??;
+            let size = packet.len();
             if let Some(rate) = stats.rate() {
                 rate.wait(size).await;
             }
             writer.write_u16(size as u16).await?;
-            writer.write_all(&buffer[..size]).await?;
+            writer.write_all(&packet).await?;
             writer.flush().await?;
             stats.count(Flow::Download, size);
         }

@@ -3,7 +3,11 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::{Result, ensure};
 use proxy_core::{
     Stream,
-    protocol::{Destination, datagram::DatagramLink, vless::xudp},
+    protocol::{
+        Destination,
+        datagram::{DatagramBuffer, DatagramLink},
+        vless::xudp,
+    },
     relay::Flow,
     users::Session,
 };
@@ -21,7 +25,7 @@ pub(super) use global::Registry;
 const MAX_TARGETS: usize = 128;
 
 struct Payload {
-    data: Vec<u8>,
+    data: DatagramBuffer,
     _budget: OwnedSemaphorePermit,
 }
 
@@ -143,7 +147,7 @@ async fn receive_frames(
             continue;
         };
         let payload = Payload {
-            data,
+            data: data.into(),
             _budget: budget,
         };
         let key = (frame.id, destination.clone());

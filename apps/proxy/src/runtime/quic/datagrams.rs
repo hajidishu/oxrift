@@ -1,7 +1,4 @@
-use std::{
-    cell::RefCell, collections::HashMap, future::pending, io, net::SocketAddr, sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashMap, future::pending, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -10,6 +7,7 @@ use proxy_core::{
     protocol::{
         Destination,
         address::Host,
+        datagram::with_receive_buffer,
         quic::{Packet, Reassembly, Wire},
     },
     relay::Flow,
@@ -26,9 +24,6 @@ use tokio::{
 use super::{NodeState, Shared};
 
 const MAX_SESSIONS: usize = 256;
-thread_local! {
-    static UDP_RECEIVE: RefCell<[u8; 65_536]> = const { RefCell::new([0; 65_536]) };
-}
 
 struct Queued {
     packet: Packet,
@@ -245,7 +240,7 @@ fn receive(
     socket: &UdpSocket,
     shared: &Shared,
 ) -> io::Result<Option<(Bytes, SocketAddr, OwnedSemaphorePermit)>> {
-    UDP_RECEIVE.with_borrow_mut(|buffer| match socket.try_recv_from(buffer) {
+    with_receive_buffer(|buffer| match socket.try_recv_from(buffer) {
         Ok((size, from)) => Ok(shared
             .budget
             .try_packet(size)

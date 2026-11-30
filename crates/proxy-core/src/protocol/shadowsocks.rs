@@ -1,4 +1,4 @@
-use std::{collections::HashMap, net::SocketAddr, sync::Arc};
+use std::{collections::HashMap, future::poll_fn, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context as _, Result, bail, ensure};
 use shadowsocks::{
@@ -11,13 +11,20 @@ use shadowsocks::{
         udprelay::{ProxySocket, options::UdpSocketControlData},
     },
 };
-use tokio::{io::AsyncWriteExt, net::TcpStream};
+use tokio::{
+    io::{AsyncWriteExt, ReadBuf},
+    net::TcpStream,
+};
 use uuid::Uuid;
 
 use crate::{
     Stream,
     dns::NodeResolver,
-    protocol::{Destination, address::Host},
+    protocol::{
+        Destination,
+        address::Host,
+        datagram::{DatagramBuffer, with_receive_buffer},
+    },
 };
 
 #[derive(Clone)]
@@ -285,11 +292,21 @@ impl UdpClient {
         Ok(())
     }
 
-    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+    pub async fn receive(&mut self) -> Result<DatagramBuffer> {
         loop {
-            std::future::poll_fn(|cx| self.socket.poll_recv_ready(cx)).await?;
-            let mut buffer = vec![0; 65_536];
-            let (size, _, _, control) = self.socket.recv_with_ctrl(&mut buffer).await?;
+            let (packet, control) = poll_fn(|cx| {
+                with_receive_buffer(|buffer| {
+                    let mut read = ReadBuf::new(buffer);
+                    self.socket
+                        .poll_recv_with_ctrl(cx, &mut read)
+                        .map(|result| {
+                            result.map(|(size, _, _, control)| {
+                                (DatagramBuffer::copy(&read.filled()[..size]), control)
+                            })
+                        })
+                })
+            })
+            .await?;
             if let Some(control) = control {
                 if control.client_session_id != self.control.client_session_id {
                     continue;
@@ -306,8 +323,7 @@ impl UdpClient {
                     continue;
                 }
             }
-            buffer.truncate(size);
-            return Ok(buffer);
+            return Ok(packet);
         }
     }
 }

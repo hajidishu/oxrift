@@ -12,7 +12,11 @@ use std::{
 use anyhow::Result;
 use proxy_core::{
     Stream,
-    protocol::{Destination, datagram::DatagramLink, socks5},
+    protocol::{
+        Destination,
+        datagram::{DatagramBuffer, DatagramLink, receive_from},
+        socks5,
+    },
 };
 use tokio::{
     io::AsyncReadExt,
@@ -28,7 +32,7 @@ use super::connections::{NodeState, Shared};
 static NEXT_ASSOCIATION: AtomicU64 = AtomicU64::new(0);
 
 struct Packet {
-    data: Box<[u8]>,
+    data: DatagramBuffer,
     _budget: OwnedSemaphorePermit,
 }
 
@@ -51,12 +55,11 @@ pub(super) async fn serve(
     let _cancel = shutdown.clone().drop_guard();
     let mut jobs = JoinSet::new();
     let mut peers = HashMap::<Destination, mpsc::Sender<Packet>>::new();
-    let mut buffer = vec![0; 65_536];
     let mut client_endpoint = None;
     let idle = sleep(shared.idle);
     tokio::pin!(idle);
     loop {
-        let (length, peer) = tokio::select! {
+        let (mut data, peer) = tokio::select! {
             _ = shutdown.cancelled() => break,
             _ = &mut idle => break,
             result = control.read_u8() => {
@@ -67,9 +70,8 @@ pub(super) async fn serve(
                 peers.retain(|_, sender| !sender.is_closed());
                 continue;
             }
-            packet = socket.recv_from(&mut buffer) => packet?,
+            packet = receive_from(&socket) => packet?,
         };
-        let data = &buffer[..length];
         if peer.ip() != client
             || client_endpoint.is_some_and(|endpoint| endpoint != peer)
             || data.get(..3) != Some(&[0, 0, 0])
@@ -80,12 +82,13 @@ pub(super) async fn serve(
         let Ok(destination) = Destination::read_socks(&mut header).await else {
             continue;
         };
-        let payload = &data[3 + header.position() as usize..];
-        let Ok(budget) = shared.budget.try_packet(payload.len()) else {
+        let Ok(budget) = shared.budget.try_packet(data.len()) else {
             continue;
         };
+        let offset = 3 + header.position() as usize;
+        data.advance(offset);
         let packet = Packet {
-            data: payload.into(),
+            data,
             _budget: budget,
         };
         client_endpoint = Some(peer);
@@ -146,9 +149,10 @@ async fn forward(
             }
             packet = link.receive() => {
                 let packet = packet?;
-                let mut output = Vec::with_capacity(header.len() + packet.len());
-                output.extend_from_slice(&header);
-                output.extend_from_slice(&packet);
+                let mut output = DatagramBuffer::new(header.len() + packet.len());
+                let (prefix, payload) = output.split_at_mut(header.len());
+                prefix.copy_from_slice(&header);
+                payload.copy_from_slice(&packet);
                 socket.send_to(&output, peer).await?;
             }
         }

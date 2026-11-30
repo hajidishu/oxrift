@@ -82,11 +82,7 @@ impl Client {
             }
             Host::Ip(ip) => connect_udp_address(std::net::SocketAddr::new(*ip, relay.port)).await?,
         };
-        Ok(Datagrams {
-            socket,
-            control,
-            buffer: Vec::new(),
-        })
+        Ok(Datagrams { socket, control })
     }
 
     async fn control(&self) -> Result<TcpStream> {
@@ -124,7 +120,6 @@ async fn request(
 pub struct Datagrams {
     socket: UdpSocket,
     control: TcpStream,
-    buffer: Vec<u8>,
 }
 
 impl Datagrams {
@@ -137,29 +132,25 @@ impl Datagrams {
         Ok(())
     }
 
-    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+    pub async fn receive(&mut self) -> Result<crate::protocol::datagram::DatagramBuffer> {
+        use crate::protocol::datagram;
         loop {
-            tokio::select! {
+            let mut packet = tokio::select! {
                 result = self.control.read_u8() => {
                     result.context("SOCKS5 UDP control connection closed")?;
                     bail!("SOCKS5 upstream sent unexpected control data");
                 }
-                result = self.socket.readable() => result?,
-            }
-            self.buffer.resize(65_536, 0);
-            let size = match self.socket.try_recv(&mut self.buffer) {
-                Ok(size) => size,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Err(error.into()),
+                result = datagram::receive(&self.socket) => result?,
             };
-            let bytes = &self.buffer[..size];
             // SOCKS5 allows independent datagrams and optional fragments. We only accept FRAG=0.
-            if !bytes.starts_with(&[0, 0, 0]) {
+            if !packet.starts_with(&[0, 0, 0]) {
                 continue;
             }
-            let mut input = Cursor::new(&bytes[3..]);
+            let mut input = Cursor::new(&packet[3..]);
             if Destination::read_socks(&mut input).await.is_ok() {
-                return Ok(bytes[3 + input.position() as usize..].to_vec());
+                let offset = 3 + input.position() as usize;
+                packet.advance(offset);
+                return Ok(packet);
             }
         }
     }

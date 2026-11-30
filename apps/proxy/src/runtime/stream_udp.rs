@@ -3,7 +3,12 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 use anyhow::Result;
 use proxy_core::{
     Stream,
-    protocol::{Destination, anytls::udp, datagram::DatagramLink, mieru, trojan},
+    protocol::{
+        Destination,
+        anytls::udp,
+        datagram::{DatagramBuffer, DatagramLink},
+        mieru, trojan,
+    },
     relay::Flow,
     users::Session,
 };
@@ -48,7 +53,7 @@ impl Framing {
 }
 
 struct Packet {
-    data: Vec<u8>,
+    data: DatagramBuffer,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -79,7 +84,7 @@ pub(super) async fn forward(
             }
             if let Some(sender) = peers.get(&target) {
                 let _ = sender.try_send(Packet {
-                    data,
+                    data: data.into(),
                     _permit: permit,
                 });
                 continue;
@@ -93,7 +98,7 @@ pub(super) async fn forward(
             let (packets, mut queue) = mpsc::channel::<Packet>(4);
             packets
                 .send(Packet {
-                    data,
+                    data: data.into(),
                     _permit: permit,
                 })
                 .await?;
