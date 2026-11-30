@@ -12,11 +12,12 @@ use hyper::{
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use proxy_config::HttpVersion;
 use tokio::sync::{Mutex, mpsc};
+use tokio_util::sync::CancellationToken;
 
 use crate::Stream;
 
 use super::{body::Body, server::Server};
-use crate::transport::TcpDial;
+use crate::transport::{IncomingStream, TcpDial};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 
@@ -24,17 +25,21 @@ pub(super) fn serve(
     stream: Stream,
     version: HttpVersion,
     server: Arc<Server>,
-    output: mpsc::Sender<Stream>,
+    output: mpsc::Sender<IncomingStream>,
     timeout: Duration,
+    authenticated: Arc<CancellationToken>,
 ) {
     let io = TokioIo::new(stream);
     let shutdown = output.clone();
     let service = service_fn(move |request: Request<Incoming>| {
         let server = server.clone();
         let output = output.clone();
+        let authenticated = authenticated.clone();
         async move {
             let request = request.map(|body| body.map_err(io::Error::other).boxed_unsync());
-            Ok::<_, std::convert::Infallible>(server.respond(request, output).await)
+            Ok::<_, std::convert::Infallible>(
+                server.respond(request, output, Some(&authenticated)).await,
+            )
         }
     });
     tokio::spawn(async move {

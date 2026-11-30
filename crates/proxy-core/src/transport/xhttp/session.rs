@@ -11,6 +11,7 @@ use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 use http_body::Body as _;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use super::body::{self, Body};
 
@@ -18,6 +19,7 @@ const WAITING_LIFETIME: Duration = Duration::from_secs(30);
 const MAX_SESSIONS: usize = 8192;
 const MAX_WAITING: usize = 1024;
 const MAX_AHEAD: u64 = 30;
+const MAX_UPLOAD_CARRIERS: usize = 32;
 
 pub(super) struct Sessions {
     entries: Mutex<HashMap<String, Arc<Session>>>,
@@ -165,6 +167,8 @@ struct State {
     claimed: bool,
     waiting: Option<OwnedSemaphorePermit>,
     upload: Upload,
+    authenticated: bool,
+    upload_carriers: Vec<Weak<CancellationToken>>,
 }
 
 #[derive(Default)]
@@ -182,6 +186,41 @@ enum Upload {
 }
 
 impl Session {
+    pub(super) fn authenticate(&self) {
+        let carriers = {
+            let mut state = self.state.lock().expect("XHTTP session lock");
+            state.authenticated = true;
+            std::mem::take(&mut state.upload_carriers)
+        };
+        for carrier in carriers.into_iter().filter_map(|carrier| carrier.upgrade()) {
+            carrier.cancel();
+        }
+    }
+
+    pub(super) fn track_upload_carrier(&self, carrier: &Arc<CancellationToken>) {
+        if carrier.is_cancelled() {
+            return;
+        }
+        let mut state = self.state.lock().expect("XHTTP session lock");
+        if state.authenticated {
+            drop(state);
+            carrier.cancel();
+            return;
+        }
+        let carrier = Arc::downgrade(carrier);
+        state
+            .upload_carriers
+            .retain(|entry| entry.strong_count() != 0);
+        if state.upload_carriers.len() < MAX_UPLOAD_CARRIERS
+            && !state
+                .upload_carriers
+                .iter()
+                .any(|entry| entry.ptr_eq(&carrier))
+        {
+            state.upload_carriers.push(carrier);
+        }
+    }
+
     pub(super) fn stream(&self, body: Body) -> Option<oneshot::Receiver<()>> {
         let mut state = self.state.lock().expect("XHTTP session lock");
         if !matches!(state.upload, Upload::Waiting) {

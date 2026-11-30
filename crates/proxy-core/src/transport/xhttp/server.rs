@@ -9,7 +9,9 @@ use tokio::{
     time::{Instant, Interval, interval_at, timeout},
 };
 
-use crate::Stream;
+use tokio_util::sync::CancellationToken;
+
+use super::IncomingStream;
 
 use super::{
     body::{self, Body, Pipe},
@@ -39,7 +41,8 @@ impl Server {
     pub(super) async fn respond(
         &self,
         request: Request<Body>,
-        streams: mpsc::Sender<Stream>,
+        streams: mpsc::Sender<IncomingStream>,
+        authenticated: Option<&Arc<CancellationToken>>,
     ) -> Response<Body> {
         if !self.wire.host_matches(&request) {
             return rejected(StatusCode::NOT_FOUND);
@@ -53,16 +56,20 @@ impl Server {
 
         match (request.method(), session, sequence) {
             (&Method::POST, None, None) if self.allows(XhttpMode::StreamOne) => {
-                self.open(request.into_body(), &streams)
+                self.open(request.into_body(), &streams, None)
             }
             (&Method::GET, Some(id), None) if self.settings.mode != XhttpMode::StreamOne => {
                 let Some(session) = self.sessions.get(id, true) else {
                     return rejected(StatusCode::SERVICE_UNAVAILABLE);
                 };
-                let Some(upload) = self.sessions.download(id, session) else {
+                let Some(upload) = self.sessions.download(id, session.clone()) else {
                     return rejected(StatusCode::CONFLICT);
                 };
-                self.open(upload, &streams)
+                self.open(
+                    upload,
+                    &streams,
+                    Some(Box::new(move || session.authenticate())),
+                )
             }
             (&Method::POST, Some(id), None) if self.allows(XhttpMode::StreamUp) => {
                 let Some(session) = self.sessions.get(id, false) else {
@@ -71,6 +78,9 @@ impl Server {
                 let Some(mut done) = session.stream(request.into_body()) else {
                     return rejected(StatusCode::CONFLICT);
                 };
+                if let Some(carrier) = authenticated {
+                    session.track_upload_carrier(carrier);
+                }
                 let mut ticks: Interval = interval_at(
                     Instant::now() + Duration::from_secs(30),
                     Duration::from_secs(30),
@@ -110,16 +120,27 @@ impl Server {
                 if !session.packet(sequence, bytes) {
                     return rejected(StatusCode::CONFLICT);
                 }
+                if let Some(carrier) = authenticated {
+                    session.track_upload_carrier(carrier);
+                }
                 self.reply(body::empty(), false)
             }
             _ => rejected(StatusCode::BAD_REQUEST),
         }
     }
 
-    fn open(&self, upload: Body, streams: &mpsc::Sender<Stream>) -> Response<Body> {
+    fn open(
+        &self,
+        upload: Body,
+        streams: &mpsc::Sender<IncomingStream>,
+        authenticate: Option<Box<dyn FnOnce() + Send>>,
+    ) -> Response<Body> {
         let (downlink, output) = body::queue();
         if streams
-            .try_send(Box::new(Pipe::new(upload, downlink)))
+            .try_send(IncomingStream {
+                stream: Box::new(Pipe::new(upload, downlink)),
+                authenticate,
+            })
             .is_err()
         {
             return rejected(StatusCode::SERVICE_UNAVAILABLE);

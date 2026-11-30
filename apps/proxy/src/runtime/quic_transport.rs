@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use proxy_core::{Stream, protocol::quic::StreamPair};
+use proxy_core::{protocol::quic::StreamPair, transport::IncomingStream};
 use tokio::sync::mpsc;
 use tokio::{sync::watch, task::JoinSet, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -51,7 +51,12 @@ pub(super) async fn serve(
                                 let cancellation = cancellation.clone();
                                 let peer = conn.remote_address();
                                 tasks.spawn(async move {
-                                    if let Err(error) = connection(node, shared.clone(), stream, peer, cancellation, permit).await {
+                                    let on_auth = move || {
+                                        if let Some(authenticate) = stream.authenticate {
+                                            authenticate();
+                                        }
+                                    };
+                                    if let Err(error) = connection(node, shared.clone(), stream.stream, peer, cancellation, permit, on_auth).await {
                                         log::debug!("QUIC stream from {peer}: {error:#}");
                                     }
                                 });
@@ -70,11 +75,14 @@ pub(super) async fn serve(
 
 async fn accept(
     conn: &quinn::Connection,
-    http: &mut Option<mpsc::Receiver<Stream>>,
-) -> Option<Stream> {
+    http: &mut Option<mpsc::Receiver<IncomingStream>>,
+) -> Option<IncomingStream> {
     if let Some(http) = http {
         return http.recv().await;
     }
     let (send, receive) = conn.accept_bi().await.ok()?;
-    Some(Box::new(StreamPair(send, receive)))
+    Some(IncomingStream {
+        stream: Box::new(StreamPair(send, receive)),
+        authenticate: None,
+    })
 }

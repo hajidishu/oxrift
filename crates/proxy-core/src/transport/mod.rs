@@ -14,6 +14,7 @@ use tokio::{
     net::TcpStream,
     sync::mpsc,
 };
+use tokio_util::sync::CancellationToken;
 
 pub use crate::security::init_crypto;
 use crate::security::{
@@ -36,9 +37,14 @@ pub struct Ingress {
     switchable: bool,
 }
 
+pub struct IncomingStream {
+    pub stream: Stream,
+    pub authenticate: Option<Box<dyn FnOnce() + Send>>,
+}
+
 pub enum Incoming {
     One(Stream),
-    Multiplexed(mpsc::Receiver<Stream>),
+    Multiplexed(mpsc::Receiver<IncomingStream>, Arc<CancellationToken>),
     Fallback(Stream, String, anyhow::Error),
 }
 
@@ -135,7 +141,10 @@ impl Ingress {
         Ok(stream)
     }
 
-    pub fn accept_http3(&self, connection: quinn::Connection) -> Option<mpsc::Receiver<Stream>> {
+    pub fn accept_http3(
+        &self,
+        connection: quinn::Connection,
+    ) -> Option<mpsc::Receiver<IncomingStream>> {
         self.xhttp
             .as_ref()
             .filter(|_| self.transport.is_xhttp_h3())
@@ -175,15 +184,19 @@ impl Ingress {
             }
             Transport::Xhttp(settings) => {
                 let server = self.xhttp.as_ref().expect("configured XHTTP server");
-                Ok(Incoming::Multiplexed(xhttp::serve_tcp(
+                let authenticated = Arc::new(CancellationToken::new());
+                let streams = xhttp::serve_tcp(
                     stream,
                     settings.http_version,
                     server.clone(),
                     timeout,
-                )))
+                    authenticated.clone(),
+                );
+                Ok(Incoming::Multiplexed(streams, authenticated))
             }
             Transport::H2 { .. } | Transport::Grpc { .. } => Ok(Incoming::Multiplexed(
-                http2::accept(stream, &self.transport, timeout).await?,
+                http2::accept(stream, &self.transport).await?,
+                Arc::new(CancellationToken::new()),
             )),
         }
     }

@@ -3,7 +3,6 @@ use std::{
     io,
     pin::Pin,
     task::{Context, Poll, ready},
-    time::Duration,
 };
 
 use anyhow::Result;
@@ -16,7 +15,7 @@ use tokio::{
     sync::mpsc,
 };
 
-use super::Stream;
+use super::{IncomingStream, Stream};
 
 const WINDOW: u32 = 64 * 1024;
 const MAX_CHUNK: usize = 16 * 1024;
@@ -25,8 +24,7 @@ const MAX_GRPC_FRAME: usize = 1024 * 1024;
 pub(super) async fn accept(
     socket: Stream,
     transport: &Transport,
-    timeout: Duration,
-) -> Result<mpsc::Receiver<Stream>> {
+) -> Result<mpsc::Receiver<IncomingStream>> {
     let mut connection = h2::server::Builder::new()
         .initial_window_size(WINDOW)
         .initial_connection_window_size(2 * WINDOW)
@@ -35,26 +33,16 @@ pub(super) async fn accept(
         .handshake(socket)
         .await?;
     let policy = transport.clone();
-    let (tx, rx) = mpsc::channel::<Stream>(8);
+    let (tx, rx) = mpsc::channel(8);
     tokio::spawn(async move {
-        let mut until_first_request = Some(Box::pin(tokio::time::sleep(timeout)));
         loop {
-            let next = if let Some(deadline) = &mut until_first_request {
-                tokio::select! {
-                    value = connection.accept() => value,
-                    _ = tx.closed() => return,
-                    _ = deadline => return,
-                }
-            } else {
-                tokio::select! {
-                    value = connection.accept() => value,
-                    _ = tx.closed() => return,
-                }
+            let next = tokio::select! {
+                value = connection.accept() => value,
+                _ = tx.closed() => return,
             };
             let Some(Ok((request, mut reply))) = next else {
                 return;
             };
-            until_first_request = None;
             let format = match &policy {
                 Transport::Grpc { service_name, .. } => {
                     let path = grpc_path(service_name);
@@ -94,11 +82,14 @@ pub(super) async fn accept(
                 );
             }
             if let Ok(writer) = reply.send_response(response, false) {
-                slot.send(Box::new(HttpStream::new(
-                    Body::Ready(request.into_body()),
-                    writer,
-                    format,
-                )));
+                slot.send(IncomingStream {
+                    stream: Box::new(HttpStream::new(
+                        Body::Ready(request.into_body()),
+                        writer,
+                        format,
+                    )),
+                    authenticate: None,
+                });
             }
         }
     });

@@ -97,13 +97,14 @@ pub async fn connection(
     peer: SocketAddr,
     cancellation: CancellationToken,
     _permit: OwnedSemaphorePermit,
+    authenticated: impl FnOnce(),
 ) -> Result<()> {
     ensure!(node.fresh(), "panel user data is stale");
     match node.protocol {
         Protocol::Socks5 => {
-            let destination = match timeout(shared.handshake, socks5::request(&mut stream))
-                .await??
-            {
+            let request = timeout(shared.handshake, socks5::request(&mut stream)).await??;
+            authenticated();
+            let destination = match request {
                 socks5::Request::Connect(destination) => destination,
                 socks5::Request::Associate => {
                     return super::socks_udp::serve(stream, peer.ip(), node, shared, cancellation)
@@ -140,6 +141,7 @@ pub async fn connection(
             let (request, command) =
                 timeout(shared.handshake, server.request(&mut stream)).await??;
             let account = Arc::new(node.users.connect_exact(request.user, peer.ip())?);
+            authenticated();
             let forward = async {
                 match command {
                     vmess::Command::Udp(destination) => {
@@ -225,6 +227,7 @@ pub async fn connection(
             )
             .await??;
             let account = Arc::new(node.users.connect_exact(user, peer.ip())?);
+            authenticated();
             let forward = async {
                 match request {
                     trojan::Request::Connect(destination) => {
@@ -288,6 +291,7 @@ pub async fn connection(
                 request.command != vless::Command::Udp || request.flow.is_none(),
                 "Vision uses XUDP for UDP requests"
             );
+            authenticated();
             match request.command {
                 vless::Command::Tcp => {
                     let destination = request
@@ -368,6 +372,7 @@ pub async fn connection(
             let session = uid
                 .map(|id| node.users.connect(id, peer.ip()))
                 .transpose()?;
+            authenticated();
             let mut target = timeout(
                 shared.connect,
                 node.router.connect(&node.name, peer, &destination),

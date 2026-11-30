@@ -16,7 +16,8 @@ use tokio::{
     task::JoinSet,
 };
 
-use crate::{Stream, dns::NodeResolver, protocol::quic};
+use super::IncomingStream;
+use crate::{dns::NodeResolver, protocol::quic};
 
 use super::{
     body::{self, Body, Task},
@@ -28,7 +29,7 @@ const MAX_HEADER_BYTES: u64 = 16 * 1024;
 pub(super) fn serve(
     connection: quinn::Connection,
     server: Arc<Server>,
-    output: mpsc::Sender<Stream>,
+    output: mpsc::Sender<IncomingStream>,
 ) {
     tokio::spawn(async move {
         let _ = drive(connection, server, output).await;
@@ -38,7 +39,7 @@ pub(super) fn serve(
 async fn drive(
     connection: quinn::Connection,
     server: Arc<Server>,
-    output: mpsc::Sender<Stream>,
+    output: mpsc::Sender<IncomingStream>,
 ) -> Result<()> {
     let mut driver = h3::server::builder()
         .max_field_section_size(MAX_HEADER_BYTES)
@@ -60,7 +61,7 @@ async fn drive(
                         let data = ready!(receive.poll_recv_data(cx)).map_err(io::Error::other)?;
                         Poll::Ready(Ok(data.map(|mut data| data.copy_to_bytes(data.remaining()))))
                     });
-                    let (response, mut body) = server.respond(request.map(|_| upload), output).await.into_parts();
+                    let (response, mut body) = server.respond(request.map(|_| upload), output, None).await.into_parts();
                     send.send_response(Response::from_parts(response, ())).await?;
                     while let Some(frame) = body.frame().await {
                         if let Ok(data) = frame?.into_data() {

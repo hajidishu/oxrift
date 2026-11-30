@@ -119,28 +119,26 @@ async fn serve_tcp(
                             let node = states.borrow().clone();
                             let Some(ingress) = &node.ingress else { return; };
                             let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
-                            let session_handshake = (node.anytls.is_some() || node.mieru.is_some()).then_some(handshake);
                             match accepted {
                                 Ok(Ok(Incoming::One(stream))) if node.mieru.is_some() => {
                                     let _carrier = carrier;
-                                    let handshake = session_handshake.expect("Mieru handshake permit");
                                     if let Err(error) = super::mieru::serve(node, states, shared, stream, peer, cancellation, handshake).await {
                                         log::debug!("Mieru carrier from {peer}: {error:#}");
                                     }
                                 }
                                 Ok(Ok(Incoming::One(stream))) if node.anytls.is_some() => {
                                     let _carrier = carrier;
-                                    let handshake = session_handshake.expect("AnyTLS handshake permit");
                                     if let Err(error) = super::anytls::serve(node, states, shared, stream, peer, cancellation, handshake).await {
                                         log::debug!("AnyTLS carrier from {peer}: {error:#}");
                                     }
                                 }
                                 Ok(Ok(Incoming::One(stream))) => {
-                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, carrier).await {
+                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, carrier, move || drop(handshake)).await {
                                         log::debug!("connection from {peer}: {error:#}");
                                     }
                                 }
                                 Ok(Ok(Incoming::Fallback(mut stream, target, reason))) => {
+                                    drop(handshake);
                                     let _carrier = carrier;
                                     log::debug!("REALITY fallback from {peer}: {reason:#}");
                                     if let Ok(Ok(mut remote)) = timeout(shared.connect, tokio::net::TcpStream::connect(&target)).await {
@@ -150,12 +148,23 @@ async fn serve_tcp(
                                         }
                                     }
                                 }
-                                Ok(Ok(Incoming::Multiplexed(mut streams))) => {
+                                Ok(Ok(Incoming::Multiplexed(mut streams, authenticated))) => {
                                     let _carrier = carrier;
+                                    let mut handshake = Some(handshake);
+                                    let deadline = tokio::time::sleep(shared.handshake);
+                                    tokio::pin!(deadline);
                                     let mut tasks = JoinSet::new();
                                     loop {
                                         tokio::select! {
                                             _ = cancellation.cancelled() => break,
+                                            _ = authenticated.cancelled(), if handshake.is_some() => drop(handshake.take()),
+                                            _ = &mut deadline, if handshake.is_some() => {
+                                                if !authenticated.is_cancelled() {
+                                                    log::debug!("proxy handshake timeout from {peer}");
+                                                    break;
+                                                }
+                                                drop(handshake.take());
+                                            }
                                             _ = tasks.join_next(), if !tasks.is_empty() => {}
                                             stream = streams.recv() => {
                                                 let Some(stream) = stream else { break; };
@@ -163,8 +172,15 @@ async fn serve_tcp(
                                                 let node = states.borrow().clone();
                                                 let shared = shared.clone();
                                                 let cancellation = cancellation.clone();
+                                                let authenticated = authenticated.clone();
                                                 tasks.spawn(async move {
-                                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, permit).await {
+                                                    let on_auth = move || {
+                                                        authenticated.cancel();
+                                                        if let Some(authenticate) = stream.authenticate {
+                                                            authenticate();
+                                                        }
+                                                    };
+                                                    if let Err(error) = connection(node, shared, stream.stream, peer, cancellation, permit, on_auth).await {
                                                         log::debug!("connection from {peer}: {error:#}");
                                                     }
                                                 });

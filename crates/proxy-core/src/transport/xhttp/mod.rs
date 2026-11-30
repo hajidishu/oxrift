@@ -10,7 +10,9 @@ use std::{sync::Arc, time::Duration};
 
 use proxy_config::HttpVersion;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
+use super::IncomingStream;
 use crate::Stream;
 
 pub(super) use client::Client;
@@ -21,16 +23,17 @@ pub(super) fn serve_tcp(
     version: HttpVersion,
     server: Arc<Server>,
     timeout: Duration,
-) -> mpsc::Receiver<Stream> {
+    authenticated: Arc<CancellationToken>,
+) -> mpsc::Receiver<IncomingStream> {
     let (output, streams) = mpsc::channel(32);
-    http::serve(stream, version, server, output, timeout);
+    http::serve(stream, version, server, output, timeout, authenticated);
     streams
 }
 
 pub(super) fn serve_h3(
     connection: quinn::Connection,
     server: Arc<Server>,
-) -> mpsc::Receiver<Stream> {
+) -> mpsc::Receiver<IncomingStream> {
     let (output, streams) = mpsc::channel(32);
     h3::serve(connection, server, output);
     streams
