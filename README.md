@@ -1,7 +1,3 @@
-<p align="center">
-  <img src="docs/assets/logo.png" alt="Oxrift 图标" width="128" height="128">
-</p>
-
 # Oxrift
 
 Oxrift 是一个用 Rust 编写的代理核心，面向多用户、高并发场景，关注长时间运行时的内存占用。一个进程可以同时运行本地代理、手动配置的节点和 V2Node 面板托管的节点。接入多个面板或加载多份本地配置时，各来源的用户、出站、路由和 DNS 独立管理。
