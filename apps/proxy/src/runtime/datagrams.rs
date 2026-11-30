@@ -12,7 +12,7 @@ use proxy_core::{
     users::Session,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, mpsc},
+    sync::{OwnedSemaphorePermit, mpsc, watch},
     task::JoinSet,
     time::{Instant, sleep},
 };
@@ -74,11 +74,16 @@ impl ReplaySessions {
 
 pub async fn serve(
     server: UdpServer,
-    node: Arc<NodeState>,
+    mut states: watch::Receiver<Arc<NodeState>>,
     shared: Arc<Shared>,
     shutdown: CancellationToken,
 ) {
-    let server = Arc::new(server);
+    let mut server = Arc::new(server);
+    let mut node = states.borrow_and_update().clone();
+    if let Some(current) = &node.shadowsocks {
+        server = Arc::new(server.updated(current));
+    }
+    let mut watch_open = true;
     let mut jobs = JoinSet::new();
     let mut peers = HashMap::<Association, mpsc::Sender<Packet>>::new();
     let mut replay = ReplaySessions::default();
@@ -87,7 +92,18 @@ pub async fn serve(
     tokio::pin!(prune);
     loop {
         let packet = tokio::select! {
+            biased;
             _ = shutdown.cancelled() => break,
+            changed = states.changed(), if watch_open => {
+                if changed.is_ok() {
+                    node = states.borrow_and_update().clone();
+                    let Some(current) = &node.shadowsocks else { break; };
+                    server = Arc::new(server.updated(current));
+                } else {
+                    watch_open = false;
+                }
+                continue;
+            }
             _ = &mut prune => {
                 peers.retain(|_, sender| !sender.is_closed());
                 replay.prune();
@@ -122,10 +138,11 @@ pub async fn serve(
             let _ = sender.try_send(payload);
             continue;
         }
-        if node
-            .router
-            .validate_direct_udp(&node.name, packet.peer, &packet.destination)
-            .is_err()
+        if !node.fresh()
+            || node
+                .router
+                .validate_direct_udp(&node.name, packet.peer, &packet.destination)
+                .is_err()
         {
             continue;
         }

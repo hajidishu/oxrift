@@ -1,3 +1,5 @@
+mod udp_socket;
+
 use std::{collections::HashMap, future::poll_fn, net::SocketAddr, sync::Arc};
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -8,13 +10,14 @@ use shadowsocks::{
     relay::{
         Address,
         tcprelay::{ProxyClientStream, ProxyServerStream},
-        udprelay::{ProxySocket, options::UdpSocketControlData},
+        udprelay::{ProxySocket, options::UdpSocketControlData, proxy_socket::UdpSocketType},
     },
 };
 use tokio::{
     io::{AsyncWriteExt, ReadBuf},
     net::TcpStream,
 };
+use udp_socket::SharedSocket;
 use uuid::Uuid;
 
 use crate::{
@@ -31,7 +34,7 @@ use crate::{
 pub struct Server {
     context: SharedContext,
     config: Arc<ServerConfig>,
-    users: HashMap<Vec<u8>, Uuid>,
+    users: Arc<HashMap<Vec<u8>, Uuid>>,
     multi_user: bool,
 }
 
@@ -70,7 +73,8 @@ impl PacketWindow {
 }
 
 pub struct UdpServer {
-    socket: ProxySocket<shadowsocks::net::UdpSocket>,
+    socket: SharedSocket,
+    proxy: ProxySocket<SharedSocket>,
     server: Server,
 }
 
@@ -94,12 +98,11 @@ impl ServerDatagram {
 }
 
 impl Server {
-    pub async fn bind_udp(&self) -> Result<UdpServer> {
-        let socket = ProxySocket::bind(self.context.clone(), &self.config).await?;
-        Ok(UdpServer {
-            socket,
-            server: self.clone(),
-        })
+    pub async fn bind_udp(&self, address: SocketAddr) -> Result<UdpServer> {
+        Ok(UdpServer::new(
+            SharedSocket::bind(address).await?,
+            self.clone(),
+        ))
     }
 
     pub fn new(
@@ -142,7 +145,7 @@ impl Server {
         Ok(Self {
             context: Context::new_shared(ServerType::Server),
             config: Arc::new(config),
-            users,
+            users: Arc::new(users),
             multi_user,
         })
     }
@@ -169,8 +172,26 @@ impl Server {
 }
 
 impl UdpServer {
+    fn new(socket: SharedSocket, server: Server) -> Self {
+        let proxy = ProxySocket::from_socket(
+            UdpSocketType::Server,
+            server.context.clone(),
+            &server.config,
+            socket.clone(),
+        );
+        Self {
+            socket,
+            proxy,
+            server,
+        }
+    }
+
+    pub fn updated(&self, server: &Server) -> Self {
+        Self::new(self.socket.clone(), server.clone())
+    }
+
     pub async fn recv(&self, output: &mut [u8]) -> Result<ServerDatagram> {
-        let (len, peer, target, _, control) = self.socket.recv_from_with_ctrl(output).await?;
+        let (len, peer, target, _, control) = self.proxy.recv_from_with_ctrl(output).await?;
         let uid = control
             .as_ref()
             .and_then(|control| control.user.as_ref())
@@ -202,7 +223,7 @@ impl UdpServer {
         control: &UdpSocketControlData,
         payload: &[u8],
     ) -> Result<()> {
-        self.socket
+        self.proxy
             .send_to_with_ctrl(
                 packet.peer,
                 &to_address(&packet.destination),

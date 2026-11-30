@@ -184,12 +184,17 @@ pub async fn run(prepared: Prepared) -> Result<()> {
                 .await
                 .with_context(|| format!("bind {} on {addr}", node.label))?;
             let udp = match &node.shadowsocks {
-                Some(server) => Some(
-                    server
-                        .bind_udp()
-                        .await
-                        .with_context(|| format!("bind {} UDP on {addr}", node.label))?,
-                ),
+                Some(server) => {
+                    let listeners::Bound::Tcp(tcp) = &listener else {
+                        anyhow::bail!("Shadowsocks requires a TCP and UDP listener");
+                    };
+                    Some(
+                        server
+                            .bind_udp(tcp.local_addr()?)
+                            .await
+                            .with_context(|| format!("bind {} UDP on {addr}", node.label))?,
+                    )
+                }
                 None => None,
             };
             bound.push((listener, udp, node));
@@ -203,15 +208,15 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     let shared = prepared.shared;
     let mut tasks = Vec::new();
     for (listener, udp, node) in bound {
+        let (_updates, state) = watch::channel(node);
         if let Some(udp) = udp {
             tasks.push(tokio::spawn(datagrams::serve(
                 udp,
-                node.clone(),
+                state.clone(),
                 shared.clone(),
                 shared.shutdown.child_token(),
             )));
         }
-        let (_updates, state) = watch::channel(node);
         tasks.push(tokio::spawn(listener.serve(
             state,
             shared.clone(),

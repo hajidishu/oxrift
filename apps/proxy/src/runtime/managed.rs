@@ -12,6 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, Update};
 use proxy_config::Protocol;
 use proxy_core::{
+    protocol::shadowsocks::UdpServer,
     routing::Router,
     transport::Ingress,
     users::{User, Users},
@@ -21,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     connections::{NodeState, Shared},
+    datagrams,
     listeners::{self, SocketKind},
     quic,
 };
@@ -40,6 +42,7 @@ struct Running {
     endpoint: Option<quinn::Endpoint>,
     cancellation: CancellationToken,
     task: JoinHandle<()>,
+    udp: Option<(CancellationToken, JoinHandle<()>)>,
     config: Node,
 }
 
@@ -97,6 +100,9 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
     if let Some(running) = state.running {
         running.cancellation.cancel();
         let _ = running.task.await;
+        if let Some((_, task)) = running.udp {
+            let _ = task.await;
+        }
     }
 }
 
@@ -350,6 +356,11 @@ async fn apply(
         current.addr == node.listen
             && SocketKind::for_node(&current.state.borrow()) == SocketKind::for_node(&state)
     }) {
+        let udp = if current.udp.is_none() {
+            bind_shadowsocks_udp(node.listen, &state).await?
+        } else {
+            None
+        };
         ensure!(
             current.state.borrow().quic_transport.is_some() == state.quic_transport.is_some(),
             "changing the QUIC transport type requires a different listener address or a restart"
@@ -373,30 +384,76 @@ async fn apply(
             .multiplex
             .update(node.multiplex.clone(), &state.router);
         let _ = current.state.send(Arc::new(state));
+        if let Some(udp) = udp {
+            current.udp = Some(spawn_shadowsocks_udp(
+                udp,
+                &current.state,
+                shared,
+                &current.cancellation,
+            ));
+        } else if !matches!(&node.protocol, NodeProtocol::Shadowsocks2022 { .. })
+            && let Some((stop, task)) = current.udp.take()
+        {
+            stop.cancel();
+            let _ = task.await;
+        }
         current.config = node;
         return Ok(());
     }
     let listener = listeners::Bound::bind(node.listen, &state)
         .await
         .with_context(|| format!("bind {}", node.listen))?;
+    let udp = bind_shadowsocks_udp(node.listen, &state).await?;
     let endpoint = listener.endpoint();
     state
         .multiplex
         .update(node.multiplex.clone(), &state.router);
     let (updates, rx) = watch::channel(Arc::new(state));
     let cancellation = shared.shutdown.child_token();
+    let udp = udp.map(|server| spawn_shadowsocks_udp(server, &updates, shared, &cancellation));
     let task = tokio::spawn(listener.serve(rx, shared.clone(), cancellation.clone()));
     if let Some(previous) = running.replace(Running {
         addr: node.listen,
         state: updates,
         endpoint,
         task,
+        udp,
         cancellation,
         config: node,
     }) {
         previous.cancellation.cancel();
     }
     Ok(())
+}
+
+async fn bind_shadowsocks_udp(
+    address: std::net::SocketAddr,
+    state: &NodeState,
+) -> Result<Option<UdpServer>> {
+    match &state.shadowsocks {
+        Some(server) => {
+            Ok(Some(server.bind_udp(address).await.with_context(|| {
+                format!("bind {} UDP on {address}", state.label)
+            })?))
+        }
+        None => Ok(None),
+    }
+}
+
+fn spawn_shadowsocks_udp(
+    server: UdpServer,
+    states: &watch::Sender<Arc<NodeState>>,
+    shared: &Arc<Shared>,
+    cancellation: &CancellationToken,
+) -> (CancellationToken, JoinHandle<()>) {
+    let stop = cancellation.child_token();
+    let task = tokio::spawn(datagrams::serve(
+        server,
+        states.subscribe(),
+        shared.clone(),
+        stop.clone(),
+    ));
+    (stop, task)
 }
 
 async fn report_loop(
