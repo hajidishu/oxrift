@@ -22,7 +22,7 @@ pub(super) struct Body {
     raw: bool,
     datagrams: bool,
     read: Input,
-    length: [u8; 2 + TAG],
+    length: [u8; 2],
     length_read: usize,
     size: Option<(usize, usize)>,
     clear_size: usize,
@@ -134,7 +134,7 @@ impl Body {
             raw: header.options & CHUNK == 0,
             datagrams: header.udp,
             read: Input::default(),
-            length: [0; 2 + TAG],
+            length: [0; 2],
             length_read: 0,
             size: None,
             clear_size: 0,
@@ -149,17 +149,16 @@ impl Body {
 
     fn next_chunk(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.size.is_none() {
-            let count = self.reader.header_size();
             if !ready!(read_exact(
                 &mut self.stream,
                 cx,
-                &mut self.length[..count],
+                &mut self.length,
                 &mut self.length_read
             ))? {
                 self.eof = true;
                 return Poll::Ready(Ok(()));
             }
-            self.size = Some(self.reader.read_size(&mut self.length[..count])?);
+            self.size = Some(self.reader.read_size(self.length)?);
         }
         let (length, padding) = self.size.expect("VMess chunk length");
         // Present datagrams through the same length-prefixed stream API as VLESS UDP.

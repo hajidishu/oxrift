@@ -26,7 +26,7 @@ const REPLAY_CAPACITY: usize = 1_048_576;
 pub(super) const CHUNK: u8 = 1;
 pub(super) const MASK: u8 = 4;
 pub(super) const PADDING: u8 = 8;
-pub(super) const AUTH_LENGTH: u8 = 16;
+const AUTH_LENGTH: u8 = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -199,6 +199,11 @@ async fn decode(bytes: &[u8]) -> Result<(Header, Command)> {
     };
     let cipher = Cipher::decode(bytes[35] & 15)?;
     let mut options = bytes[34];
+    // The experiment reuses an AEAD key and nonce sequence in both directions.
+    ensure!(
+        options & AUTH_LENGTH == 0,
+        "VMess AuthenticatedLength is unsupported"
+    );
     let udp = bytes[37] == 2;
     if cipher == Cipher::Zero {
         options = 0;
@@ -206,10 +211,6 @@ async fn decode(bytes: &[u8]) -> Result<(Header, Command)> {
     ensure!(
         options & PADDING == 0 || options & MASK != 0,
         "VMess padding requires masking"
-    );
-    ensure!(
-        options & AUTH_LENGTH == 0 || matches!(cipher, Cipher::Aes128Gcm | Cipher::Chacha20),
-        "VMess authenticated length requires a body cipher"
     );
     ensure!(
         options & CHUNK != 0 || !udp && matches!(cipher, Cipher::None | Cipher::Zero),

@@ -25,6 +25,8 @@ user_sets:
 
 `user_set` 必填。每个用户填写唯一的 `uuid`。客户端使用 VMess AEAD，部分客户端的配置项为 `alterId: 0` 或 `alter_id: 0`。
 
+使用 Xray 客户端时，从 `experiments` 移除 `AuthenticatedLength`。
+
 | 字段 | 配置文档 |
 | --- | --- |
 | `transport` | 示例使用 [RAW](../transports/raw.md)，可选类型见[传输配置](../transports/README.md)。 |
