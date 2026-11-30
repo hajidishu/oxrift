@@ -41,6 +41,8 @@ local_nodes_file: "./local-nodes.yaml"
 
 [VMess](../inbounds/vmess.md) 使用面板用户的 UUID，通过 VMess AEAD 认证。[Trojan](../inbounds/trojan.md) 使用订阅中的用户 UUID 作为密码。
 
+普通 VLESS 和 VMess 节点可通过面板下发的 `oxrift_multiplex` 接受 [sing-mux](../multiplex.md#v2node-托管节点)。
+
 VLESS Encryption 在面板的节点设置中启用。加密模式、票据有效期、服务端填充和私钥随节点配置下发。客户端使用面板订阅中的配对参数。
 
 ## 路由

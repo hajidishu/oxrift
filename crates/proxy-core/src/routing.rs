@@ -4,7 +4,8 @@ use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 use proxy_config::{
-    Outbound, Protocol, Routing, Security, Transport, VlessFlow, VlessPacketEncoding,
+    MultiplexOutbound, Outbound, Protocol, Routing, Security, Transport, VlessFlow,
+    VlessPacketEncoding,
 };
 use uuid::Uuid;
 
@@ -32,7 +33,7 @@ enum RouteOutbound {
     Vless(Arc<VlessOutbound>),
     Anytls(Box<anytls::Client>),
     Trojan(Box<TrojanOutbound>),
-    Vmess(Box<VmessOutbound>),
+    Vmess(Arc<VmessOutbound>),
     Shadowsocks(Box<shadowsocks::Client>),
     Quic(Box<quic::Client>),
 }
@@ -43,9 +44,22 @@ struct VmessOutbound {
     uuid: Uuid,
     cipher: vmess::Cipher,
     transport: Egress,
+    multiplex: Option<mux::Pool>,
 }
 
 impl VmessOutbound {
+    async fn tcp(self: &Arc<Self>, target: &Destination) -> Result<Stream> {
+        if let Some(pool) = &self.multiplex {
+            let outbound = self.clone();
+            return pool
+                .connect(target, async move {
+                    outbound.open(&mux::service(), false).await
+                })
+                .await;
+        }
+        self.open(target, false).await
+    }
+
     async fn open(&self, target: &Destination, udp: bool) -> Result<Stream> {
         let stream = self.transport.connect(&self.server, self.port).await?;
         vmess::connect(stream, self.uuid, target, self.cipher, udp).await
@@ -170,7 +184,7 @@ impl Router {
             RouteOutbound::Vless(outbound) => outbound.tcp(target).await,
             RouteOutbound::Anytls(client) => client.connect(target).await,
             RouteOutbound::Trojan(outbound) => outbound.open(target, false).await,
-            RouteOutbound::Vmess(outbound) => outbound.open(target, false).await,
+            RouteOutbound::Vmess(outbound) => outbound.tcp(target).await,
         }
     }
 
@@ -279,8 +293,9 @@ impl RouteOutbound {
     fn new(config: Outbound, base: &Path) -> Result<Self> {
         proxy_config::validate_layers(&config.transport, &config.security)?;
         ensure!(
-            config.protocol == Protocol::Vless || config.multiplex.is_none(),
-            "multiplex requires VLESS"
+            matches!(config.protocol, Protocol::Vless | Protocol::Vmess)
+                || config.multiplex.is_none(),
+            "multiplex requires VLESS or VMess"
         );
         ensure!(
             !matches!(config.transport, Transport::Quic)
@@ -397,12 +412,14 @@ impl RouteOutbound {
                     .context("invalid VMess UUID")?;
                 let cipher = vmess::Cipher::named(config.cipher.as_deref().unwrap_or("auto"))?;
                 let transport = Egress::new(config.transport, &config.security, &server, base)?;
-                Ok(Self::Vmess(Box::new(VmessOutbound {
+                let multiplex = multiplex_pool(config.multiplex.as_ref())?;
+                Ok(Self::Vmess(Arc::new(VmessOutbound {
                     server,
                     port,
                     uuid,
                     cipher,
                     transport,
+                    multiplex,
                 })))
             }
             Protocol::Trojan => {
@@ -501,12 +518,7 @@ impl RouteOutbound {
                 let xudp_ids = (packet_encoding == VlessPacketEncoding::Xudp)
                     .then(vless::xudp::SessionIds::new)
                     .transpose()?;
-                let multiplex = config
-                    .multiplex
-                    .as_ref()
-                    .filter(|settings| settings.enabled)
-                    .map(mux::Pool::new)
-                    .transpose()?;
+                let multiplex = multiplex_pool(config.multiplex.as_ref())?;
                 ensure!(
                     multiplex.is_none() || config.flow.is_none(),
                     "multiplex requires a VLESS account without Vision"
@@ -524,6 +536,13 @@ impl RouteOutbound {
             }
         }
     }
+}
+
+fn multiplex_pool(settings: Option<&MultiplexOutbound>) -> Result<Option<mux::Pool>> {
+    settings
+        .filter(|settings| settings.enabled)
+        .map(mux::Pool::new)
+        .transpose()
 }
 
 fn quic_outbound(config: Outbound, base: &Path) -> Result<quic::Client> {

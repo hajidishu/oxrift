@@ -10,7 +10,8 @@ use std::{
 
 use anyhow::Result;
 use proxy_config::{
-    Outbound, Routing, Transport, TuicInbound, vless_encryption::EncryptionProfile,
+    MultiplexInbound, Outbound, Routing, Transport, TuicInbound,
+    vless_encryption::EncryptionProfile,
 };
 use proxy_core::users::UserSpec;
 
@@ -27,6 +28,7 @@ pub struct Node {
     pub transport: Transport,
     pub security: NodeSecurity,
     pub protocol: NodeProtocol,
+    pub multiplex: Option<MultiplexInbound>,
     pub routing: Option<RoutingPolicy>,
     pub pull_interval: Duration,
     pub push_interval: Duration,

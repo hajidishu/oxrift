@@ -341,10 +341,13 @@ fn prepare_local(
     state.mieru = mieru;
     state.vless_encryption = vless_encryption;
     if let Some(settings) = &spec.multiplex {
-        ensure!(spec.protocol == Protocol::Vless, "multiplex requires VLESS");
+        ensure!(
+            matches!(spec.protocol, Protocol::Vless | Protocol::Vmess),
+            "multiplex requires VLESS or VMess"
+        );
         settings.stream_limit()?;
     }
-    state.multiplex = spec.multiplex;
+    state.multiplex.update(spec.multiplex, &state.router);
     Ok(state)
 }
 

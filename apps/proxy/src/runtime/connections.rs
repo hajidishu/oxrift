@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use proxy_config::{MultiplexInbound, Protocol, VlessFlow};
+use proxy_config::{Protocol, VlessFlow};
 use proxy_core::{
     Stream,
     protocol::{mux, shadowsocks, socks5, trojan, vless, vmess},
@@ -48,7 +48,7 @@ pub struct NodeState {
     pub shadowsocks: Option<shadowsocks::Server>,
     pub vless_encryption: Option<Arc<vless::encryption::Server>>,
     pub vless_flow: Option<VlessFlow>,
-    pub(super) multiplex: Option<MultiplexInbound>,
+    pub(super) multiplex: super::multiplex::Policy,
     pub(super) xudp: Arc<super::xudp::Registry>,
     pub staleness: Option<(Arc<Mutex<Instant>>, Duration)>,
 }
@@ -82,7 +82,7 @@ impl NodeState {
             shadowsocks: None,
             vless_encryption: None,
             vless_flow: None,
-            multiplex: None,
+            multiplex: Default::default(),
             xudp: Default::default(),
             staleness: None,
         }
@@ -160,6 +160,23 @@ pub async fn connection(
                         .await?;
                     }
                     vmess::Command::Tcp(destination) => {
+                        if mux::is_service(&destination) {
+                            let settings = node
+                                .multiplex
+                                .current()
+                                .context("sing-mux is disabled on this listener")?;
+                            let stream = request.accept(stream).await?;
+                            return super::multiplex::serve(
+                                stream,
+                                &node,
+                                &shared,
+                                account.clone(),
+                                &settings.config,
+                                peer,
+                                &cancellation,
+                            )
+                            .await;
+                        }
                         let mut target = timeout(
                             shared.connect,
                             node.router.connect(&node.name, peer, &destination),
@@ -283,18 +300,17 @@ pub async fn connection(
                         );
                         let settings = node
                             .multiplex
-                            .as_ref()
-                            .filter(|settings| settings.enabled)
+                            .current()
                             .context("sing-mux is disabled on this listener")?;
                         vless::write_response(&mut stream).await?;
                         return super::multiplex::serve(
                             stream,
                             &node,
                             &shared,
-                            session,
-                            settings,
+                            Arc::new(session),
+                            &settings.config,
                             peer,
-                            cancellation,
+                            &cancellation,
                         )
                         .await;
                     }

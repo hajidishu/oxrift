@@ -1,8 +1,11 @@
-use std::{net::SocketAddr, sync::Arc};
+use std::{
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::Result;
 use proxy_config::MultiplexInbound;
-use proxy_core::{Stream, protocol::mux, relay, users::Session};
+use proxy_core::{Stream, protocol::mux, relay, routing::Router, users::Session};
 use tokio::{
     sync::Semaphore,
     task::JoinSet,
@@ -12,14 +15,40 @@ use tokio_util::sync::CancellationToken;
 
 use super::connections::{NodeState, Shared};
 
+#[derive(Clone, Default)]
+pub(super) struct Policy(Arc<Mutex<Option<Arc<Snapshot>>>>);
+
+pub(super) struct Snapshot {
+    pub(super) config: MultiplexInbound,
+    router: Arc<Router>,
+    limit: usize,
+}
+
+impl Policy {
+    pub(super) fn current(&self) -> Option<Arc<Snapshot>> {
+        self.0.lock().expect("mux policy lock poisoned").clone()
+    }
+
+    pub(super) fn update(&self, settings: Option<MultiplexInbound>, router: &Arc<Router>) {
+        let snapshot = settings.filter(|settings| settings.enabled).map(|config| {
+            Arc::new(Snapshot {
+                limit: config.stream_limit().expect("validated mux settings"),
+                config,
+                router: router.clone(),
+            })
+        });
+        *self.0.lock().expect("mux policy lock poisoned") = snapshot;
+    }
+}
+
 pub(super) async fn serve(
     stream: Stream,
     node: &Arc<NodeState>,
     shared: &Arc<Shared>,
-    account: Session,
+    account: Arc<Session>,
     settings: &MultiplexInbound,
     peer: SocketAddr,
-    cancellation: CancellationToken,
+    cancellation: &CancellationToken,
 ) -> Result<()> {
     let mut incoming = tokio::select! {
         result = timeout(shared.handshake, mux::accept(stream, settings)) => result??,
@@ -28,7 +57,6 @@ pub(super) async fn serve(
     };
     let limit = settings.stream_limit()?;
     let slots = Arc::new(Semaphore::new(limit));
-    let account = Arc::new(account);
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
@@ -45,14 +73,24 @@ pub(super) async fn serve(
                 if !node.fresh() {
                     return Ok(());
                 }
+                let Some(policy) = node.multiplex.current() else {
+                    continue;
+                };
+                if limit - slots.available_permits() >= policy.limit
+                    || !incoming.permits(&policy.config)
+                {
+                    continue;
+                }
                 let (Ok(slot), Ok(permit)) = (
                     slots.clone().try_acquire_owned(),
                     shared.permits.clone().try_acquire_owned(),
-                ) else { continue; };
+                ) else {
+                    continue;
+                };
                 let (node, shared, account) = (node.clone(), shared.clone(), account.clone());
                 tasks.spawn(async move {
                     let (_slot, _permit) = (slot, permit);
-                    forward(stream, &node, &shared, &account, peer).await
+                    forward(stream, &node.name, &policy.router, &shared, &account, peer).await
                 });
             }
         }
@@ -61,18 +99,15 @@ pub(super) async fn serve(
 
 async fn forward(
     mut stream: Stream,
-    node: &NodeState,
+    inbound: &str,
+    router: &Router,
     shared: &Shared,
     account: &Session,
     peer: SocketAddr,
 ) -> Result<()> {
     let target = async {
         let destination = timeout(shared.handshake, mux::read_target(&mut stream)).await??;
-        timeout(
-            shared.connect,
-            node.router.connect(&node.name, peer, &destination),
-        )
-        .await?
+        timeout(shared.connect, router.connect(inbound, peer, &destination)).await?
     }
     .await;
     let mut target = match target {

@@ -319,7 +319,7 @@ async fn apply(
             .context("managed Vision requires RAW with TLS or REALITY")?
             .enable_vision()?;
     }
-    let state = Arc::new(NodeState {
+    let mut state = NodeState {
         name: binding.name.clone(),
         protocol,
         ingress,
@@ -334,10 +334,10 @@ async fn apply(
         shadowsocks,
         vless_encryption,
         vless_flow,
-        multiplex: None,
+        multiplex: Default::default(),
         xudp: Default::default(),
         staleness: Some((last_sync.clone(), binding.max_staleness)),
-    });
+    };
     if let Some(current) = running.as_mut().filter(|current| {
         let udp_mieru = |node: &NodeState| {
             node.mieru
@@ -367,7 +367,11 @@ async fn apply(
             );
             endpoint.set_server_config(Some(proposed.config.clone()));
         }
-        let _ = current.state.send(state);
+        state.multiplex = current.state.borrow().multiplex.clone();
+        state
+            .multiplex
+            .update(node.multiplex.clone(), &state.router);
+        let _ = current.state.send(Arc::new(state));
         current.config = node;
         return Ok(());
     }
@@ -375,7 +379,10 @@ async fn apply(
         .await
         .with_context(|| format!("bind {}", node.listen))?;
     let endpoint = listener.endpoint();
-    let (updates, rx) = watch::channel(state);
+    state
+        .multiplex
+        .update(node.multiplex.clone(), &state.router);
+    let (updates, rx) = watch::channel(Arc::new(state));
     let cancellation = shared.shutdown.child_token();
     let task = tokio::spawn(listener.serve(rx, shared.clone(), cancellation.clone()));
     if let Some(previous) = running.replace(Running {

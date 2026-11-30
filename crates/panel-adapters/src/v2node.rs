@@ -7,8 +7,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use proxy_config::Transport;
 use proxy_config::vless_encryption::EncryptionProfile;
+use proxy_config::{MultiplexInbound, Transport};
 use proxy_core::users::UserSpec;
 use reqwest::{Client, Method, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -265,6 +265,7 @@ struct NodeResponse {
     routes: Vec<Value>,
     #[serde(default, deserialize_with = "routing::deserialize")]
     oxrift_routing: Option<RoutingPolicy>,
+    oxrift_multiplex: Option<MultiplexInbound>,
     base_config: BaseConfig,
 }
 
@@ -585,6 +586,13 @@ impl NodeResponse {
                 || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::None),
             "Shadowsocks uses its native transport and encryption"
         );
+        if let Some(settings) = &self.oxrift_multiplex {
+            ensure!(
+                matches!(protocol, NodeProtocol::Vless { .. } | NodeProtocol::Vmess),
+                "oxrift_multiplex requires VLESS or VMess"
+            );
+            settings.stream_limit().context("oxrift_multiplex")?;
+        }
         Ok(Node {
             listen: SocketAddr::new(
                 self.listen_ip
@@ -598,6 +606,7 @@ impl NodeResponse {
             transport,
             security,
             protocol,
+            multiplex: self.oxrift_multiplex,
             routing: self.oxrift_routing,
             pull_interval: Duration::from_secs(self.base_config.pull_interval),
             push_interval: Duration::from_secs(self.base_config.push_interval),

@@ -42,10 +42,16 @@ pub(crate) fn service() -> Destination {
 
 pub struct Incoming {
     streams: mpsc::Receiver<Stream>,
+    protocol: MultiplexProtocol,
+    padded: bool,
     _driver: DropGuard,
 }
 
 impl Incoming {
+    pub fn permits(&self, settings: &MultiplexInbound) -> bool {
+        settings.protocols().contains(&self.protocol) && (self.padded || !settings.require_padding)
+    }
+
     pub async fn next(&mut self) -> Option<Stream> {
         self.streams.recv().await
     }
@@ -92,6 +98,8 @@ pub async fn accept(mut stream: Stream, settings: &MultiplexInbound) -> Result<I
     });
     Ok(Incoming {
         streams,
+        protocol,
+        padded,
         _driver: cancel.drop_guard(),
     })
 }

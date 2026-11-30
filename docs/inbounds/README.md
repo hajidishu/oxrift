@@ -16,7 +16,7 @@ inbounds:
 | `user_set` | 手动节点使用，引用同一文件中的用户集合。是否必填由协议决定。 |
 | `transport` | 可选。选择[传输方式](../transports/README.md)，默认 RAW (TCP)。使用内建传输的协议沿用其协议页说明。 |
 | `security` | 可选。选择[安全方式](../security/README.md)。需要 TLS 或 REALITY 的场景应显式填写。 |
-| `multiplex` | 可选。在普通 VLESS 入站接受 [sing-mux](../multiplex.md#服务端)。 |
+| `multiplex` | 可选。在普通 VLESS 或 VMess 入站接受 [sing-mux](../multiplex.md#服务端)。 |
 
 ## 手动节点
 
