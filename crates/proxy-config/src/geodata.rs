@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeoData {
     pub geosite: Option<GeoSource>,
@@ -10,7 +10,7 @@ pub struct GeoData {
     pub refresh_interval: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum GeoSource {
     File { file: PathBuf },

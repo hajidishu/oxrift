@@ -71,9 +71,23 @@ routing:
 
 同一节点可以同时绑定原版 v2node 使用的 Xray 规则，两个后端各自拉取匹配的格式。无路由绑定时默认直连。策略刷新成功后用于新的转发连接，刷新失败时继续使用上一份有效策略。遇到 HTTP 409 时检查节点是否绑定了恰好一份 Oxrift 策略。
 
-支持 Geo 路由的面板可在 Oxrift 策略的 `routing.rules[].match` 下填写 `geosite`、`geoip`、`source_geoip`。新版配置下，托管节点的 Geo 数据源也由所属面板提供，需要面板接口支持。策略引用缺失分类时，节点继续使用上一份有效策略。
+## Geo 路由
 
-Oxrift 在节点配置请求声明 `geodata_format=oxrift-v1`。面板根据该能力下发包含 Geo 条件的策略。Geo 条件参与规则的命中判断，旧版后端需要使用与其支持范围相符的策略。
+节点配置请求带有 `geodata_format=oxrift-v2`。支持该格式的面板在 `oxrift_routing` 中下发 `geodata`，与 `outbounds`、`routing` 和 `dns` 同级。下面的片段配置 GeoSite 数据源。
+
+```yaml
+geodata:
+  geosite:
+    url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+  refresh_interval: "24h"
+```
+
+| 策略字段 | 配置文档 |
+| --- | --- |
+| `geodata` | [Geo 数据源](../geodata.md)，面板填写 URL，可选 `sha256`。 |
+| `routing.rules[].match` | [Geo 分类匹配](../geodata.md)，填写 `geosite`、`geoip` 或 `source_geoip`。 |
+
+节点分别缓存各自的数据源。只有成功加载数据源并校验路由后才会切换策略。面板需要支持下发数据源才能为节点使用 Geo 规则。
 
 ## DNS
 

@@ -77,7 +77,7 @@ impl V2Node {
             request = request.query(&[
                 ("routing_format", "oxrift-v1"),
                 ("dns_format", "oxrift-v1"),
-                ("geodata_format", "oxrift-v1"),
+                ("geodata_format", "oxrift-v2"),
             ]);
         }
         if let Some(tag) = etag {

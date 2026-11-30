@@ -83,8 +83,11 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                 let max_staleness =
                     duration(&binding.max_user_staleness, Duration::from_secs(30 * 60))?;
                 for id in binding.node_ids {
+                    let name = format!("v2node/{name}/{id}");
+                    let geo_cache = geodata::cache_directory(path, "remote", &name);
                     panels.push(managed::Binding {
-                        name: format!("v2node/{name}/{id}"),
+                        name,
+                        geo_cache,
                         adapter: panel.clone(),
                         id,
                         max_staleness,

@@ -1,12 +1,15 @@
+mod policy;
+
 use std::{
     collections::{BTreeMap, HashSet},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, RoutingPolicy, Update};
+use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, Update};
 use proxy_config::Protocol;
 use proxy_core::{
     routing::Router,
@@ -24,6 +27,7 @@ use super::{
 #[derive(Clone)]
 pub struct Binding {
     pub name: String,
+    pub geo_cache: PathBuf,
     pub adapter: Arc<dyn Panel>,
     pub id: u64,
     pub max_staleness: Duration,
@@ -38,20 +42,27 @@ struct Running {
     config: Node,
 }
 
+#[derive(Default)]
+struct SyncState {
+    node_tag: Option<String>,
+    user_tag: Option<String>,
+    running: Option<Running>,
+    geodata: policy::Geodata,
+}
+
 pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
     let users = Arc::new(Users::managed());
     let last_sync = Arc::new(Mutex::new(Instant::now()));
     let unconfirmed = Arc::new(Mutex::new(HashSet::new()));
-    let mut node_tag = None;
-    let mut user_tag = None;
-    let mut running = None;
+    let mut state = SyncState::default();
     let mut push = None;
     let mut pull_interval = Duration::from_secs(5);
     loop {
         let update = tokio::select! {
             _ = shared.shutdown.cancelled() => break,
-            result = sync(&binding, &shared, &users, &last_sync, &mut node_tag, &mut user_tag, &mut running) => result
+            result = sync(&binding, &shared, &users, &last_sync, &mut state) => result
         };
+        state.geodata.release_unused();
         match update {
             Ok(Some((pull, report, threshold))) => {
                 pull_interval = pull;
@@ -81,7 +92,8 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
     if let Some((stop, task)) = push {
         stop_reporter(stop, task).await;
     }
-    if let Some(running) = running {
+    state.geodata.stop().await;
+    if let Some(running) = state.running {
         running.cancellation.cancel();
         let _ = running.task.await;
     }
@@ -97,10 +109,14 @@ async fn sync(
     shared: &Arc<Shared>,
     users: &Arc<Users>,
     last_sync: &Arc<Mutex<Instant>>,
-    node_tag: &mut Option<String>,
-    user_tag: &mut Option<String>,
-    running: &mut Option<Running>,
+    state: &mut SyncState,
 ) -> Result<Option<(Duration, Duration, u64)>> {
+    let SyncState {
+        node_tag,
+        user_tag,
+        running,
+        geodata,
+    } = state;
     let (node, user_update) = tokio::join!(
         binding.adapter.node(binding.id, node_tag.as_deref()),
         binding.adapter.users(binding.id, user_tag.as_deref())
@@ -130,20 +146,13 @@ async fn sync(
                     node.push_interval,
                     node.report_min_bytes,
                 );
-                let router = match node.routing.take() {
-                    Some(policy) => compile_policy(policy).await?,
-                    None => Router::direct(Default::default()),
-                };
-                apply(
-                    binding,
-                    shared,
-                    users,
-                    last_sync,
-                    running,
-                    node,
-                    Arc::new(router),
-                )
-                .await?;
+                let (router, geo_change) = geodata
+                    .prepare(node.routing.take(), &binding.geo_cache)
+                    .await?;
+                apply(binding, shared, users, last_sync, running, node, router).await?;
+                if let Some(change) = geo_change {
+                    geodata.activate(change, &shared.shutdown).await;
+                }
                 *node_tag = etag;
                 Ok(Some(intervals))
             }
@@ -176,21 +185,6 @@ async fn sync(
         eprintln!("{}: user synchronization: {error:#}", binding.name);
     }
     node_result
-}
-
-async fn compile_policy(policy: RoutingPolicy) -> Result<Router> {
-    tokio::task::spawn_blocking(move || {
-        let base = std::path::Path::new(".");
-        Router::with_dns(
-            Some(policy.routing),
-            policy.outbounds,
-            policy.dns,
-            base,
-            &Arc::default(),
-        )
-        .context("invalid assigned routing and DNS policy")
-    })
-    .await?
 }
 
 async fn apply(

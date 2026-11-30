@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::Result;
 use proxy_config::{
-    Dns, MultiplexInbound, Outbound, Routing, Transport, TuicInbound,
+    Dns, GeoData, MultiplexInbound, Outbound, Routing, Transport, TuicInbound,
     vless_encryption::EncryptionProfile,
 };
 use proxy_core::users::UserSpec;
@@ -40,6 +40,7 @@ pub struct RoutingPolicy {
     pub outbounds: BTreeMap<String, Outbound>,
     pub routing: Routing,
     pub dns: Option<Dns>,
+    pub geodata: Option<GeoData>,
 }
 
 #[derive(Clone)]

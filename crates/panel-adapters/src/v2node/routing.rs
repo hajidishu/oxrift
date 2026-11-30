@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
-use proxy_config::{Dns, Hysteria2Obfs, Outbound, Routing, SecretValue, Security};
+use proxy_config::{
+    Dns, GeoData, GeoSource, Hysteria2Obfs, Outbound, Routing, SecretValue, Security,
+};
 use serde::{Deserialize, Deserializer, de};
 
 use crate::RoutingPolicy;
@@ -12,12 +14,16 @@ struct NativeRouting {
     schema_version: u32,
     outbounds: BTreeMap<String, Outbound>,
     routing: Routing,
-    #[serde(default, deserialize_with = "present_dns")]
+    #[serde(default, deserialize_with = "present")]
     dns: Option<Dns>,
+    #[serde(default, deserialize_with = "present")]
+    geodata: Option<GeoData>,
 }
 
-fn present_dns<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Dns>, D::Error> {
-    Dns::deserialize(deserializer).map(Some)
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Option<RoutingPolicy>, D::Error>
@@ -47,10 +53,19 @@ fn ensure_native_policy(policy: NativeRouting) -> Result<RoutingPolicy> {
             "oxrift_routing outbounds must use literal credentials and no local certificate files"
         );
     }
+    if let Some(geodata) = &policy.geodata {
+        for source in [&geodata.geosite, &geodata.geoip].into_iter().flatten() {
+            ensure!(
+                matches!(source, GeoSource::Remote { .. }),
+                "oxrift_routing geodata requires URLs"
+            );
+        }
+    }
     Ok(RoutingPolicy {
         outbounds: policy.outbounds,
         routing: policy.routing,
         dns: policy.dns,
+        geodata: policy.geodata,
     })
 }
 
