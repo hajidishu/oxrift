@@ -51,6 +51,10 @@ VLESS Encryption 在面板的节点设置中启用。加密模式、票据有效
 
 同一节点可以同时绑定原版 v2node 使用的 Xray 规则，两个后端各自拉取匹配的格式。无路由绑定时默认直连。策略刷新成功后用于新的转发连接，刷新失败时继续使用上一份有效策略。遇到 HTTP 409 时检查节点是否绑定了恰好一份 Oxrift 策略。
 
+支持 Geo 路由的面板可在 Oxrift 策略的 `routing.rules[].match` 下填写 `geosite`、`geoip`、`source_geoip`。文件或下载地址由节点本机的 [Geo 数据源](../geodata.md) 提供。策略引用缺失分类时，节点继续使用上一份有效策略。
+
+Oxrift 在节点配置请求声明 `geodata_format=oxrift-v1`。面板根据该能力下发包含 Geo 条件的策略。Geo 条件参与规则的命中判断，旧版后端需要使用与其支持范围相符的策略。
+
 ## DNS
 
 在面板的 Oxrift 路由策略中，把 `dns` 写在 `routing` 和 `outbounds` 同一级。字段同 [DNS 配置](../dns.md)。

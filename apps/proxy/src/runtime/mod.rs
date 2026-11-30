@@ -419,6 +419,12 @@ pub async fn run(prepared: Prepared) -> Result<()> {
             prepared.shared.shutdown.child_token(),
         )));
     }
+    if !prepared.panels.is_empty() && prepared.shared.geodata.configured() {
+        tasks.push(tokio::spawn(geodata::release_unused(
+            Arc::clone(&prepared.shared.geodata),
+            prepared.shared.shutdown.clone(),
+        )));
+    }
     for binding in prepared.panels {
         tasks.push(tokio::spawn(managed::run(binding, prepared.shared.clone())));
     }

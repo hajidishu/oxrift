@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, Update};
+use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, RoutingPolicy, Update};
 use proxy_config::Protocol;
 use proxy_core::{
     routing::Router,
@@ -131,22 +131,7 @@ async fn sync(
                     node.report_min_bytes,
                 );
                 let router = match node.routing.take() {
-                    Some(policy) if policy.dns.is_some() => Router::with_dns(
-                        Some(policy.routing),
-                        policy.outbounds,
-                        policy.dns,
-                        std::path::Path::new("."),
-                        &shared.geodata,
-                    )
-                    .context("invalid assigned routing and DNS policy")?,
-                    Some(policy) => Router::new(
-                        Some(policy.routing),
-                        policy.outbounds,
-                        std::path::Path::new("."),
-                        shared.default_resolver.clone(),
-                        &shared.geodata,
-                    )
-                    .context("invalid assigned routing policy")?,
+                    Some(policy) => compile_policy(policy, shared).await?,
                     None => Router::direct(shared.default_resolver.clone()),
                 };
                 apply(
@@ -191,6 +176,22 @@ async fn sync(
         eprintln!("{}: user synchronization: {error:#}", binding.name);
     }
     node_result
+}
+
+async fn compile_policy(policy: RoutingPolicy, shared: &Shared) -> Result<Router> {
+    let resolver = shared.default_resolver.clone();
+    let geodata = Arc::clone(&shared.geodata);
+    tokio::task::spawn_blocking(move || {
+        let base = std::path::Path::new(".");
+        let routes = Some(policy.routing);
+        match policy.dns {
+            Some(dns) => Router::with_dns(routes, policy.outbounds, Some(dns), base, &geodata)
+                .context("invalid assigned routing and DNS policy"),
+            None => Router::new(routes, policy.outbounds, base, resolver, &geodata)
+                .context("invalid assigned routing policy"),
+        }
+    })
+    .await?
 }
 
 async fn apply(

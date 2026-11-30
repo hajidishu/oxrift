@@ -74,8 +74,11 @@ impl V2Node {
     ) -> Result<Update<T>> {
         let mut request = self.request(id, Method::GET, path)?;
         if path == CONFIG {
-            request =
-                request.query(&[("routing_format", "oxrift-v1"), ("dns_format", "oxrift-v1")]);
+            request = request.query(&[
+                ("routing_format", "oxrift-v1"),
+                ("dns_format", "oxrift-v1"),
+                ("geodata_format", "oxrift-v1"),
+            ]);
         }
         if let Some(tag) = etag {
             request = request.header(header::IF_NONE_MATCH, tag);

@@ -80,6 +80,27 @@ struct State {
 }
 
 impl GeoData {
+    pub fn configured(&self) -> bool {
+        !self
+            .databases
+            .lock()
+            .expect("geodata lock poisoned")
+            .files
+            .is_empty()
+    }
+
+    pub fn release_unused(&self) {
+        if let Ok(mut state) = self.databases.try_lock()
+            && state
+                .references
+                .values()
+                .any(|handle| handle.strong_count() == 0)
+        {
+            let matchers = self.live_matchers(&mut state);
+            self.current.store(Arc::new(Snapshot(matchers)));
+        }
+    }
+
     pub(super) fn snapshot(&self) -> arc_swap::Guard<Arc<Snapshot>> {
         self.current.load()
     }

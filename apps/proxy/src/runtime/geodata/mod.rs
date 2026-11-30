@@ -157,3 +157,12 @@ impl Refresh {
         }
     }
 }
+
+pub(super) async fn release_unused(data: Arc<GeoData>, shutdown: CancellationToken) {
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(60)) => data.release_unused(),
+        }
+    }
+}
