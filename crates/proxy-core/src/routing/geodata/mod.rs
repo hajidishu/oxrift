@@ -4,6 +4,7 @@ mod ips;
 
 use std::{
     collections::BTreeMap,
+    fmt,
     net::IpAddr,
     sync::{Arc, Mutex, Weak},
 };
@@ -15,7 +16,7 @@ pub use dat::{Database, MAX_DATABASE_BYTES};
 use domains::Domains;
 use ips::Ips;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Site,
     Ip,
@@ -29,6 +30,25 @@ impl Kind {
         }
     }
 }
+
+#[derive(Debug)]
+pub struct MissingCategory {
+    pub kind: Kind,
+    code: String,
+}
+
+impl fmt::Display for MissingCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: unknown Geo category {}",
+            self.kind.name(),
+            self.code
+        )
+    }
+}
+
+impl std::error::Error for MissingCategory {}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Category {
@@ -131,6 +151,13 @@ impl GeoData {
             .files
             .get_mut(&kind)
             .with_context(|| format!("geodata.{} is required", kind.name()))?;
+        if !file.has_category(&key.code) {
+            return Err(MissingCategory {
+                kind,
+                code: key.code,
+            }
+            .into());
+        }
         let matcher = load(file, &key).with_context(|| format!("{} {selector}", kind.name()))?;
         let mut next = self.live_matchers(&mut state);
         next.insert(key.clone(), Arc::new(matcher));

@@ -2,7 +2,10 @@ use std::{path::Path, sync::Arc};
 
 use anyhow::{Context, Result};
 use panel_adapters::RoutingPolicy;
-use proxy_core::routing::{Router, geodata::GeoData};
+use proxy_core::routing::{
+    Router,
+    geodata::{GeoData, MissingCategory},
+};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -28,36 +31,59 @@ impl Geodata {
         cache: &Path,
     ) -> Result<(Arc<Router>, Option<Candidate>)> {
         let settings = policy.as_mut().and_then(|policy| policy.geodata.take());
-        let base = Path::new(".");
-        let change = if settings == self.settings {
-            None
-        } else {
-            let (data, refresh) = geodata::prepare(settings.clone(), base, cache)
-                .await
-                .context("assigned Geo data sources")?;
-            Some(Candidate { settings, data, refresh })
-        };
-        let data = Arc::clone(change.as_ref().map_or(&self.data, |candidate| &candidate.data));
+        if settings == self.settings {
+            return Ok((compile(policy, &self.data).await?, None));
+        }
+        let (data, mut refresh) = geodata::prepare(settings.clone(), Path::new("."), cache)
+            .await
+            .context("assigned Geo data sources")?;
 
-        tokio::task::spawn_blocking(move || {
-            let router = match policy {
-                Some(policy) => Router::with_dns(
-                    Some(policy.routing),
-                    policy.outbounds,
-                    policy.dns,
-                    base,
-                    &data,
-                )
-                .context("invalid assigned routing and DNS policy")?,
-                None => Router::direct(Default::default()),
+        let router = loop {
+            let Some(refresh) = refresh
+                .as_mut()
+                .filter(|refresh| refresh.has_cached_assets())
+            else {
+                break compile(policy, &data).await?;
             };
-            let mut change = change;
-            if let Some(refresh) = change.as_mut().and_then(|candidate| candidate.refresh.as_mut()) {
-                refresh.commit_initial().context("store assigned Geo data")?;
+            match compile(policy.clone(), &data).await {
+                Ok(router) => break router,
+                Err(error) => {
+                    let Some(missing) = error.downcast_ref::<MissingCategory>() else {
+                        return Err(error);
+                    };
+                    // A cached download may predate a category required by the new policy.
+                    if !refresh
+                        .fetch_cached(missing.kind, &data)
+                        .await
+                        .context("refresh cached Geo data for assigned policy")?
+                    {
+                        return Err(error);
+                    }
+                }
             }
-            Ok((Arc::new(router), change))
-        })
-        .await?
+        };
+
+        let refresh = if let Some(mut refresh) = refresh {
+            Some(
+                tokio::task::spawn_blocking(move || {
+                    refresh
+                        .commit_initial()
+                        .context("store assigned Geo data")?;
+                    Ok::<_, anyhow::Error>(refresh)
+                })
+                .await??,
+            )
+        } else {
+            None
+        };
+        Ok((
+            router,
+            Some(Candidate {
+                settings,
+                data,
+                refresh,
+            }),
+        ))
     }
 
     pub(super) async fn activate(&mut self, candidate: Candidate, shutdown: &CancellationToken) {
@@ -83,4 +109,23 @@ impl Geodata {
             let _ = task.await;
         }
     }
+}
+
+async fn compile(policy: Option<RoutingPolicy>, data: &Arc<GeoData>) -> Result<Arc<Router>> {
+    let Some(policy) = policy else {
+        return Ok(Arc::new(Router::direct(Default::default())));
+    };
+    let data = Arc::clone(data);
+    tokio::task::spawn_blocking(move || {
+        Router::with_dns(
+            Some(policy.routing),
+            policy.outbounds,
+            policy.dns,
+            Path::new("."),
+            &data,
+        )
+        .map(Arc::new)
+        .context("invalid assigned routing and DNS policy")
+    })
+    .await?
 }

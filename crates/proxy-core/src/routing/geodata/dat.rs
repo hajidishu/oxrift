@@ -54,6 +54,10 @@ impl Database {
         Ok(Self { input, groups })
     }
 
+    pub(super) fn has_category(&self, category: &str) -> bool {
+        self.groups.contains_key(category)
+    }
+
     pub(super) fn records(
         &mut self,
         category: &str,

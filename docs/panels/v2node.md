@@ -87,7 +87,7 @@ geodata:
 | `geodata` | [Geo 数据源](../geodata.md)，面板填写 URL，可选 `sha256`。 |
 | `routing.rules[].match` | [Geo 分类匹配](../geodata.md)，填写 `geosite`、`geoip` 或 `source_geoip`。 |
 
-节点分别缓存各自的数据源。只有成功加载数据源并校验路由后才会切换策略。面板需要支持下发数据源才能为节点使用 Geo 规则。
+节点分别缓存各自的数据源。缓存缺少当前策略引用的分类时，Oxrift 会尝试刷新对应的数据源，然后再次校验。加载和校验通过后才切换策略。面板需要支持下发数据源才能为节点使用 Geo 规则。
 
 ## DNS
 

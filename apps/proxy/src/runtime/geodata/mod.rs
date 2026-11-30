@@ -144,6 +144,33 @@ impl Remote {
 }
 
 impl Refresh {
+    pub(super) fn has_cached_assets(&self) -> bool {
+        self.assets.iter().any(|remote| remote.refresh_on_start)
+    }
+
+    pub(super) async fn fetch_cached(&mut self, kind: Kind, data: &GeoData) -> Result<bool> {
+        let Some(remote) = self
+            .assets
+            .iter_mut()
+            .find(|remote| remote.asset.kind == kind && remote.refresh_on_start)
+        else {
+            return Ok(false);
+        };
+        let Some(next) = remote
+            .asset
+            .download(&self.client, remote.etag.as_ref())
+            .await?
+        else {
+            return Ok(false);
+        };
+        let Cache { database, etag } = next.cache;
+        data.install(kind, database, || Ok(()))?;
+        remote.etag = etag;
+        remote.initial = Some(next.temporary);
+        remote.refresh_on_start = false;
+        Ok(true)
+    }
+
     pub(super) fn commit_initial(&mut self) -> Result<()> {
         for remote in &mut self.assets {
             if let Some(temporary) = remote.initial.take() {
