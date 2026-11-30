@@ -231,11 +231,27 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     for (data, refresh) in refreshes {
         tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
     }
-    let signal = tokio::signal::ctrl_c().await;
+    let signal = shutdown_signal().await;
     shared.shutdown.cancel();
     for task in tasks {
         let _ = task.await;
     }
     signal?;
     Ok(())
+}
+
+#[cfg(unix)]
+async fn shutdown_signal() -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
+#[cfg(not(unix))]
+async fn shutdown_signal() -> std::io::Result<()> {
+    tokio::signal::ctrl_c().await
 }
