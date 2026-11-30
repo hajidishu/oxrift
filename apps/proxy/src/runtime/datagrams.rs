@@ -22,6 +22,8 @@ use uuid::Uuid;
 use super::connections::{NodeState, Shared};
 
 const IDLE_LIMIT: Duration = Duration::from_secs(90);
+const REPLAY_RETENTION: Duration = Duration::from_secs(65);
+const MAX_REPLAY_SESSIONS: usize = 65_536;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct Association {
@@ -36,9 +38,38 @@ struct Packet {
     _budget: OwnedSemaphorePermit,
 }
 
-struct Entry {
-    sender: mpsc::Sender<Packet>,
-    replay: PacketWindow,
+#[derive(Default)]
+struct ReplaySessions(HashMap<(Option<Uuid>, u64), (Instant, PacketWindow)>);
+
+impl ReplaySessions {
+    fn accept(&mut self, packet: &ServerDatagram) -> bool {
+        let Some(id) = packet.packet_id() else {
+            return true;
+        };
+        let key = (packet.user, packet.client_session_id());
+        let now = Instant::now();
+        if let Some((expiry, window)) = self.0.get_mut(&key) {
+            if window.accept(id) {
+                *expiry = now + REPLAY_RETENTION;
+                return true;
+            }
+            return false;
+        }
+        // Preserve existing windows when full. Changing source address or
+        // losing a forwarding socket must not make an old packet eligible.
+        if self.0.len() == MAX_REPLAY_SESSIONS {
+            return false;
+        }
+        let mut window = PacketWindow::default();
+        window.accept(id);
+        self.0.insert(key, (now + REPLAY_RETENTION, window));
+        true
+    }
+
+    fn prune(&mut self) {
+        let now = Instant::now();
+        self.0.retain(|_, (expiry, _)| *expiry > now);
+    }
 }
 
 pub async fn serve(
@@ -49,7 +80,8 @@ pub async fn serve(
 ) {
     let server = Arc::new(server);
     let mut jobs = JoinSet::new();
-    let mut peers = HashMap::<Association, Entry>::new();
+    let mut peers = HashMap::<Association, mpsc::Sender<Packet>>::new();
+    let mut replay = ReplaySessions::default();
     let mut buffer = vec![0; MAX_DATAGRAM];
     let prune = sleep(Duration::from_secs(1));
     tokio::pin!(prune);
@@ -57,7 +89,8 @@ pub async fn serve(
         let packet = tokio::select! {
             _ = shutdown.cancelled() => break,
             _ = &mut prune => {
-                peers.retain(|_, entry| !entry.sender.is_closed());
+                peers.retain(|_, sender| !sender.is_closed());
+                replay.prune();
                 prune.as_mut().reset(Instant::now() + Duration::from_secs(1));
                 continue;
             }
@@ -67,6 +100,9 @@ pub async fn serve(
         let Ok(packet) = packet else {
             continue;
         };
+        if !replay.accept(&packet) {
+            continue;
+        }
         let Ok(budget) = shared.budget.try_packet(packet.len) else {
             continue;
         };
@@ -80,12 +116,10 @@ pub async fn serve(
             bytes: DatagramBuffer::copy(&buffer[..packet.len]),
             _budget: budget,
         };
-        if let Some(entry) = peers.get_mut(&key)
-            && !entry.sender.is_closed()
+        if let Some(sender) = peers.get(&key)
+            && !sender.is_closed()
         {
-            if packet.packet_id().is_none_or(|id| entry.replay.accept(id)) {
-                let _ = entry.sender.try_send(payload);
-            }
+            let _ = sender.try_send(payload);
             continue;
         }
         if node
@@ -106,14 +140,10 @@ pub async fn serve(
             continue;
         };
         let (sender, receiver) = mpsc::channel(4);
-        let mut replay = PacketWindow::default();
-        if let Some(sequence) = packet.packet_id() {
-            replay.accept(sequence);
-        }
         if sender.try_send(payload).is_err() {
             continue;
         }
-        peers.insert(key, Entry { sender, replay });
+        peers.insert(key, sender);
         let server = server.clone();
         let shutdown = shutdown.clone();
         let timeout = shared.connect;
