@@ -1,6 +1,6 @@
 # Oxrift
 
-Oxrift 是一个用 Rust 编写的代理核心，面向多用户、高并发场景，关注长时间运行时的内存占用。一个进程可以同时运行本地代理、手动配置的节点和 V2Node 面板托管的节点。接入多个面板或加载多份本地配置时，各来源的用户、出站、路由和 DNS 独立管理。
+Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能的代理核心，支持包括vless、anytls在内的多种代理协议。
 
 | 功能 | 配置文档 |
 | --- | --- |
@@ -16,6 +16,7 @@ Oxrift 是一个用 Rust 编写的代理核心，面向多用户、高并发场�
 ```sh
 cargo build --release --locked -p oxrift
 ```
+当然你也可以下载本仓库的releases来进行使用
 
 在同一目录创建下面两个文件。`oxrift.yaml` 指定配置来源，`config.yaml` 定义代理行为。
 
@@ -36,10 +37,7 @@ inbounds:
     listen: "127.0.0.1:1080"
 ```
 
-先检查配置，再启动。Windows 上使用 `target\release\oxrift.exe`。
-
 ```sh
-./target/release/oxrift check --config oxrift.yaml
 ./target/release/oxrift run --config oxrift.yaml
 ```
 
