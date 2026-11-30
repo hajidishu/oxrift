@@ -51,7 +51,14 @@ pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepar
         .relay_buffer_budget
         .as_deref()
         .map_or(Ok(128 * 1024 * 1024), parse_bytes)?;
+    let router = Arc::new(Router::with_dns(
+        config.routing,
+        config.outbounds,
+        config.dns,
+        base,
+    )?);
     let shared = Arc::new(Shared {
+        resolver: router.resolver().clone(),
         permits: Arc::new(Semaphore::new(max_connections)),
         handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
         budget: BufferBudget::new(budget),
@@ -67,7 +74,6 @@ pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepar
             "invalid logging.level"
         );
     }
-    let router = Arc::new(Router::new(config.routing, config.outbounds, base)?);
     let mut local = Vec::new();
     for (name, spec) in config.inbounds.into_iter().chain(manual.nodes) {
         let listen = spec.listen;

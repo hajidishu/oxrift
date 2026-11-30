@@ -36,21 +36,13 @@ pub struct AcceptedPacket {
     pub stream: Stream,
 }
 
-pub async fn connect(
-    server: &str,
-    port: u16,
+pub(super) fn connect(
+    socket: UdpSocket,
     account: Arc<Account>,
     request: Vec<u8>,
     mtu: u16,
 ) -> Result<Stream> {
-    let destination = crate::protocol::Destination {
-        host: server.parse().map_or_else(
-            |_| crate::protocol::address::Host::Domain(server.to_owned()),
-            crate::protocol::address::Host::Ip,
-        ),
-        port,
-    };
-    let socket = Arc::new(destination.connect_udp().await?);
+    let socket = Arc::new(socket);
     let peer = socket.peer_addr()?;
     let nonce = auth::fresh_nonce(None)?;
     let id = u32::from_be_bytes(nonce[..4].try_into()?);

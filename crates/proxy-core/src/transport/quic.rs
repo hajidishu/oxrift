@@ -8,10 +8,11 @@ use std::{
 use anyhow::Result;
 use proxy_config::{Congestion, Security};
 use quinn::{ClientConfig, Connection, Endpoint, ServerConfig, TransportConfig};
-use tokio::{net::lookup_host, sync::Mutex};
+use tokio::sync::Mutex;
 
 use crate::{
     Stream,
+    dns::NodeResolver,
     protocol::quic::{self, StreamPair},
 };
 
@@ -50,17 +51,24 @@ fn transport(client: bool) -> Arc<TransportConfig> {
 }
 
 pub(super) struct Client {
+    resolver: NodeResolver,
     config: ClientConfig,
     name: String,
     carrier: Mutex<Option<(Endpoint, Connection)>>,
 }
 
 impl Client {
-    pub(super) fn new(security: &Security, server: &str, base: &Path) -> Result<Self> {
+    pub(super) fn new(
+        security: &Security,
+        server: &str,
+        base: &Path,
+        resolver: NodeResolver,
+    ) -> Result<Self> {
         let (mut config, name) =
             quic::client_config(security, server, base, false, Congestion::Cubic)?;
         config.transport_config(transport(true));
         Ok(Self {
+            resolver,
             config,
             name,
             carrier: Mutex::new(None),
@@ -89,7 +97,7 @@ impl Client {
         }
         *cached = None;
         let mut last_error = None;
-        for address in lookup_host((server, port)).await? {
+        for address in self.resolver.addresses(server, port).await? {
             let listen: std::net::IpAddr = if address.is_ipv4() {
                 Ipv4Addr::UNSPECIFIED.into()
             } else {

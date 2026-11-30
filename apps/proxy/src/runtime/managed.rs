@@ -133,9 +133,10 @@ async fn sync(
                         Some(policy.routing),
                         policy.outbounds,
                         std::path::Path::new("."),
+                        shared.resolver.clone(),
                     )
                     .context("invalid assigned routing policy")?,
-                    None => Router::direct(),
+                    None => Router::direct(shared.resolver.clone()),
                 };
                 apply(
                     binding,

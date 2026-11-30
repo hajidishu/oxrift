@@ -20,6 +20,7 @@ pub struct Config {
     pub v2node: BTreeMap<String, PanelBinding>,
     pub local_nodes_file: Option<PathBuf>,
     pub routing: Option<Routing>,
+    pub dns: Option<crate::Dns>,
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]

@@ -82,7 +82,7 @@ impl<'a> Request<'a> {
     }
 }
 
-fn normalize_domain(domain: &str) -> Cow<'_, str> {
+pub(crate) fn normalize_domain(domain: &str) -> Cow<'_, str> {
     let domain = domain.trim_end_matches('.');
     if domain.bytes().any(|byte| byte.is_ascii_uppercase()) {
         Cow::Owned(domain.to_ascii_lowercase())
@@ -200,7 +200,7 @@ fn optional_match<T>(items: &[T], matches: impl FnMut(&T) -> bool) -> bool {
     items.is_empty() || items.iter().any(matches)
 }
 
-struct DomainMatcher {
+pub(crate) struct DomainMatcher {
     exact: Vec<String>,
     suffixes: Vec<String>,
     keywords: Vec<String>,
@@ -209,7 +209,7 @@ struct DomainMatcher {
 }
 
 impl DomainMatcher {
-    fn new(
+    pub(crate) fn new(
         exact: Vec<String>,
         suffixes: Vec<String>,
         keywords: Vec<String>,
@@ -251,7 +251,7 @@ impl DomainMatcher {
         })
     }
 
-    fn is_empty(&self) -> bool {
+    pub(crate) fn is_empty(&self) -> bool {
         self.exact.is_empty()
             && self.suffixes.is_empty()
             && self.keywords.is_empty()
@@ -259,7 +259,7 @@ impl DomainMatcher {
             && self.regexes.is_none()
     }
 
-    fn matches(&self, domain: &str) -> bool {
+    pub(crate) fn matches(&self, domain: &str) -> bool {
         optional_match(&self.exact, |candidate| domain == candidate)
             && optional_match(&self.suffixes, |suffix| {
                 domain == suffix

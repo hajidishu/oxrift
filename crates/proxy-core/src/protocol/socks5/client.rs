@@ -7,16 +7,22 @@ use tokio::{
 };
 
 use super::{Destination, Host, encode_command, read_reply};
-use crate::Stream;
+use crate::{Stream, dns::NodeResolver, protocol::address::connect_udp_address};
 
 pub struct Client {
+    resolver: NodeResolver,
     server: String,
     port: u16,
     authentication: Option<Vec<u8>>,
 }
 
 impl Client {
-    pub fn new(server: String, port: u16, credentials: Option<(String, String)>) -> Result<Self> {
+    pub(crate) fn new(
+        server: String,
+        port: u16,
+        credentials: Option<(String, String)>,
+        resolver: NodeResolver,
+    ) -> Result<Self> {
         ensure!(
             !server.is_empty() && port != 0,
             "SOCKS5 upstream host and port are required"
@@ -36,6 +42,7 @@ impl Client {
             })
             .transpose()?;
         Ok(Self {
+            resolver,
             server,
             port,
             authentication,
@@ -69,15 +76,21 @@ impl Client {
         {
             *ip = upstream.ip();
         }
+        let socket = match &relay.host {
+            Host::Domain(host) => {
+                connect_udp_address(self.resolver.udp_address(host, relay.port).await?).await?
+            }
+            Host::Ip(ip) => connect_udp_address(std::net::SocketAddr::new(*ip, relay.port)).await?,
+        };
         Ok(Datagrams {
-            socket: relay.connect_udp().await?,
+            socket,
             control,
             buffer: Vec::new(),
         })
     }
 
     async fn control(&self) -> Result<TcpStream> {
-        let mut stream = TcpStream::connect((self.server.as_str(), self.port)).await?;
+        let mut stream = self.resolver.tcp(&self.server, self.port).await?;
         stream.set_nodelay(true)?;
         // Offer exactly the configured method. Never fall back to no authentication.
         let method = if self.authentication.is_some() { 2 } else { 0 };

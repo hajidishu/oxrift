@@ -1,0 +1,167 @@
+use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
+
+use anyhow::{Context, Result, ensure};
+use hickory_proto::rr::Name;
+use proxy_config::{Dns, DnsNameserver, Outbound, Protocol};
+
+use crate::routing::matcher::DomainMatcher;
+
+use super::upstream::{Connectors, Endpoint, Upstream, domain_name};
+
+pub(super) struct Settings {
+    pub upstreams: Vec<Nameserver>,
+    pub node: Option<usize>,
+    pub direct: usize,
+    pub bootstrap: Vec<Endpoint>,
+    pub hosts: BTreeMap<Name, Arc<[IpAddr]>>,
+    pub rules: Vec<(DomainMatcher, usize)>,
+    pub connectors: Connectors,
+}
+
+pub(super) struct Nameserver {
+    pub name: String,
+    pub upstream: Upstream,
+    pub via: Option<String>,
+}
+
+impl Settings {
+    pub(super) fn new(config: Dns, outbounds: &BTreeMap<String, Outbound>) -> Result<Self> {
+        ensure!(
+            !config.nameserver.is_empty(),
+            "nameserver must contain at least one entry"
+        );
+        ensure!(
+            config.cache.max_entries <= 65536,
+            "cache.max_entries exceeds 65536"
+        );
+        let mut ids = BTreeMap::new();
+        let mut connectors = Connectors::default();
+        let upstreams = config
+            .nameserver
+            .into_iter()
+            .enumerate()
+            .map(|(id, (name, value))| {
+                let nameserver = Nameserver::new(name.clone(), value, outbounds, &mut connectors)
+                    .with_context(|| format!("nameserver.{name}"))?;
+                ids.insert(name, id);
+                Ok(nameserver)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let resolve = |name: &str| {
+            ids.get(name)
+                .copied()
+                .with_context(|| format!("unknown DNS nameserver {name:?}"))
+        };
+        let default = resolve(&config.default_nameserver).context("default_nameserver")?;
+        let direct = config
+            .direct_nameserver
+            .as_deref()
+            .map(resolve)
+            .transpose()
+            .context("direct_nameserver")?
+            .unwrap_or(default);
+        let node = config
+            .proxy_server_nameserver
+            .as_deref()
+            .map(resolve)
+            .transpose()
+            .context("proxy_server_nameserver")?;
+        if let Some(id) = node
+            && let Some(outbound) = &upstreams[id].via
+        {
+            anyhow::bail!(
+                "proxy_server_nameserver must be direct: nameserver.{} uses outbounds.{outbound}.server, which needs proxy_server_nameserver",
+                upstreams[id].name
+            );
+        }
+        let bootstrap = config
+            .bootstrap_nameserver
+            .iter()
+            .enumerate()
+            .map(|(index, address)| {
+                Endpoint::bootstrap(address)
+                    .with_context(|| format!("bootstrap_nameserver[{index}]"))
+            })
+            .collect::<Result<_>>()?;
+        let mut hosts = BTreeMap::new();
+        for (name, addresses) in config.hosts {
+            let domain = domain_name(&name).with_context(|| format!("hosts.{name}"))?;
+            ensure!(!addresses.is_empty(), "hosts.{name} requires an IP address");
+            ensure!(
+                hosts.insert(domain, addresses.into()).is_none(),
+                "duplicate DNS host {name:?}"
+            );
+        }
+        let rules = config
+            .rules
+            .into_iter()
+            .enumerate()
+            .map(|(index, rule)| {
+                let compile = || {
+                    let matcher = DomainMatcher::new(
+                        rule.domains,
+                        rule.domain_suffixes,
+                        rule.domain_keywords,
+                        rule.domain_wildcards,
+                        rule.domain_regexes,
+                    )?;
+                    ensure!(!matcher.is_empty(), "rule requires a domain condition");
+                    Ok((matcher, resolve(&rule.nameserver).context("nameserver")?))
+                };
+                compile().with_context(|| format!("rules[{index}]"))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            upstreams,
+            node,
+            direct,
+            bootstrap,
+            hosts,
+            rules,
+            connectors,
+        })
+    }
+}
+
+impl Nameserver {
+    fn new(
+        name: String,
+        config: DnsNameserver,
+        outbounds: &BTreeMap<String, Outbound>,
+        connectors: &mut Connectors,
+    ) -> Result<Self> {
+        ensure!(
+            !name.trim().is_empty() && name.trim() == name,
+            "invalid nameserver name"
+        );
+        let (address, via) = match config {
+            DnsNameserver::Address(address) => (address, None),
+            DnsNameserver::WithOutbound(options) => (options.address, options.via),
+        };
+        let upstream = Upstream::parse(&address).context("address")?;
+        let via = if let Some(via) = via {
+            let outbound = outbounds
+                .get(&via)
+                .with_context(|| format!("via references unknown outbound {via:?}"))?;
+            ensure!(
+                outbound.protocol != Protocol::Reject,
+                "via cannot use a reject outbound"
+            );
+            ensure!(
+                !matches!(upstream, Upstream::System),
+                "system nameserver cannot use via"
+            );
+            (outbound.protocol != Protocol::Direct).then_some(via)
+        } else {
+            None
+        };
+        if let Upstream::Network(endpoint) = &upstream {
+            connectors.configure(endpoint)?;
+        }
+        Ok(Self {
+            name,
+            upstream,
+            via,
+        })
+    }
+}

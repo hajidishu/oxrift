@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
+    dns::NodeResolver,
     protocol::{Destination, address::Host},
 };
 
@@ -28,6 +29,7 @@ pub struct Server {
 }
 
 pub struct Client {
+    resolver: NodeResolver,
     context: SharedContext,
     config: ServerConfig,
 }
@@ -206,7 +208,13 @@ impl UdpServer {
 }
 
 impl Client {
-    pub fn new(server: &str, port: u16, cipher: &str, password: String) -> Result<Self> {
+    pub(crate) fn new(
+        server: &str,
+        port: u16,
+        cipher: &str,
+        password: String,
+        resolver: NodeResolver,
+    ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         ensure!(
             port > 0 && !server.is_empty(),
@@ -219,6 +227,7 @@ impl Client {
         let config = ServerConfig::new(addr, password, method)
             .map_err(|_| anyhow::anyhow!("invalid Shadowsocks client credentials"))?;
         Ok(Self {
+            resolver,
             context: Context::new_shared(ServerType::Local),
             config,
         })
@@ -227,9 +236,7 @@ impl Client {
     pub async fn connect(&self, target: &Destination) -> Result<Stream> {
         let socket = match self.config.addr() {
             ServerAddr::SocketAddr(addr) => TcpStream::connect(addr).await?,
-            ServerAddr::DomainName(name, port) => {
-                TcpStream::connect((name.as_str(), *port)).await?
-            }
+            ServerAddr::DomainName(name, port) => self.resolver.tcp(name, *port).await?,
         };
         socket.set_nodelay(true)?;
         let address = to_address(target);
@@ -245,7 +252,16 @@ impl Client {
     }
 
     pub async fn udp(&self) -> Result<UdpClient> {
-        let socket = ProxySocket::connect(self.context.clone(), &self.config).await?;
+        let socket = if let ServerAddr::DomainName(name, port) = self.config.addr()
+            && self.resolver.configured()
+        {
+            let address = self.resolver.udp_address(name, *port).await?;
+            let mut config = self.config.clone();
+            config.set_addr(address);
+            ProxySocket::connect(self.context.clone(), &config).await?
+        } else {
+            ProxySocket::connect(self.context.clone(), &self.config).await?
+        };
         let mut control = UdpSocketControlData::default();
         control.client_session_id = random_session()?;
         Ok(UdpClient {

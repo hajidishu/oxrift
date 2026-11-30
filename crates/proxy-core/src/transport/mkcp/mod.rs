@@ -10,7 +10,7 @@ use proxy_config::Mkcp;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::{
     io::{DuplexStream, duplex},
-    net::{UdpSocket, lookup_host},
+    net::UdpSocket,
     sync::mpsc,
     task::JoinSet,
 };
@@ -61,9 +61,9 @@ impl Config {
     }
 }
 
-pub(super) async fn connect(config: Arc<Config>, server: &str, port: u16) -> Result<Stream> {
+pub(super) async fn connect(config: Arc<Config>, addresses: Vec<SocketAddr>) -> Result<Stream> {
     let mut last_error = None;
-    for address in lookup_host((server, port)).await? {
+    for address in addresses {
         let bind = if address.is_ipv4() {
             "0.0.0.0:0"
         } else {

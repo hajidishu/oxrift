@@ -8,6 +8,7 @@ use anyhow::{Context, Result, ensure};
 use proxy_config::{Protocol, VlessFlow};
 use proxy_core::{
     Stream,
+    dns::Resolver,
     protocol::{mux, shadowsocks, socks5, trojan, vless, vmess},
     relay::{self, BufferBudget},
     routing::Router,
@@ -23,6 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub struct Shared {
+    pub resolver: Resolver,
     pub permits: Arc<Semaphore>,
     pub handshakes: Arc<Semaphore>,
     pub budget: BufferBudget,
@@ -336,7 +338,8 @@ pub async fn connection(
                         .context("missing VLESS UDP destination")?;
                     node.router
                         .validate_direct_udp(&node.name, peer, destination)?;
-                    let socket = timeout(shared.connect, destination.connect_udp()).await??;
+                    let socket =
+                        timeout(shared.connect, shared.resolver.udp(destination)).await??;
                     vless::write_response(&mut stream).await?;
                     tokio::select! {
                         result = udp_relay(stream, socket, shared.idle, &session) => result?,

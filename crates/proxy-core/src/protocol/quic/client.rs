@@ -11,7 +11,6 @@ use bytes::Bytes;
 use proxy_config::{Congestion, Security, UdpRelayMode};
 use quinn::{ClientConfig, Connection, Endpoint};
 use tokio::{
-    net::lookup_host,
     sync::{Mutex, mpsc},
     task::{JoinHandle, JoinSet},
     time::{interval, timeout},
@@ -20,6 +19,7 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
+    dns::NodeResolver,
     protocol::{Destination, hysteria2, tuic},
 };
 
@@ -45,6 +45,7 @@ pub enum Credentials {
 }
 
 pub struct Client {
+    resolver: NodeResolver,
     remote: String,
     port: u16,
     name: String,
@@ -78,14 +79,14 @@ pub struct UdpAssociation {
 }
 
 impl Client {
-    pub fn new(
-        remote: String,
-        port: u16,
+    pub(crate) fn new(
+        (remote, port): (String, u16),
         security: &Security,
         base: &Path,
         controller: Congestion,
         credentials: Credentials,
         obfs: Option<Arc<str>>,
+        resolver: NodeResolver,
     ) -> Result<Self> {
         anyhow::ensure!(
             security.fingerprint() == proxy_config::Fingerprint::Rustls,
@@ -99,6 +100,7 @@ impl Client {
             controller,
         )?;
         Ok(Self {
+            resolver,
             remote,
             port,
             name,
@@ -117,10 +119,7 @@ impl Client {
         {
             return Ok(peer.clone());
         }
-        let address = lookup_host((self.remote.as_str(), self.port))
-            .await?
-            .next()
-            .context("QUIC server address not found")?;
+        let address = self.resolver.udp_address(&self.remote, self.port).await?;
         let local: SocketAddr = if address.is_ipv4() {
             "0.0.0.0:0"
         } else {

@@ -1,16 +1,18 @@
-mod matcher;
+pub(crate) mod matcher;
 
 use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
+use futures_util::future::BoxFuture;
 use proxy_config::{
-    MultiplexOutbound, Outbound, Protocol, Routing, Security, Transport, VlessFlow,
+    Dns, MultiplexOutbound, Outbound, Protocol, Routing, Security, Transport, VlessFlow,
     VlessPacketEncoding,
 };
 use uuid::Uuid;
 
 use crate::{
     Stream,
+    dns::{NodeResolver, ProxyDial, Resolver},
     protocol::{
         Destination, anytls, datagram::DatagramLink, mieru, mux, quic, shadowsocks, socks5, trojan,
         vless, vmess,
@@ -22,7 +24,8 @@ use self::matcher::CompiledRouting;
 
 pub struct Router {
     routes: Option<CompiledRouting>,
-    outbounds: BTreeMap<String, RouteOutbound>,
+    outbounds: BTreeMap<String, Arc<RouteOutbound>>,
+    resolver: Resolver,
 }
 
 enum RouteOutbound {
@@ -141,10 +144,31 @@ impl VlessOutbound {
 }
 
 impl Router {
+    pub fn with_dns(
+        routes: Option<Routing>,
+        outbounds: BTreeMap<String, Outbound>,
+        dns: Option<Dns>,
+        base: &Path,
+    ) -> Result<Self> {
+        let resolver = Resolver::new(dns, &outbounds)?;
+        let mut router = Self::new(routes, outbounds, base, resolver)?;
+        let proxy = router
+            .resolver
+            .via_names()
+            .map(|name| {
+                let outbound: Arc<dyn ProxyDial> = router.outbounds[name].clone();
+                (name.to_owned(), outbound)
+            })
+            .collect();
+        router.resolver = router.resolver.with_proxy(proxy);
+        Ok(router)
+    }
+
     pub fn new(
         routes: Option<Routing>,
         outbounds: BTreeMap<String, Outbound>,
         base: &Path,
+        resolver: Resolver,
     ) -> Result<Self> {
         if let Some(settings) = &routes {
             settings.validate_outbounds(&outbounds)?;
@@ -153,19 +177,28 @@ impl Router {
         let outbounds = outbounds
             .into_iter()
             .map(|(name, config)| {
-                let outbound =
-                    RouteOutbound::new(config, base).with_context(|| format!("outbound {name}"))?;
-                Ok((name, outbound))
+                let outbound = RouteOutbound::new(config, base, resolver.nodes())
+                    .with_context(|| format!("outbound {name}"))?;
+                Ok((name, Arc::new(outbound)))
             })
             .collect::<Result<_>>()?;
-        Ok(Self { routes, outbounds })
+        Ok(Self {
+            routes,
+            outbounds,
+            resolver,
+        })
     }
 
-    pub fn direct() -> Self {
+    pub fn direct(resolver: Resolver) -> Self {
         Self {
             routes: None,
             outbounds: BTreeMap::new(),
+            resolver,
         }
+    }
+
+    pub fn resolver(&self) -> &Resolver {
+        &self.resolver
     }
 
     pub async fn connect(
@@ -175,16 +208,13 @@ impl Router {
         target: &Destination,
     ) -> Result<Stream> {
         match self.select(inbound, source, target, "tcp")? {
-            RouteOutbound::Direct => connect_direct(target).await,
+            RouteOutbound::Direct => {
+                let stream = self.resolver.tcp(target).await?;
+                stream.set_nodelay(true)?;
+                Ok(Box::new(stream))
+            }
             RouteOutbound::Reject => bail!("rejected by routing"),
-            RouteOutbound::Socks5(client) => client.connect(target).await,
-            RouteOutbound::Mieru(client) => client.connect(target).await,
-            RouteOutbound::Shadowsocks(client) => client.connect(target).await,
-            RouteOutbound::Quic(client) => client.connect(target).await,
-            RouteOutbound::Vless(outbound) => outbound.tcp(target).await,
-            RouteOutbound::Anytls(client) => client.connect(target).await,
-            RouteOutbound::Trojan(outbound) => outbound.open(target, false).await,
-            RouteOutbound::Vmess(outbound) => outbound.tcp(target).await,
+            proxy => proxy.connect_tcp(target).await,
         }
     }
 
@@ -206,28 +236,9 @@ impl Router {
         association: Option<u64>,
     ) -> Result<DatagramLink> {
         match self.select(inbound, source, target, "udp")? {
-            RouteOutbound::Direct => Ok(DatagramLink::Direct(target.connect_udp().await?)),
+            RouteOutbound::Direct => Ok(DatagramLink::Direct(self.resolver.udp(target).await?)),
             RouteOutbound::Reject => bail!("rejected by routing"),
-            RouteOutbound::Mieru(client) => Ok(DatagramLink::Mieru(Box::new(client.udp().await?))),
-            RouteOutbound::Socks5(client) => {
-                Ok(DatagramLink::Socks5(Box::new(client.udp().await?)))
-            }
-            RouteOutbound::Shadowsocks(client) => {
-                Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
-            }
-            RouteOutbound::Quic(client) => Ok(DatagramLink::Quic(Box::new(client.udp().await?))),
-            RouteOutbound::Trojan(outbound) => Ok(DatagramLink::Trojan(Box::new(
-                trojan::Datagrams::new(outbound.open(target, true).await?),
-            ))),
-            RouteOutbound::Vmess(outbound) => Ok(DatagramLink::LengthPrefixed {
-                stream: outbound.open(target, true).await?,
-                input: Default::default(),
-            }),
-            RouteOutbound::Anytls(client) => Ok(DatagramLink::LengthPrefixed {
-                stream: client.udp(target).await?,
-                input: Default::default(),
-            }),
-            RouteOutbound::Vless(outbound) => outbound.udp(target, association).await,
+            proxy => proxy.connect_udp(target, association).await,
         }
     }
 
@@ -240,7 +251,10 @@ impl Router {
         let route = self.route_name(inbound, source, target, "udp");
         if let Some(name) = route {
             ensure!(
-                !matches!(self.outbounds.get(name), Some(RouteOutbound::Reject)),
+                !matches!(
+                    self.outbounds.get(name).map(Arc::as_ref),
+                    Some(RouteOutbound::Reject)
+                ),
                 "rejected by routing"
             );
         }
@@ -273,7 +287,10 @@ impl Router {
         let Some(route) = self.route_name(inbound, source, target, network) else {
             return Ok(&RouteOutbound::Direct);
         };
-        self.outbounds.get(route).context("outbound missing")
+        self.outbounds
+            .get(route)
+            .map(Arc::as_ref)
+            .context("outbound missing")
     }
 
     fn route_name(
@@ -290,7 +307,49 @@ impl Router {
 }
 
 impl RouteOutbound {
-    fn new(config: Outbound, base: &Path) -> Result<Self> {
+    async fn connect_tcp(&self, target: &Destination) -> Result<Stream> {
+        match self {
+            Self::Socks5(client) => client.connect(target).await,
+            Self::Mieru(client) => client.connect(target).await,
+            Self::Shadowsocks(client) => client.connect(target).await,
+            Self::Quic(client) => client.connect(target).await,
+            Self::Vless(outbound) => outbound.tcp(target).await,
+            Self::Anytls(client) => client.connect(target).await,
+            Self::Trojan(outbound) => outbound.open(target, false).await,
+            Self::Vmess(outbound) => outbound.tcp(target).await,
+            Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
+        }
+    }
+
+    async fn connect_udp(
+        &self,
+        target: &Destination,
+        association: Option<u64>,
+    ) -> Result<DatagramLink> {
+        match self {
+            Self::Mieru(client) => Ok(DatagramLink::Mieru(Box::new(client.udp().await?))),
+            Self::Socks5(client) => Ok(DatagramLink::Socks5(Box::new(client.udp().await?))),
+            Self::Shadowsocks(client) => {
+                Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
+            }
+            Self::Quic(client) => Ok(DatagramLink::Quic(Box::new(client.udp().await?))),
+            Self::Trojan(outbound) => Ok(DatagramLink::Trojan(Box::new(trojan::Datagrams::new(
+                outbound.open(target, true).await?,
+            )))),
+            Self::Vmess(outbound) => Ok(DatagramLink::LengthPrefixed {
+                stream: outbound.open(target, true).await?,
+                input: Default::default(),
+            }),
+            Self::Anytls(client) => Ok(DatagramLink::LengthPrefixed {
+                stream: client.udp(target).await?,
+                input: Default::default(),
+            }),
+            Self::Vless(outbound) => outbound.udp(target, association).await,
+            Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
+        }
+    }
+
+    fn new(config: Outbound, base: &Path, resolver: NodeResolver) -> Result<Self> {
         proxy_config::validate_layers(&config.transport, &config.security)?;
         ensure!(
             matches!(config.protocol, Protocol::Vless | Protocol::Vmess)
@@ -349,6 +408,7 @@ impl RouteOutbound {
                     config.port.context("port is required")?,
                     account,
                     config.mieru.unwrap_or_default(),
+                    resolver,
                 )?)))
             }
             Protocol::Socks5 => {
@@ -372,6 +432,7 @@ impl RouteOutbound {
                     server,
                     port,
                     credentials,
+                    resolver,
                 )?)))
             }
             Protocol::Shadowsocks => {
@@ -388,11 +449,11 @@ impl RouteOutbound {
                     .context("password is required")?
                     .read(base)?;
                 Ok(Self::Shadowsocks(Box::new(shadowsocks::Client::new(
-                    &server, port, &cipher, password,
+                    &server, port, &cipher, password, resolver,
                 )?)))
             }
             Protocol::Hysteria2 | Protocol::Tuic => {
-                Ok(Self::Quic(Box::new(quic_outbound(config, base)?)))
+                Ok(Self::Quic(Box::new(quic_outbound(config, base, resolver)?)))
             }
             Protocol::Vmess => {
                 ensure!(
@@ -411,7 +472,8 @@ impl RouteOutbound {
                     .parse()
                     .context("invalid VMess UUID")?;
                 let cipher = vmess::Cipher::named(config.cipher.as_deref().unwrap_or("auto"))?;
-                let transport = Egress::new(config.transport, &config.security, &server, base)?;
+                let transport =
+                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
                 let multiplex = multiplex_pool(config.multiplex.as_ref())?;
                 Ok(Self::Vmess(Arc::new(VmessOutbound {
                     server,
@@ -441,7 +503,8 @@ impl RouteOutbound {
                     .context("password is required")?
                     .read(base)?;
                 ensure!(!password.is_empty(), "Trojan password is empty");
-                let transport = Egress::new(config.transport, &config.security, &server, base)?;
+                let transport =
+                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
                 Ok(Self::Trojan(Box::new(TrojanOutbound {
                     server,
                     port,
@@ -468,7 +531,8 @@ impl RouteOutbound {
                     .password
                     .context("password is required")?
                     .read(base)?;
-                let egress = Egress::new(config.transport, &config.security, &server, base)?;
+                let egress =
+                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
                 Ok(Self::Anytls(Box::new(anytls::Client::new(
                     server, port, egress, &password,
                 )?)))
@@ -509,7 +573,8 @@ impl RouteOutbound {
                         "Vision requires VLESS Encryption or RAW with TLS or REALITY"
                     );
                 }
-                let transport = Egress::new(config.transport, &config.security, &server, base)?;
+                let transport =
+                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
                 let packet_encoding = config.packet_encoding.unwrap_or(if config.flow.is_some() {
                     VlessPacketEncoding::Xudp
                 } else {
@@ -538,6 +603,16 @@ impl RouteOutbound {
     }
 }
 
+impl ProxyDial for RouteOutbound {
+    fn tcp(&self, target: Destination) -> BoxFuture<'_, Result<Stream>> {
+        Box::pin(async move { self.connect_tcp(&target).await })
+    }
+
+    fn udp(&self, target: Destination) -> BoxFuture<'_, Result<DatagramLink>> {
+        Box::pin(async move { self.connect_udp(&target, None).await })
+    }
+}
+
 fn multiplex_pool(settings: Option<&MultiplexOutbound>) -> Result<Option<mux::Pool>> {
     settings
         .filter(|settings| settings.enabled)
@@ -545,7 +620,7 @@ fn multiplex_pool(settings: Option<&MultiplexOutbound>) -> Result<Option<mux::Po
         .transpose()
 }
 
-fn quic_outbound(config: Outbound, base: &Path) -> Result<quic::Client> {
+fn quic_outbound(config: Outbound, base: &Path, resolver: NodeResolver) -> Result<quic::Client> {
     quic::validate_transport(&config.transport)?;
     let server = config.server.context("server is required")?;
     let hops = config
@@ -599,18 +674,12 @@ fn quic_outbound(config: Outbound, base: &Path) -> Result<quic::Client> {
         )
     };
     quic::Client::new(
-        server,
-        port,
+        (server, port),
         &config.security,
         base,
         controller,
         credentials,
         obfs,
+        resolver,
     )
-}
-
-async fn connect_direct(target: &Destination) -> Result<Stream> {
-    let stream = target.connect().await?;
-    stream.set_nodelay(true)?;
-    Ok(Box::new(stream))
 }

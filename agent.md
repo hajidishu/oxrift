@@ -31,6 +31,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 ## Configuration and panel behavior
 
 - Version the native schema with `schema_version`. Use `snake_case`, stable names for references, ordered lists for rules, and explicit units. Report unknown fields, duplicate keys, invalid references, and unsupported combinations with the source and field path.
+- Use the singular spelling `nameserver` in every public DNS field name, including mappings and lists such as `dns.nameserver` and `dns.bootstrap_nameserver`.
 - Use named proxy and rule providers. Providers supply the content allowed by their declared types. Validate complete updates before activation and retain the last valid snapshot on refresh failure.
 - Name top-level panel binding sections after their interfaces. Use `v2node` for the V2Node interface. Each binding supplies a URL, a token reference, and assigned `node_ids`. The `shuv2b` node API looks up one ID at a time. Load runtime node settings and users from the panel. Put manually managed nodes in the optional `local_nodes_file`.
 - Select the adapter by interface in the configuration and application layers. Keep node synchronization and reporting on shared contracts so adding an interface requires its own configuration and adapter. Keep the core, runtime lifecycle, and accounting independent of V2Node HTTP details and assumptions.

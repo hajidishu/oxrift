@@ -116,9 +116,10 @@ pub async fn serve(
         let server = server.clone();
         let shutdown = shutdown.clone();
         let timeout = shared.connect;
+        let shared = shared.clone();
         jobs.spawn(async move {
             let _connection = connection;
-            let result = associate(server, packet, receiver, session.as_ref(), timeout);
+            let result = associate(server, packet, receiver, session.as_ref(), &shared, timeout);
             if let Some(state) = &session {
                 tokio::select! {
                     _ = shutdown.cancelled() => {}
@@ -141,9 +142,10 @@ async fn associate(
     first: ServerDatagram,
     mut packets: mpsc::Receiver<Packet>,
     session: Option<&Session>,
+    shared: &Shared,
     timeout: Duration,
 ) -> Result<()> {
-    let socket = tokio::time::timeout(timeout, first.destination.connect_udp()).await??;
+    let socket = tokio::time::timeout(timeout, shared.resolver.udp(&first.destination)).await??;
     let mut control = server.reply_control(&first)?;
     let idle = sleep(IDLE_LIMIT);
     tokio::pin!(idle);

@@ -6,18 +6,17 @@ use std::{
     task::{Poll, ready},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::{Buf, Bytes};
 use h3::error::Code;
 use http::{Request, Response};
 use http_body_util::BodyExt;
 use tokio::{
-    net::lookup_host,
     sync::{Mutex, mpsc},
     task::JoinSet,
 };
 
-use crate::{Stream, protocol::quic};
+use crate::{Stream, dns::NodeResolver, protocol::quic};
 
 use super::{
     body::{self, Body, Task},
@@ -83,14 +82,16 @@ struct Carrier {
 }
 
 pub(super) struct Client {
+    resolver: NodeResolver,
     config: quinn::ClientConfig,
     name: String,
     carrier: Mutex<Option<Carrier>>,
 }
 
 impl Client {
-    pub(super) fn new(config: quinn::ClientConfig, name: String) -> Self {
+    pub(super) fn new(config: quinn::ClientConfig, name: String, resolver: NodeResolver) -> Self {
         Self {
+            resolver,
             config,
             name,
             carrier: Mutex::new(None),
@@ -109,10 +110,7 @@ impl Client {
         {
             return Ok(carrier.sender.clone());
         }
-        let address = lookup_host((server, port))
-            .await?
-            .next()
-            .context("XHTTP server has no address")?;
+        let address = self.resolver.udp_address(server, port).await?;
         let listen: std::net::IpAddr = if address.is_ipv4() {
             Ipv4Addr::UNSPECIFIED.into()
         } else {

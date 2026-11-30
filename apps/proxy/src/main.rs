@@ -24,7 +24,8 @@ async fn main() -> Result<()> {
     proxy_core::security::init_crypto();
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let (config, manual) = proxy_config::load(path)?;
-    let prepared = runtime::prepare(config, manual, base)?;
+    let prepared = runtime::prepare(config, manual, base)
+        .with_context(|| format!("prepare {}", path.display()))?;
     if command == "check" {
         println!("configuration is valid");
         return Ok(());

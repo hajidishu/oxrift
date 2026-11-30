@@ -208,6 +208,7 @@ pub struct Egress {
 
 #[derive(Clone)]
 struct TcpDial {
+    resolver: crate::dns::NodeResolver,
     tls: Option<tls::Connector>,
     server_name: Option<rustls::pki_types::ServerName<'static>>,
     reality: Option<reality::RealityClient>,
@@ -215,7 +216,7 @@ struct TcpDial {
 
 impl TcpDial {
     async fn connect(&self, server: &str, port: u16) -> Result<Stream> {
-        let socket = TcpStream::connect((server, port)).await?;
+        let socket = self.resolver.tcp(server, port).await?;
         socket.set_nodelay(true)?;
         if let Some(reality) = &self.reality {
             reality.connect(socket).await
@@ -235,15 +236,16 @@ impl TcpDial {
 }
 
 impl Egress {
-    pub fn new(
+    pub(crate) fn new(
         transport: Transport,
         security: &Security,
         server: &str,
         base: &Path,
+        resolver: crate::dns::NodeResolver,
     ) -> Result<Self> {
         proxy_config::validate_layers(&transport, security)?;
         let quic = matches!(transport, Transport::Quic)
-            .then(|| quic::Client::new(security, server, base).map(Arc::new))
+            .then(|| quic::Client::new(security, server, base, resolver.clone()).map(Arc::new))
             .transpose()?;
         let (tls, server_name, reality) = if quic.is_some() || transport.is_xhttp_h3() {
             (None, None, None)
@@ -258,6 +260,7 @@ impl Egress {
             (tls, server_name, None)
         };
         let tcp = TcpDial {
+            resolver,
             tls,
             server_name,
             reality,
@@ -293,7 +296,8 @@ impl Egress {
             return xhttp.open(server, port);
         }
         if let Some(config) = &self.mkcp {
-            let stream = mkcp::connect(config.clone(), server, port).await?;
+            let addresses = self.tcp.resolver.addresses(server, port).await?;
+            let stream = mkcp::connect(config.clone(), addresses).await?;
             return if self.tcp.tls.is_some() {
                 self.tcp.connect_tls(stream).await
             } else {
@@ -344,7 +348,7 @@ impl Egress {
             matches!(self.transport, Transport::Raw),
             "Vision requires RAW transport"
         );
-        let socket = TcpStream::connect((server, port)).await?;
+        let socket = self.tcp.resolver.tcp(server, port).await?;
         socket.set_nodelay(true)?;
         if let Some(reality) = &self.tcp.reality {
             return reality.connect_switchable(socket).await;

@@ -63,7 +63,7 @@ impl Client {
             HttpVersion::H3 => {
                 let (config, name) =
                     quic::client_config(security, server, base, false, Congestion::Cubic)?;
-                Http::H3(h3::Client::new(config, name))
+                Http::H3(h3::Client::new(config, name, tcp.resolver))
             }
         };
         let mode = match (settings.mode, reality) {

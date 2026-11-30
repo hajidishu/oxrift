@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bytes::Bytes;
 use proxy_config::UdpRelayMode;
 use proxy_core::{
@@ -17,7 +17,7 @@ use proxy_core::{
 };
 use quinn::Connection;
 use tokio::{
-    net::{UdpSocket, lookup_host},
+    net::UdpSocket,
     sync::{OwnedSemaphorePermit, mpsc},
     task::{AbortHandle, Id, JoinSet},
     time::timeout,
@@ -195,7 +195,7 @@ async fn associate(
                     {
                         *address
                     } else {
-                        let address = timeout(carrier.shared.connect, resolve(&packet.destination)).await??;
+                        let address = timeout(carrier.shared.connect, carrier.shared.resolver.udp_address(&packet.destination)).await??;
                         resolved = Some((packet.destination, address));
                         address
                     };
@@ -254,16 +254,6 @@ fn receive(
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
         Err(error) => Err(error),
     })
-}
-
-async fn resolve(target: &Destination) -> Result<SocketAddr> {
-    match &target.host {
-        Host::Ip(ip) => Ok(SocketAddr::new(*ip, target.port)),
-        Host::Domain(host) => lookup_host((host.as_str(), target.port))
-            .await?
-            .next()
-            .context("UDP target not resolved"),
-    }
 }
 
 async fn readable<'a>(

@@ -83,24 +83,17 @@ impl Destination {
             }
         }
     }
+}
 
-    pub async fn connect_udp(&self) -> Result<tokio::net::UdpSocket> {
-        let target = match &self.host {
-            Host::Ip(ip) => SocketAddr::new(*ip, self.port),
-            Host::Domain(name) => tokio::net::lookup_host((name.as_str(), self.port))
-                .await?
-                .next()
-                .ok_or_else(|| std::io::Error::other("no UDP target"))?,
-        };
-        let listen = if target.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        };
-        let socket = tokio::net::UdpSocket::bind(listen).await?;
-        socket.connect(target).await?;
-        Ok(socket)
-    }
+pub(crate) async fn connect_udp_address(target: SocketAddr) -> Result<tokio::net::UdpSocket> {
+    let listen = if target.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    };
+    let socket = tokio::net::UdpSocket::bind(listen).await?;
+    socket.connect(target).await?;
+    Ok(socket)
 }
 
 impl Host {
