@@ -10,11 +10,12 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{OwnedSemaphorePermit, Semaphore},
-    time::{Instant, Sleep, sleep, sleep_until},
+    time::{Instant, Sleep, sleep_until},
 };
 use tokio_util::sync::PollSemaphore;
 
 const CHUNK: usize = 8 * 1024;
+const POLLS_PER_DIRECTION: usize = 8;
 
 #[derive(Clone)]
 pub struct BufferBudget(Arc<Semaphore>);
@@ -80,32 +81,66 @@ where
 {
     let mut upload = Direction::new(budget);
     let mut download = Direction::new(budget);
-    let mut idle_timer = Box::pin(sleep(idle));
+    let mut deadline = Instant::now() + idle;
+    let mut idle_timer = Box::pin(sleep_until(deadline));
     poll_fn(|cx| {
-        for (flow, result) in [
-            (
-                Flow::Upload,
-                upload.poll(cx, &mut *inbound, &mut *outbound, rate),
-            ),
-            (
-                Flow::Download,
-                download.poll(cx, &mut *outbound, &mut *inbound, rate),
-            ),
-        ] {
-            if let Poll::Ready(result) = result {
-                let size = result?;
-                if size > 0 {
-                    count(flow, size);
-                    idle_timer.as_mut().reset(Instant::now() + idle);
-                    cx.waker().wake_by_ref();
+        let mut runnable = [!upload.closed, !download.closed];
+        let mut transferred = [0; 2];
+        let mut error = None;
+        // Alternate directions and yield after at most 64 KiB per direction.
+        for _ in 0..POLLS_PER_DIRECTION {
+            let results = [
+                if runnable[0] {
+                    upload.poll(cx, &mut *inbound, &mut *outbound, rate)
+                } else {
+                    Poll::Pending
+                },
+                if runnable[1] {
+                    download.poll(cx, &mut *outbound, &mut *inbound, rate)
+                } else {
+                    Poll::Pending
+                },
+            ];
+            for (direction, result) in results.into_iter().enumerate() {
+                match result {
+                    Poll::Ready(Ok(size)) if size > 0 => transferred[direction] += size,
+                    Poll::Ready(Err(failed)) => {
+                        error.get_or_insert(failed);
+                        runnable[direction] = false;
+                    }
+                    _ => runnable[direction] = false,
                 }
             }
+            if error.is_some() || runnable == [false; 2] {
+                break;
+            }
+        }
+        for (flow, size) in [Flow::Upload, Flow::Download].into_iter().zip(transferred) {
+            if size != 0 {
+                count(flow, size);
+            }
+        }
+        if let Some(error) = error {
+            return Poll::Ready(Err(error));
         }
         if upload.closed && download.closed {
             return Poll::Ready(Ok(()));
         }
+        if transferred != [0; 2] {
+            deadline = Instant::now() + idle;
+        }
         if idle_timer.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "relay idle")));
+            // A timer can fire while the activity deadline is still in the future.
+            if deadline <= Instant::now() {
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "relay idle")));
+            }
+            idle_timer.as_mut().reset(deadline);
+            if idle_timer.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Err(io::Error::new(io::ErrorKind::TimedOut, "relay idle")));
+            }
+        }
+        if runnable != [false; 2] {
+            cx.waker().wake_by_ref();
         }
         Poll::Pending
     })
@@ -115,6 +150,7 @@ where
 struct Direction {
     permits: PollSemaphore,
     queued: Option<Queued>,
+    rate_timer: Option<Pin<Box<Sleep>>>,
     needs_flush: bool,
     eof: bool,
     closed: bool,
@@ -124,7 +160,7 @@ struct Queued {
     data: Box<[u8]>,
     offset: usize,
     _permit: OwnedSemaphorePermit,
-    delay: Option<Pin<Box<Sleep>>>,
+    delayed: bool,
 }
 
 impl Direction {
@@ -132,6 +168,7 @@ impl Direction {
         Self {
             permits: PollSemaphore::new(Arc::clone(&budget.0)),
             queued: None,
+            rate_timer: None,
             needs_flush: false,
             eof: false,
             closed: false,
@@ -148,22 +185,8 @@ impl Direction {
         if self.closed {
             return Poll::Ready(Ok(0));
         }
-        if let Some(queued) = &mut self.queued {
-            if let Some(delay) = &mut queued.delay {
-                ready!(delay.as_mut().poll(cx));
-                queued.delay = None;
-            }
-            let count =
-                ready!(Pin::new(&mut *writer).poll_write(cx, &queued.data[queued.offset..]))?;
-            if count == 0 {
-                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-            }
-            queued.offset += count;
-            if queued.offset == queued.data.len() {
-                self.queued = None;
-            }
-            self.needs_flush = true;
-            return Poll::Ready(Ok(count));
+        if self.queued.is_some() {
+            return self.poll_queued(cx, writer);
         }
         if self.needs_flush {
             ready!(Pin::new(&mut *writer).poll_flush(cx))?;
@@ -177,14 +200,18 @@ impl Direction {
             let bytes = buffer.filled();
             if !bytes.is_empty() {
                 if let Some(rate) = rate {
+                    let deadline = rate.until(bytes.len());
+                    match &mut self.rate_timer {
+                        Some(timer) => timer.as_mut().reset(deadline),
+                        None => self.rate_timer = Some(Box::pin(sleep_until(deadline))),
+                    }
                     self.queued = Some(Queued {
                         data: bytes.into(),
                         offset: 0,
                         _permit: permit,
-                        delay: Some(Box::pin(sleep_until(rate.until(bytes.len())))),
+                        delayed: true,
                     });
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
+                    return self.poll_queued(cx, writer);
                 }
                 let count = match Pin::new(&mut *writer).poll_write(cx, bytes) {
                     Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
@@ -196,7 +223,7 @@ impl Direction {
                         data: bytes[count..].into(),
                         offset: 0,
                         _permit: permit,
-                        delay: None,
+                        delayed: false,
                     });
                 }
                 if count == 0 {
@@ -210,5 +237,28 @@ impl Direction {
         ready!(Pin::new(writer).poll_shutdown(cx))?;
         self.closed = true;
         Poll::Ready(Ok(0))
+    }
+
+    fn poll_queued(
+        &mut self,
+        cx: &mut Context<'_>,
+        writer: &mut (impl AsyncWrite + Unpin + ?Sized),
+    ) -> Poll<io::Result<usize>> {
+        let queued = self.queued.as_mut().expect("queued relay data");
+        if queued.delayed {
+            let timer = self.rate_timer.as_mut().expect("relay rate timer");
+            ready!(timer.as_mut().poll(cx));
+            queued.delayed = false;
+        }
+        let count = ready!(Pin::new(writer).poll_write(cx, &queued.data[queued.offset..]))?;
+        if count == 0 {
+            return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+        }
+        queued.offset += count;
+        if queued.offset == queued.data.len() {
+            self.queued = None;
+        }
+        self.needs_flush = true;
+        Poll::Ready(Ok(count))
     }
 }
