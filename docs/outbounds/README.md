@@ -8,7 +8,7 @@ outbounds:
     protocol: vless
     server: "proxy.example.net"
     port: 443
-    uuid: { env: VLESS_UUID }
+    uuid: "4b39503a-89ba-4e56-912b-99a97345983a"
     transport: { type: raw }  # TCP 传输
     security:
       type: tls

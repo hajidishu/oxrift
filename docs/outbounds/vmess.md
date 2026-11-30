@@ -21,7 +21,7 @@ outbounds:
 | --- | --- |
 | `server` | 必填。服务端地址。 |
 | `port` | 必填。服务端端口。 |
-| `uuid` | 必填。填写服务端分配的 UUID，也可通过 `env` 或 `file` 引用。 |
+| `uuid` | 必填。填写服务端分配的 UUID。 |
 | `cipher` | 默认 `auto`，使用 `aes-128-gcm`。还可选 `chacha20-poly1305`、`none` 或 `zero`。 |
 | `transport` | 示例使用 [RAW](../transports/raw.md)，按服务端的[传输方式](../transports/README.md)填写。 |
 | `security` | 示例使用 [TLS 出站](../security/tls.md#出站)，按服务端配置填写。 |

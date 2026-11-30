@@ -57,6 +57,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 - Keep the main configuration page focused on global settings and links. Give DNS and routing their own pages. Give inbounds and outbounds a common-fields page for each direction and a page for each protocol. Give reusable transports and security types their own pages. Keep XHTTP variants on the XHTTP page and protocol-specific settings on the relevant protocol page.
 - Mark user-defined YAML mapping keys with inline comments. Show where each name is referenced and distinguish fixed field names and accepted values in examples.
 - Include a short example of nested configuration on its parent reference page. Link the field or selectable type to its dedicated reference below the example.
+- Use literal example values for UUIDs, passwords, tokens, and keys that accept strings. Show file paths for fields that read files, such as TLS and REALITY private keys. Omit environment-variable syntax and setup from user-facing documentation.
 - Write for someone configuring or maintaining Oxrift. Record settled requirements as project guidance and keep user-facing pages focused on the product.
 
 ## Git and local testing

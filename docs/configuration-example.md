@@ -61,7 +61,7 @@ inbounds:
 user_sets:
   personal_users:  # “personal_users”为可自定义的用户集合名
     alice:  # “alice”为可自定义的用户名
-      uuid: { env: OXRIFT_ALICE_UUID }  # 填写存有用户 UUID 的环境变量名
+      uuid: "4b39503a-89ba-4e56-912b-99a97345983a"  # 替换为用户的 UUID
       speed_limit: "100Mbps"  # 可选，用户限速
       device_limit: 2  # 可选，同时在线的不同来源 IP 数上限
 
@@ -70,7 +70,7 @@ outbounds:
     protocol: vless
     server: "upstream.example.net"  # 远程代理节点
     port: 443
-    uuid: { env: OXRIFT_UPSTREAM_UUID }  # 填写存有上游 UUID 的环境变量名
+    uuid: "5b39503a-89ba-4e56-912b-99a97345983a"  # 替换为远程节点分配的 UUID
     packet_encoding: xudp  # UDP 使用 XUDP
     transport: { type: raw }
     security:

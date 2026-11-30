@@ -6,8 +6,8 @@ outbounds:
     protocol: tuic
     server: "proxy.example.net"
     port: 443
-    uuid: { env: TUIC_UUID }
-    password: { env: TUIC_PASSWORD }
+    uuid: "6150df68-2534-47d9-b580-cbda8cf744c3"
+    password: "replace-with-your-tuic-password"
     security:
       type: tls
       server_name: "proxy.example.net"

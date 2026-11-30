@@ -19,8 +19,8 @@ inbounds:
 user_sets:
   tuic_users:  # “tuic_users”为可自定义的用户集合名
     alice:  # “alice”为可自定义的用户名
-      uuid: { env: TUIC_ALICE_UUID }
-      password: { env: TUIC_ALICE_PASSWORD }
+      uuid: "6150df68-2534-47d9-b580-cbda8cf744c3"
+      password: "replace-with-your-tuic-password"
 ```
 
 | 字段 | 说明 |

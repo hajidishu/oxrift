@@ -6,8 +6,7 @@ outbounds:
     protocol: vless
     server: "proxy.example.net"
     port: 443
-    uuid:
-      env: VLESS_UUID
+    uuid: "4b39503a-89ba-4e56-912b-99a97345983a"
     transport:
       type: ws
       path: "/proxy"
@@ -21,7 +20,7 @@ outbounds:
 
 | 字段 | 说明 |
 | --- | --- |
-| `uuid` | 必填。填写服务端分配的 UUID 或秘密引用。 |
+| `uuid` | 必填。填写服务端分配的 UUID 。 |
 | `encryption` | 可选。填写与服务端配对的 VLESS Encryption 配置字符串。省略或填 `none` 时关闭。 |
 | `flow` | 可选。服务端用户启用 Vision 时填写 `xtls-rprx-vision`。可以启用 `encryption`，也可以用 [RAW](../transports/raw.md) 搭配 TLS 1.3 或 REALITY。 |
 | `packet_encoding` | 可选。普通 VLESS 默认 `native`，按原生 VLESS UDP 格式发送。Vision 默认使用 `xudp`。也可为支持 XUDP 的普通 VLESS 出站显式设置 `xudp`。 |

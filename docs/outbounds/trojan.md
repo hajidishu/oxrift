@@ -13,7 +13,7 @@ outbounds:
       server_name: "proxy.example.net"
 ```
 
-`server`、`port` 和 `password` 必填。密码可以直接填写，也可通过 `env` 或 `file` 引用。传输和安全设置需要和服务端一致。
+`server`、`port` 和 `password` 必填。填写服务端分配的密码。传输和安全设置需要和服务端一致。
 
 | 字段 | 配置文档 |
 | --- | --- |

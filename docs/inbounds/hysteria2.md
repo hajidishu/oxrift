@@ -20,7 +20,7 @@ inbounds:
 user_sets:
   hy2_users:  # “hy2_users”为可自定义的用户集合名
     alice:  # “alice”为可自定义的用户名
-      password: { env: HY2_ALICE_PASSWORD }
+      password: "replace-with-your-hysteria2-password"
 ```
 
 | 字段 | 说明 |
@@ -30,7 +30,7 @@ user_sets:
 | `hysteria2.bandwidth.up_mbps` | 服务端发送上限，对应客户端**下载**。单位为 Mbps，默认 `0`，表示不设置上限。 |
 | `hysteria2.bandwidth.down_mbps` | 服务端接收上限，对应客户端**上传**。单位为 Mbps，默认 `0`，表示不设置上限。 |
 | `hysteria2.ignore_client_bandwidth` | 默认 `false`。设为 `true` 时，服务端使用 BBR，并请客户端使用自己的自适应拥塞控制。 |
-| `hysteria2.obfs` | 可选。填写 `{ type: salamander, password: { env: HY2_OBFS_PASSWORD } }`。混淆密码与客户端一致。 |
+| `hysteria2.obfs` | 可选。填写 `{ type: salamander, password: "replace-with-your-obfs-password" }`。混淆密码与客户端一致。 |
 
 客户端申报下载带宽且服务端接受申报时，服务端以客户端申报值和自身发送上限中的较小值运行 Brutal。客户端未申报下载带宽时，服务端使用 BBR。带宽设置参与 Brutal 协商，用户级限速用 `speed_limit`。
 

@@ -7,7 +7,7 @@ outbounds:
     server: "proxy.example.net"
     port: 2012
     username: alice
-    password: { env: MIERU_PASSWORD }
+    password: "replace-with-a-long-password"
     mieru:
       network: tcp
 ```
@@ -15,7 +15,7 @@ outbounds:
 | 字段 | 说明 |
 | --- | --- |
 | `server`、`port` | 必填。服务端地址和端口。 |
-| `username`、`password` | 必填。密码可直接填写，也可使用 `env` 或 `file` 引用。 |
+| `username`、`password` | 必填。填写服务端分配的用户名和密码。 |
 | `mieru.network` | `tcp`（默认）或 `udp`，与服务端一致。 |
 | `mieru.mtu` | UDP 模式下的 MTU，默认 `1400`，范围 `1280–1500`。 |
 

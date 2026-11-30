@@ -15,7 +15,7 @@ security:
 | 字段 | 说明 |
 | --- | --- |
 | `certificate_file` | 必填。PEM 证书链文件路径。 |
-| `private_key` | 必填。证书私钥的 `file` 或 `env` 引用。 |
+| `private_key` | 必填。`file` 填写 PEM 私钥文件路径。 |
 | `alpn` | 可选。允许协商的协议列表。省略时按选定传输使用默认值。 |
 
 ## 出站

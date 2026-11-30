@@ -9,8 +9,7 @@ security:
   type: reality
   target: "www.example.net:443"
   server_names: ["www.example.net"]
-  private_key:
-    env: REALITY_PRIVATE_KEY
+  private_key: { file: "./certs/reality.key" }
   short_ids: ["0123456789abcdef"]
 ```
 
@@ -18,7 +17,7 @@ security:
 | --- | --- |
 | `target` | 必填。握手目标地址，格式为 `主机:端口`。 |
 | `server_names` | 必填。允许客户端使用的服务器名称列表。 |
-| `private_key` | 必填。REALITY 私钥的 `env` 或 `file` 引用。 |
+| `private_key` | 必填。`file` 填写保存 REALITY 私钥字符串的文件路径。 |
 | `short_ids` | 必填。短 ID 列表。每项至多 16 个十六进制字符，长度为偶数。 |
 
 ## 出站
@@ -27,8 +26,7 @@ security:
 security:
   type: reality
   server_name: "www.example.net"
-  public_key:
-    env: REALITY_PUBLIC_KEY
+  public_key: "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo"  # 替换为服务端公钥
   short_id: "0123456789abcdef"
   fingerprint: chrome
 ```
@@ -36,7 +34,7 @@ security:
 | 字段 | 说明 |
 | --- | --- |
 | `server_name` | 必填。填写入站 `server_names` 中的一项。 |
-| `public_key` | 必填。填写服务端公钥或对应的 `env`、`file` 引用。 |
+| `public_key` | 必填。填写服务端公钥。 |
 | `short_id` | 必填。填写入站 `short_ids` 中的一项。 |
 | `fingerprint` | 可选。默认 `rustls`。也可选 `chrome` 或 `firefox`，版本见 [TLS 出站字段](tls.md#出站)。 |
 

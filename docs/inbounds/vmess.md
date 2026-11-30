@@ -23,7 +23,7 @@ user_sets:
       uuid: "6150df68-2534-47d9-b580-cbda8cf744c3"
 ```
 
-`user_set` 必填。每个用户填写唯一的 `uuid`，也可通过 `env` 或 `file` 引用。客户端使用 VMess AEAD，部分客户端的配置项为 `alterId: 0` 或 `alter_id: 0`。
+`user_set` 必填。每个用户填写唯一的 `uuid`。客户端使用 VMess AEAD，部分客户端的配置项为 `alterId: 0` 或 `alter_id: 0`。
 
 | 字段 | 配置文档 |
 | --- | --- |

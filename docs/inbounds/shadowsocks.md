@@ -8,14 +8,14 @@ inbounds:
     protocol: shadowsocks
     listen: "0.0.0.0:8388"
     cipher: 2022-blake3-chacha20-poly1305
-    server_key: { env: SS2022_KEY }
+    server_key: "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="  # 替换为自己的 Base64 密钥
 ```
 
 | 字段 | 说明 |
 | --- | --- |
 | `cipher` | 经典 AEAD 支持 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`。AEAD-2022 支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm`、`2022-blake3-chacha20-poly1305`。 |
-| `password` | 经典 AEAD 必填。填写密码或秘密引用。 |
-| `server_key` | AEAD-2022 必填。填写 Base64 密钥或秘密引用。AES-128 使用 16 字节原始密钥，AES-256 和 ChaCha20 使用 32 字节。 |
+| `password` | 经典 AEAD 必填。填写密码。 |
+| `server_key` | AEAD-2022 必填。填写 Base64 密钥。AES-128 使用 16 字节原始密钥，AES-256 和 ChaCha20 使用 32 字节。 |
 | `user_set` | 可选。两种 AEAD-2022 AES 支持多用户，每位用户在集合中填写 Base64 `key`。AEAD-2022 ChaCha20 使用单个共享密钥。 |
 
 节点使用协议自带的 TCP 与 UDP 传输及加密。[Shadowsocks AEAD-2022 规范](https://shadowsocks.org/doc/sip022.html)

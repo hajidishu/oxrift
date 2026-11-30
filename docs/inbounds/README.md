@@ -24,8 +24,7 @@ inbounds:
 user_sets:
   private_users:  # “private_users”为可自定义的用户集合名
     alice:  # “alice”为可自定义的用户名
-      uuid:
-        env: MANUAL_ALICE_UUID
+      uuid: "4b39503a-89ba-4e56-912b-99a97345983a"
       speed_limit: "100Mbps"
       device_limit: 2
 ```

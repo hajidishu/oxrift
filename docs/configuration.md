@@ -42,7 +42,7 @@ remote_configs:
 
 `config_files` 和 `remote_configs` 可以分别填写，也可以同时使用。两项均省略或为空时，Oxrift 记录一条 WARN 并继续运行。每张表内的名称须唯一。
 
-相对路径从声明它的 YAML 文件所在目录算起。秘密引用使用 `{ env: 变量名 }` 或 `{ file: "./文件路径" }`。
+相对路径从声明它的 YAML 文件所在目录算起。
 
 ## 检查与启动
 
