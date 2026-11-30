@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 use crate::{
-    Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, PemIdentity, RoutingPolicy, Update,
+    Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, PemIdentity, RoutingPolicy, TrafficError,
+    Update,
 };
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -28,6 +29,10 @@ pub struct V2Node {
 }
 
 impl V2Node {
+    pub fn origin(&self) -> String {
+        self.base.origin().ascii_serialization()
+    }
+
     pub fn new(url: &str, token: String) -> Result<Self> {
         let base = Url::parse(url).context("invalid panel URL")?;
         let local = base.host_str().is_some_and(|host| {
@@ -47,6 +52,7 @@ impl V2Node {
         ensure!(!token.is_empty(), "panel token is empty");
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(10))
             .build()?;
         Ok(Self {
@@ -120,25 +126,45 @@ impl V2Node {
         Ok(Update::Changed { value, etag })
     }
 
-    async fn post<T: Serialize>(&self, id: u64, path: &str, value: &T) -> Result<()> {
-        let response = self
-            .request(id, Method::POST, path)?
+    async fn post<T: Serialize>(&self, id: u64, path: &str, value: &T) -> Result<(), TrafficError> {
+        let request = self
+            .request(id, Method::POST, path)
+            .map_err(TrafficError::NotApplied)?
             .json(value)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?;
-        ensure!(
-            response.status().is_success(),
-            "panel report HTTP {}",
-            response.status()
-        );
-        let response: Value = serde_json::from_slice(&read_body(response).await?)
-            .context("invalid report acknowledgement")?;
-        ensure!(
-            response.get("data").and_then(Value::as_bool) == Some(true),
-            "panel report was not acknowledged"
-        );
-        Ok(())
+            .build()
+            .map_err(|error| TrafficError::NotApplied(error.without_url().into()))?;
+        let response = self.client.execute(request).await.map_err(|error| {
+            let connect = error.is_connect();
+            let error = error.without_url().into();
+            if connect {
+                TrafficError::NotApplied(error)
+            } else {
+                TrafficError::Unconfirmed(error)
+            }
+        })?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let error = anyhow::anyhow!("panel report HTTP {status}");
+            return Err(match status {
+                StatusCode::BAD_REQUEST
+                | StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::NOT_FOUND
+                | StatusCode::METHOD_NOT_ALLOWED => TrafficError::NotApplied(error),
+                _ => TrafficError::Unconfirmed(error),
+            });
+        }
+        let result = async {
+            let response: Value = serde_json::from_slice(&read_body(response).await?)
+                .context("invalid report acknowledgement")?;
+            ensure!(
+                response.get("data").and_then(Value::as_bool) == Some(true),
+                "panel report was not acknowledged"
+            );
+            Ok(())
+        }
+        .await;
+        result.map_err(TrafficError::Unconfirmed)
     }
 }
 
@@ -205,7 +231,11 @@ impl Panel for V2Node {
         })
     }
 
-    fn traffic<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, [u64; 2]>) -> PanelFuture<'a, ()> {
+    fn traffic<'a>(
+        &'a self,
+        id: u64,
+        data: &'a BTreeMap<u64, [u64; 2]>,
+    ) -> PanelFuture<'a, (), TrafficError> {
         Box::pin(async move { self.post(id, TRAFFIC, data).await })
     }
 
@@ -215,7 +245,11 @@ impl Panel for V2Node {
                 .iter()
                 .map(|(uid, ips)| (uid, ips.iter().map(|ip| format!("{ip}_{id}")).collect()))
                 .collect();
-            self.post(id, ONLINE, &data).await
+            self.post(id, ONLINE, &data)
+                .await
+                .map_err(|error| match error {
+                    TrafficError::NotApplied(error) | TrafficError::Unconfirmed(error) => error,
+                })
         })
     }
 }

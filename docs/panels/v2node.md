@@ -30,6 +30,8 @@ remote_configs:
 
 面板提供监听地址、端口、协议、传输、安全设置、路由、用户、限额和同步周期。后台按节点独立同步并向原面板上报。配置刷新失败时继续使用当前监听。用户数据超过时限后，该节点暂停接受新连接。面板确认撤销用户后，该用户的已有连接会关闭。
 
+流量批次保存在 `oxrift.yaml` 旁的 `.oxrift-cache/traffic/`。Oxrift 会重试确认未入账的批次。如果面板可能已接收但回执丢失，Oxrift 会保留 `*.unconfirmed.json` 供核对，并继续上报新流量。核对时按日志中的节点和文件定位批次，确认面板的入账情况后再补记或归档。
+
 [Hysteria2](../inbounds/hysteria2.md) 从面板读取 TLS、Salamander 和上下行带宽。面板的 `up_mbps` 是服务端发送带宽，`down_mbps` 是服务端接收带宽。两项均为 `0` 时，shuv2b 会通知服务端忽略客户端带宽申报，使用 BBR。
 
 [TUIC](../inbounds/tuic.md) 从面板读取 TLS、拥塞控制和早期数据选项。面板节点的拥塞控制默认是 `cubic`。Hysteria2 的密码和 TUIC 的 UUID、密码由面板用户凭据决定。两个协议都需要放行节点的 UDP 端口。

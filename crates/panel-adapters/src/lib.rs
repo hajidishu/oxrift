@@ -86,7 +86,13 @@ pub enum NodeProtocol {
     },
 }
 
-pub type PanelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+pub type PanelFuture<'a, T, E = anyhow::Error> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a>>;
+
+pub enum TrafficError {
+    NotApplied(anyhow::Error),
+    Unconfirmed(anyhow::Error),
+}
 
 pub trait Panel: Send + Sync {
     fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>>;
@@ -95,6 +101,10 @@ pub trait Panel: Send + Sync {
         id: u64,
         etag: Option<&'a str>,
     ) -> PanelFuture<'a, Update<Vec<UserSpec>>>;
-    fn traffic<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, [u64; 2]>) -> PanelFuture<'a, ()>;
+    fn traffic<'a>(
+        &'a self,
+        id: u64,
+        data: &'a BTreeMap<u64, [u64; 2]>,
+    ) -> PanelFuture<'a, (), TrafficError>;
     fn online<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()>;
 }

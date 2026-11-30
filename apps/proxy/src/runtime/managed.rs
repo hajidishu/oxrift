@@ -1,8 +1,8 @@
 mod policy;
+mod reporting;
 
 use std::{
-    collections::{BTreeMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -12,10 +12,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, Update};
 use proxy_config::Protocol;
 use proxy_core::{
-    protocol::shadowsocks::UdpServer,
-    routing::Router,
-    transport::Ingress,
-    users::{User, Users},
+    protocol::shadowsocks::UdpServer, routing::Router, transport::Ingress, users::Users,
 };
 use tokio::{sync::watch, task::JoinHandle, time::sleep};
 use tokio_util::sync::CancellationToken;
@@ -31,9 +28,26 @@ use super::{
 pub struct Binding {
     pub name: String,
     pub geo_cache: PathBuf,
+    pub traffic_cache: PathBuf,
     pub adapter: Arc<dyn Panel>,
     pub id: u64,
     pub max_staleness: Duration,
+}
+
+pub(super) fn traffic_cache(app: &Path, binding: &str, url: &str) -> PathBuf {
+    let mut key = blake3::Hasher::new();
+    for part in [
+        app.file_name().unwrap_or_default().as_encoded_bytes(),
+        binding.as_bytes(),
+        url.as_bytes(),
+    ] {
+        key.update(&(part.len() as u64).to_le_bytes());
+        key.update(part);
+    }
+    app.parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(".oxrift-cache/traffic")
+        .join(key.finalize().to_hex().as_str())
 }
 
 struct Running {
@@ -57,9 +71,15 @@ struct SyncState {
 pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
     let users = Arc::new(Users::managed());
     let last_sync = Arc::new(Mutex::new(Instant::now()));
-    let unconfirmed = Arc::new(Mutex::new(HashSet::new()));
     let mut state = SyncState::default();
-    let mut push = None;
+    let (schedule, schedule_rx) = watch::channel(None);
+    let stop_reporter = CancellationToken::new();
+    let reporter = tokio::spawn(reporting::run(
+        binding.clone(),
+        users.clone(),
+        schedule_rx,
+        stop_reporter.clone(),
+    ));
     let mut pull_interval = Duration::from_secs(5);
     loop {
         let update = tokio::select! {
@@ -70,19 +90,14 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
         match update {
             Ok(Some((pull, report, threshold))) => {
                 pull_interval = pull;
-                if let Some((stop, task)) = push.take() {
-                    stop_reporter(stop, task).await;
-                }
-                let stop = shared.shutdown.child_token();
-                let reporter = tokio::spawn(report_loop(
-                    binding.clone(),
-                    users.clone(),
-                    unconfirmed.clone(),
-                    stop.clone(),
-                    report,
-                    threshold,
-                ));
-                push = Some((stop, reporter));
+                schedule.send_if_modified(|current| {
+                    let next = Some((report, threshold));
+                    if *current == next {
+                        return false;
+                    }
+                    *current = next;
+                    true
+                });
             }
             Ok(None) => {}
             Err(error) => log::warn!("{}: {error:#}", binding.name),
@@ -93,9 +108,6 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
         }
     }
 
-    if let Some((stop, task)) = push {
-        stop_reporter(stop, task).await;
-    }
     state.geodata.stop().await;
     if let Some(running) = state.running {
         running.cancellation.cancel();
@@ -104,11 +116,8 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
             let _ = task.await;
         }
     }
-}
-
-async fn stop_reporter(stop: CancellationToken, task: JoinHandle<()>) {
-    stop.cancel();
-    let _ = task.await;
+    stop_reporter.cancel();
+    let _ = reporter.await;
 }
 
 async fn sync(
@@ -454,68 +463,4 @@ fn spawn_shadowsocks_udp(
         stop.clone(),
     ));
     (stop, task)
-}
-
-async fn report_loop(
-    binding: Binding,
-    users: Arc<Users>,
-    unconfirmed: Arc<Mutex<HashSet<u64>>>,
-    stop: CancellationToken,
-    interval: Duration,
-    threshold: u64,
-) {
-    loop {
-        tokio::select! {
-            _ = stop.cancelled() => return,
-            _ = sleep(interval) => {}
-        }
-        let (traffic, snapshots) = reportable(
-            &users,
-            threshold,
-            &unconfirmed.lock().expect("report state poisoned"),
-        );
-        if !traffic.is_empty() {
-            match binding.adapter.traffic(binding.id, &traffic).await {
-                Ok(()) => {
-                    for (user, upload, download) in snapshots {
-                        user.acknowledge(upload, download);
-                    }
-                }
-                Err(error) => {
-                    unconfirmed
-                        .lock()
-                        .expect("report state poisoned")
-                        .extend(traffic.keys().copied());
-                    log::warn!(
-                        "{}: traffic acknowledgement unknown, batch held: {error:#}",
-                        binding.name
-                    );
-                }
-            }
-        }
-        let online = users.online().into_iter().collect::<BTreeMap<_, _>>();
-        if let Err(error) = binding.adapter.online(binding.id, &online).await {
-            log::warn!("{}: online report: {error:#}", binding.name);
-        }
-    }
-}
-
-type Snapshots = Vec<(Arc<User>, u64, u64)>;
-
-fn reportable(
-    users: &Users,
-    threshold: u64,
-    unconfirmed: &HashSet<u64>,
-) -> (BTreeMap<u64, [u64; 2]>, Snapshots) {
-    let mut snapshots = users.counters();
-    snapshots.retain(|(user, _, _)| !unconfirmed.contains(&user.spec.uid));
-    let mut traffic = BTreeMap::<u64, [u64; 2]>::new();
-    for (user, up, down) in &snapshots {
-        let total = traffic.entry(user.spec.uid).or_default();
-        total[0] = total[0].saturating_add(*up);
-        total[1] = total[1].saturating_add(*down);
-    }
-    traffic.retain(|_, amount| amount[0].saturating_add(amount[1]) >= threshold);
-    snapshots.retain(|(user, _, _)| traffic.contains_key(&user.spec.uid));
-    (traffic, snapshots)
 }
