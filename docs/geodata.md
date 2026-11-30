@@ -38,7 +38,7 @@ routing:
 
 支持 Xray 和 V2Ray 的 Protobuf `.dat` 文件。可使用 MetaCubeX、Loyalsoldier、XTLS 或 V2Fly 的发布地址，V2Fly 的 GeoSite 文件名为 `dlc.dat`。 [MetaCubeX](https://github.com/MetaCubeX/meta-rules-dat) · [Loyalsoldier](https://github.com/Loyalsoldier/v2ray-rules-dat) · [XTLS](https://github.com/XTLS/Xray-rules-dat) · [V2Fly GeoSite](https://github.com/v2fly/domain-list-community) · [V2Fly GeoIP](https://github.com/v2fly/geoip)
 
-远程数据按配置来源独立缓存。首次使用 URL 时下载数据。从缓存启动后会在后台检查更新，后续按刷新间隔检查。下载失败、文件损坏或新版缺少正在使用的分类时，继续使用上一版数据。需要多台节点使用同一版本时，可以填写固定版本的 URL 和 `sha256`。
+远程数据按配置来源分别缓存在 `oxrift.yaml` 同目录下的 `.oxrift-cache/geodata/` 中。首次使用 URL 时下载数据。从缓存启动后会在后台检查更新，后续按刷新间隔检查。下载失败、文件损坏或新版缺少正在使用的分类时，继续使用上一版数据。需要多台节点使用同一版本时，可以填写固定版本的 URL 和 `sha256`。
 
 | `match` 字段 | 用法 |
 | --- | --- |

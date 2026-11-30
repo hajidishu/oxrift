@@ -30,7 +30,6 @@ pub struct Shared {
     pub connect: Duration,
     pub idle: Duration,
     pub shutdown: CancellationToken,
-    pub debug: bool,
 }
 
 pub struct NodeState {

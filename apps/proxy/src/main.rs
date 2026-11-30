@@ -1,3 +1,4 @@
+mod logging;
 mod runtime;
 
 use std::{env, path::Path};
@@ -23,6 +24,7 @@ async fn main() -> Result<()> {
     let path = Path::new(&path);
     proxy_core::security::init_crypto();
     let config = proxy_config::load(path)?;
+    logging::init(config.logging.level)?;
     let prepared = runtime::prepare(config, path)
         .await
         .with_context(|| format!("prepare {}", path.display()))?;

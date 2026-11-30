@@ -64,8 +64,8 @@ pub(super) async fn serve(
             _ = cancellation.cancelled() => return Ok(()),
             _ = sleep(shared.idle), if tasks.is_empty() => return Ok(()),
             Some(result) = tasks.join_next(), if !tasks.is_empty() => {
-                if let Ok(Err(error)) = result && shared.debug {
-                    eprintln!("sing-mux stream from {peer}: {error:#}");
+                if let Ok(Err(error)) = result {
+                    log::debug!("sing-mux stream from {peer}: {error:#}");
                 }
             }
             next = incoming.next() => {

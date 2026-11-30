@@ -14,7 +14,7 @@ pub(super) async fn serve(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = endpoint.local_addr() {
-        eprintln!("{} listening on {address} (QUIC)", states.borrow().label);
+        log::info!("{} listening on {address} (QUIC)", states.borrow().label);
     }
     let mut carriers = JoinSet::new();
     loop {
@@ -51,9 +51,8 @@ pub(super) async fn serve(
                                 let cancellation = cancellation.clone();
                                 let peer = conn.remote_address();
                                 tasks.spawn(async move {
-                                    if let Err(error) = connection(node, shared.clone(), stream, peer, cancellation, permit).await
-                                        && shared.debug {
-                                        eprintln!("QUIC stream from {peer}: {error:#}");
+                                    if let Err(error) = connection(node, shared.clone(), stream, peer, cancellation, permit).await {
+                                        log::debug!("QUIC stream from {peer}: {error:#}");
                                     }
                                 });
                             }

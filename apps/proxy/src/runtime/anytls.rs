@@ -108,8 +108,8 @@ pub(super) async fn serve(
                 let account = account.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = forward(stream, &node, &shared, peer, &account).await && shared.debug {
-                        eprintln!("AnyTLS stream from {peer}: {error:#}");
+                    if let Err(error) = forward(stream, &node, &shared, peer, &account).await {
+                        log::debug!("AnyTLS stream from {peer}: {error:#}");
                     }
                 });
             }

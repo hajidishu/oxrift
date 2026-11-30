@@ -225,9 +225,7 @@ async fn associate(
         match timeout(idle, activity).await {
             Ok(Ok(true)) => {}
             Ok(Err(error)) => {
-                if carrier.shared.debug {
-                    eprintln!("{} QUIC datagrams: {error:#}", carrier.node.label);
-                }
+                log::debug!("{} QUIC datagrams: {error:#}", carrier.node.label);
                 break;
             }
             _ => break,

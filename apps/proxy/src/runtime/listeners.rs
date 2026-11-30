@@ -83,7 +83,7 @@ async fn serve_tcp(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = listener.local_addr() {
-        eprintln!("{} listening on {address}", states.borrow().label);
+        log::info!("{} listening on {address}", states.borrow().label);
     }
     let mut carriers = JoinSet::new();
     loop {
@@ -101,7 +101,6 @@ async fn serve_tcp(
                         let cancellation = cancellation.clone();
                         carriers.spawn(async move {
                             let node = states.borrow().clone();
-                            let debug = shared.debug;
                             let Some(ingress) = &node.ingress else { return; };
                             let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
                             let session_handshake = (node.anytls.is_some() || node.mieru.is_some()).then_some(handshake);
@@ -109,30 +108,25 @@ async fn serve_tcp(
                                 Ok(Ok(Incoming::One(stream))) if node.mieru.is_some() => {
                                     let _carrier = carrier;
                                     let handshake = session_handshake.expect("Mieru handshake permit");
-                                    if let Err(error) = super::mieru::serve(node, states, shared, stream, peer, cancellation, handshake).await
-                                        && debug {
-                                        eprintln!("Mieru carrier from {peer}: {error:#}");
+                                    if let Err(error) = super::mieru::serve(node, states, shared, stream, peer, cancellation, handshake).await {
+                                        log::debug!("Mieru carrier from {peer}: {error:#}");
                                     }
                                 }
                                 Ok(Ok(Incoming::One(stream))) if node.anytls.is_some() => {
                                     let _carrier = carrier;
                                     let handshake = session_handshake.expect("AnyTLS handshake permit");
-                                    if let Err(error) = super::anytls::serve(node, states, shared, stream, peer, cancellation, handshake).await
-                                        && debug {
-                                        eprintln!("AnyTLS carrier from {peer}: {error:#}");
+                                    if let Err(error) = super::anytls::serve(node, states, shared, stream, peer, cancellation, handshake).await {
+                                        log::debug!("AnyTLS carrier from {peer}: {error:#}");
                                     }
                                 }
                                 Ok(Ok(Incoming::One(stream))) => {
-                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, carrier).await
-                                        && debug {
-                                        eprintln!("connection from {peer}: {error:#}");
+                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, carrier).await {
+                                        log::debug!("connection from {peer}: {error:#}");
                                     }
                                 }
                                 Ok(Ok(Incoming::Fallback(mut stream, target, reason))) => {
                                     let _carrier = carrier;
-                                    if debug {
-                                        eprintln!("REALITY fallback from {peer}: {reason:#}");
-                                    }
+                                    log::debug!("REALITY fallback from {peer}: {reason:#}");
                                     if let Ok(Ok(mut remote)) = timeout(shared.connect, tokio::net::TcpStream::connect(&target)).await {
                                         tokio::select! {
                                             _ = cancellation.cancelled() => {}
@@ -154,24 +148,22 @@ async fn serve_tcp(
                                                 let shared = shared.clone();
                                                 let cancellation = cancellation.clone();
                                                 tasks.spawn(async move {
-                                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, permit).await
-                                                        && debug {
-                                                        eprintln!("connection from {peer}: {error:#}");
+                                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, permit).await {
+                                                        log::debug!("connection from {peer}: {error:#}");
                                                     }
                                                 });
                                             }
                                         }
                                     }
                                 }
-                                Ok(Err(error)) if debug => eprintln!("transport from {peer}: {error:#}"),
-                                Err(_) if debug => eprintln!("transport handshake timeout from {peer}"),
-                                _ => {}
+                                Ok(Err(error)) => log::debug!("transport from {peer}: {error:#}"),
+                                Err(_) => log::debug!("transport handshake timeout from {peer}"),
                             }
                         });
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(error) => {
-                        eprintln!("listener accept: {error}");
+                        log::error!("listener accept: {error}");
                         tokio::time::sleep(Duration::from_millis(200)).await;
                     }
                 }

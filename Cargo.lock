@@ -1447,6 +1447,7 @@ dependencies = [
  "bytes",
  "flate2",
  "http",
+ "log",
  "panel-adapters",
  "proxy-config",
  "proxy-core",

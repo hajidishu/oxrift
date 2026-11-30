@@ -50,11 +50,6 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         .as_deref()
         .map_or(Ok(128 * 1024 * 1024), parse_bytes)
         .context("limits.relay_buffer_budget")?;
-    let level = config.logging.level.as_deref().unwrap_or("info");
-    ensure!(
-        matches!(level, "error" | "warn" | "info" | "debug" | "trace"),
-        "invalid logging.level"
-    );
     let shared = Arc::new(Shared {
         permits: Arc::new(Semaphore::new(max_connections)),
         handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
@@ -66,7 +61,6 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         idle: duration(&limits.idle_timeout, Duration::from_secs(300))
             .context("limits.idle_timeout")?,
         shutdown: CancellationToken::new(),
-        debug: matches!(level, "debug" | "trace"),
     });
     let mut panels = Vec::new();
     for (name, remote) in config.remote_configs {
@@ -163,7 +157,7 @@ pub async fn run(prepared: Prepared) -> Result<()> {
         refreshes.extend(source.refresh);
     }
     if bound.is_empty() && prepared.panels.is_empty() {
-        eprintln!("WARN no proxy listeners or remote configurations configured");
+        log::warn!("no proxy listeners or remote configurations configured");
     }
 
     let shared = prepared.shared;

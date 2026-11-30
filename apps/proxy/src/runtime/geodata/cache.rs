@@ -137,6 +137,6 @@ fn remove_revision(path: &Path) {
     if let Err(error) = fs::remove_file(path)
         && error.kind() != io::ErrorKind::NotFound
     {
-        eprintln!("remove old Geo cache {}: {error}", path.display());
+        log::warn!("remove old Geo cache {}: {error}", path.display());
     }
 }

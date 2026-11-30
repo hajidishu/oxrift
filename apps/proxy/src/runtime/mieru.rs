@@ -146,8 +146,8 @@ pub(super) async fn serve(
                 let account = account.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
-                    if let Err(error) = forward(stream, &node, &shared, peer, &account).await && shared.debug {
-                        eprintln!("Mieru stream from {peer}: {error:#}");
+                    if let Err(error) = forward(stream, &node, &shared, peer, &account).await {
+                        log::debug!("Mieru stream from {peer}: {error:#}");
                     }
                 });
             }
@@ -162,7 +162,7 @@ pub(super) async fn serve_udp(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = socket.local_addr() {
-        eprintln!(
+        log::info!(
             "{} listening on {address} (Mieru UDP)",
             states.borrow().label
         );
@@ -184,7 +184,7 @@ pub(super) async fn serve_udp(
         tokio::select! {
             _ = cancellation.cancelled() => break,
             result = &mut listener => {
-                if let Err(error) = result && shared.debug { eprintln!("Mieru UDP listener: {error:#}"); }
+                if let Err(error) = result { log::error!("Mieru UDP listener: {error:#}"); }
                 break;
             }
             _ = jobs.join_next(), if !jobs.is_empty() => {}
@@ -202,8 +202,8 @@ pub(super) async fn serve_udp(
                         _ = cancellation.cancelled() => {}
                         _ = user.cancel().cancelled() => {}
                         result = forward(accepted.stream, &node, &shared, accepted.peer, &user) => {
-                            if let Err(error) = result && shared.debug {
-                                eprintln!("Mieru UDP stream from {}: {error:#}", accepted.peer);
+                            if let Err(error) = result {
+                                log::debug!("Mieru UDP stream from {}: {error:#}", accepted.peer);
                             }
                         }
                     }

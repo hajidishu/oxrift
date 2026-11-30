@@ -100,7 +100,7 @@ impl Remote {
             Ok(Some(cache)) => (cache, None),
             invalid => {
                 if let Err(error) = invalid {
-                    eprintln!("geodata.{} cache: {error:#}", asset.kind.name());
+                    log::warn!("geodata.{} cache: {error:#}", asset.kind.name());
                 }
                 let candidate = asset
                     .download(client, None)
@@ -163,7 +163,7 @@ impl Refresh {
                 if (!first || remote.refresh_on_start)
                     && let Err(error) = remote.update(&self.client, &data, &shutdown).await
                 {
-                    eprintln!("geodata.{} refresh: {error:#}", remote.asset.kind.name());
+                    log::warn!("geodata.{} refresh: {error:#}", remote.asset.kind.name());
                 }
             }
             first = false;

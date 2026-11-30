@@ -17,7 +17,7 @@ pub(super) async fn serve(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = socket.local_addr() {
-        eprintln!("{} listening on {address} (mKCP)", states.borrow().label);
+        log::info!("{} listening on {address} (mKCP)", states.borrow().label);
     }
     let Some(mut listener) = states
         .borrow()
@@ -48,16 +48,14 @@ pub(super) async fn serve(
                             };
                             drop(handshake);
                             let Ok(Ok(stream)) = stream else { return; };
-                            let debug = shared.debug;
-                            if let Err(error) = connection(node, shared, stream, peer, cancellation, permit).await
-                                && debug {
-                                    eprintln!("mKCP connection from {peer}: {error:#}");
+                            if let Err(error) = connection(node, shared, stream, peer, cancellation, permit).await {
+                                    log::debug!("mKCP connection from {peer}: {error:#}");
                                 }
                         });
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(error) => {
-                        eprintln!("mKCP listener: {error}");
+                        log::error!("mKCP listener: {error}");
                         sleep(std::time::Duration::from_millis(200)).await;
                     }
                 }

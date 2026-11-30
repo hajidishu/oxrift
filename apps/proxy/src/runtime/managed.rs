@@ -81,7 +81,7 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
                 push = Some((stop, reporter));
             }
             Ok(None) => {}
-            Err(error) => eprintln!("{}: {error:#}", binding.name),
+            Err(error) => log::warn!("{}: {error:#}", binding.name),
         }
         tokio::select! {
             _ = shared.shutdown.cancelled() => break,
@@ -178,11 +178,11 @@ async fn sync(
         let router = Arc::clone(&current.state.borrow().router);
         if let Err(error) = apply(binding, shared, users, last_sync, running, config, router).await
         {
-            eprintln!("{}: user keys: {error:#}", binding.name);
+            log::warn!("{}: user keys: {error:#}", binding.name);
         }
     }
     if let Err(error) = user_result {
-        eprintln!("{}: user synchronization: {error:#}", binding.name);
+        log::warn!("{}: user synchronization: {error:#}", binding.name);
     }
     node_result
 }
@@ -435,7 +435,7 @@ async fn report_loop(
                         .lock()
                         .expect("report state poisoned")
                         .extend(traffic.keys().copied());
-                    eprintln!(
+                    log::warn!(
                         "{}: traffic acknowledgement unknown, batch held: {error:#}",
                         binding.name
                     );
@@ -444,7 +444,7 @@ async fn report_loop(
         }
         let online = users.online().into_iter().collect::<BTreeMap<_, _>>();
         if let Err(error) = binding.adapter.online(binding.id, &online).await {
-            eprintln!("{}: online report: {error:#}", binding.name);
+            log::warn!("{}: online report: {error:#}", binding.name);
         }
     }
 }
