@@ -1,0 +1,125 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            binary: oxrift
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            binary: oxrift
+          - platform: windows-amd64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            binary: oxrift.exe
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_VERSION: '1.92.0'
+      CARGO_PROFILE_RELEASE_STRIP: debuginfo
+      AWS_LC_SYS_PREBUILT_NASM: '1'
+      TARGET: ${{ matrix.target }}
+      BINARY: ${{ matrix.binary }}
+      ARCHIVE: oxrift-${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+      - name: Compile
+        run: cargo +"$RUST_VERSION" build --locked --release --package oxrift --target "$TARGET"
+      - name: Verify binary
+        run: |
+          binary="target/$TARGET/release/$BINARY"
+          version=$("$binary" --version)
+          echo "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$version" != "oxrift ${GITHUB_REF_NAME#v}" ]]; then
+            echo "Release tag $GITHUB_REF_NAME does not match binary version $version" >&2
+            exit 1
+          fi
+          printf 'schema_version: 2\n' > smoke.yaml
+          "$binary" check --config smoke.yaml
+          bash -n scripts/install.sh
+      - name: Package
+        run: |
+          mkdir -p dist package
+          cp "target/$TARGET/release/$BINARY" LICENSE README.md package/
+          RUSTUP_TOOLCHAIN="$RUST_VERSION" python scripts/collect_licenses.py "$RUST_VERSION" "$TARGET" package/third-party-licenses
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            (cd package && python -m zipfile -c "../dist/$ARCHIVE.zip" "$BINARY" LICENSE README.md third-party-licenses)
+          else
+            tar -czf "dist/$ARCHIVE.tar.gz" -C package "$BINARY" LICENSE README.md third-party-licenses
+          fi
+      - name: Verify systemd installer
+        if: runner.os == 'Linux' && github.ref_type == 'tag'
+        run: |
+          release="$RUNNER_TEMP/oxrift-release"
+          assets="$release/releases/download/$GITHUB_REF_NAME"
+          mkdir -p "$assets"
+          cp "dist/$ARCHIVE.tar.gz" "$assets/"
+          (cd "$assets" && sha256sum "$ARCHIVE.tar.gz" > SHA256SUMS)
+          sed "s|^repository=.*|repository=file://$release|" scripts/install.sh > "$release/install.sh"
+          sudo bash "$release/install.sh" "$GITHUB_REF_NAME"
+          printf '# keep existing configuration\n' | sudo tee -a /etc/oxrift/oxrift.yaml
+          sudo bash "$release/install.sh" "$GITHUB_REF_NAME"
+          sudo grep -Fx '# keep existing configuration' /etc/oxrift/oxrift.yaml
+          systemctl is-enabled --quiet oxrift.service
+          systemctl is-active --quiet oxrift.service
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        run: |
+          cp scripts/install.sh dist/install.sh
+          (cd dist && sha256sum oxrift-*.tar.gz oxrift-*.zip install.sh > SHA256SUMS)
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == false ]]; then
+              echo "Release $TAG is already published."
+              exit 0
+            fi
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Oxrift $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" dist/* --clobber
+          gh release edit "$TAG" --draft=false
