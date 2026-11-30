@@ -19,7 +19,9 @@ routing:
 
 | 字段 | 说明 |
 | --- | --- |
-| `rules` | 可选。每条规则填写 `match` 和 `outbound`。 |
+| `rules` | 可选，按顺序检查列表中的规则。 |
+| `rules[].match` | 必填，填写下方[匹配条件](#匹配条件)。 |
+| `rules[].outbound` | 必填，填写命中后使用的[出站名称](outbounds/README.md)。 |
 | `default_outbound` | 需要配置路由时必填。填入[出站](outbounds/README.md)名称。 |
 
 ## 匹配条件
@@ -39,7 +41,7 @@ routing:
 | `destination_ports` | 目标端口列表。支持单个端口和闭区间，例如 `[443, "5000-5010"]`。 |
 | `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |
-| `inbounds` | 入站名称列表，引用同一份代理配置的 `inbounds` 键。 |
+| `inbounds` | 引用同一份代理配置的[入站名称](inbounds/README.md)。 |
 
 同一列表命中任意一项即可。一条规则里的多个条件需同时命中。域名匹配忽略 ASCII 大小写和末尾的点。域名条件和目标 IP 条件作用于不同的地址类型，任一满足即可的规则可用 `or` 组合。
 

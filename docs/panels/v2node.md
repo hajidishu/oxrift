@@ -11,6 +11,7 @@ remote_configs:
     url: "https://panel-a.example.net"
     token: { env: AIRPORT_A_NODE_TOKEN }
     node_ids: [12, 13]
+    max_user_staleness: "30m"
 
   airport_b:  # “airport_b”为可自定义的面板连接名
     interface: v2node
@@ -45,7 +46,28 @@ VLESS Encryption 在面板的节点设置中启用。加密模式、票据有效
 
 ## 路由
 
-在面板「路由管理」创建 **Oxrift** 格式的策略，再通过节点原有的「路由组」绑定一份策略。策略包含命名出站、按顺序排列的规则和默认出站。字段见[路由](../routing.md)。出站凭据直接填写，TLS 使用内置根证书验证。
+在面板「路由管理」创建 **Oxrift** 格式的策略，再通过节点原有的「路由组」绑定一份策略。下面的策略拒绝指定域名，其余流量直连。
+
+```yaml
+outbounds:
+  direct:  # 键名“direct”可自定义，协议值 direct 表示直连
+    protocol: direct
+  block:  # “block”为可自定义的出站名
+    protocol: reject
+
+routing:
+  rules:
+    - match:
+        domain_suffixes: ["ads.example.org"]
+      outbound: block
+  default_outbound: direct
+```
+
+| 策略字段 | 配置文档 |
+| --- | --- |
+| `outbounds` | [出站通用字段及各协议](../outbounds/README.md)。面板出站凭据直接填写，TLS 使用内置根证书验证。 |
+| `routing` | [路由匹配与默认出站](../routing.md)。 |
+| `dns` | 可选，见下方[面板 DNS](#dns)。 |
 
 同一节点可以同时绑定原版 v2node 使用的 Xray 规则，两个后端各自拉取匹配的格式。无路由绑定时默认直连。策略刷新成功后用于新的转发连接，刷新失败时继续使用上一份有效策略。遇到 HTTP 409 时检查节点是否绑定了恰好一份 Oxrift 策略。
 

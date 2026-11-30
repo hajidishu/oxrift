@@ -2,7 +2,15 @@
 
 `transport` 定义代理协议在网络上的传输方式。`protocol`、`transport.type` 和 `security.type` 各自选择，三者需要组成有效配置。省略 `transport` 时，通用传输默认使用 RAW。
 
-| `type` | 页面 |
+下面的 `transport` 放在入站或出站条目下。示例使用 WebSocket。
+
+```yaml
+transport:
+  type: ws
+  path: "/proxy"
+```
+
+| `transport.type` | 配置文档 |
 | --- | --- |
 | `raw` | [RAW (TCP)](raw.md) |
 | `ws` | [WebSocket](websocket.md) |

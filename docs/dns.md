@@ -5,6 +5,7 @@
 ```yaml
 dns:
   default_nameserver: public  # 引用下面定义的 public
+  direct_nameserver: public  # 直连目标的默认 DNS 上游
   proxy_server_nameserver: os  # 引用下面定义的 os
   nameserver:
     os: system  # “os”为可自定义的上游名，改名时同步更新引用
@@ -17,6 +18,8 @@ dns:
   rules:
     - domain_suffixes: ["office.example.org"]
       nameserver: office  # 引用上面定义的 office
+  cache:
+    max_entries: 4096
 ```
 
 把示例地址换成实际的 DNS 服务地址。`nameserver` 下的上游名可以自定，在同一份配置中须唯一。改名时，同步更新 `default_nameserver`、`direct_nameserver`、`proxy_server_nameserver` 和 DNS 规则里的相关引用。
@@ -25,7 +28,7 @@ dns:
 
 | 字段 | 说明 |
 | --- | --- |
-| `nameserver` | 必填。定义具名 DNS 上游。值可以是地址字符串，也可以是含 `address` 和可选 `via` 的对象。 |
+| `nameserver` | 必填。定义具名 DNS 上游，可填[地址字符串或带 `via` 的对象](#上游地址)。 |
 | `default_nameserver` | 必填。引用 `nameserver` 中的名称，供未命中规则的普通查询使用。 |
 | `proxy_server_nameserver` | 可选。解析代理节点自身的地址。引用一个直连上游，省略时使用系统解析器。 |
 | `direct_nameserver` | 可选。直连目标未命中 DNS 规则时使用的上游，默认继承 `default_nameserver`。 |
@@ -47,6 +50,12 @@ dns:
 DoT 和 DoH 使用配置中的主机名或 IP 验证证书。需要通过代理查询时，在上游地址下写 `via`，引用同一份代理配置里的出站名称。
 
 ```yaml
+outbounds:
+  upstream_proxy:  # “upstream_proxy”为可自定义的出站名
+    protocol: socks5
+    server: "127.0.0.1"
+    port: 1081
+
 dns:
   default_nameserver: public
   nameserver:
@@ -55,7 +64,12 @@ dns:
       via: upstream_proxy  # 引用 outbounds 下的同名出站
 ```
 
-示例中的 `upstream_proxy` 需要在 `outbounds` 中定义。省略 `via` 时直接连接 DNS 上游。解析该代理节点地址时，使用 `proxy_server_nameserver` 或系统解析器。
+示例中的 `via` 引用上面定义的 [SOCKS5 出站](outbounds/socks5.md)。省略 `via` 时直接连接 DNS 上游。解析该代理节点地址时，使用 `proxy_server_nameserver` 或系统解析器。
+
+| 上游对象字段 | 说明 |
+| --- | --- |
+| `address` | 必填，填写上表列出的 DNS 地址。 |
+| `via` | 可选，引用同一份配置的[出站名称](outbounds/README.md)。 |
 
 ## 什么时候解析
 

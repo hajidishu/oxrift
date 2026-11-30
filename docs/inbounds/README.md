@@ -7,32 +7,19 @@ inbounds:
   local:  # “local”为可自定义的入站名
     protocol: socks5
     listen: "127.0.0.1:1080"
-```
 
-| 字段 | 说明 |
-| --- | --- |
-| `protocol` | 必填。选择下面列出的协议。 |
-| `listen` | 必填。监听地址和端口，例如 `"127.0.0.1:1080"` 或 `"[::1]:1080"`。进程内的所有监听地址统一检查冲突。 |
-| `user_set` | 手动节点使用，引用同一文件中的用户集合。是否必填由协议决定。 |
-| `transport` | 可选。选择[传输方式](../transports/README.md)，默认 RAW (TCP)。使用内建传输的协议沿用其协议页说明。 |
-| `security` | 可选。选择[安全方式](../security/README.md)。需要 TLS 或 REALITY 的场景应显式填写。 |
-| `multiplex` | 可选。在普通 VLESS 或 VMess 入站接受 [sing-mux](../multiplex.md#服务端)。 |
-
-## 用户集合
-
-需要用户认证的入站通过 `user_set` 引用同一文件中的 `user_sets.<集合名>`。集合名和集合内的用户名可自定。改集合名时同步更新 `user_set` 引用。
-
-```yaml
-inbounds:
   private:  # “private”为可自定义的入站名
     protocol: vless
     listen: "0.0.0.0:30443"
     user_set: private_users  # 引用同一文件中的用户集合
+    transport: { type: raw }  # TCP 传输
     security:
       type: tls
       certificate_file: "./certs/private.crt"
       private_key:
         file: "./certs/private.key"
+    multiplex:
+      enabled: true  # 接受 sing-mux 承载连接
 
 user_sets:
   private_users:  # “private_users”为可自定义的用户集合名
@@ -42,6 +29,19 @@ user_sets:
       speed_limit: "100Mbps"
       device_limit: 2
 ```
+
+| 字段 | 说明 |
+| --- | --- |
+| `protocol` | 必填。选择下方[支持的协议](#协议)，协议页列出专属字段。 |
+| `listen` | 必填。监听地址和端口，例如 `"127.0.0.1:1080"` 或 `"[::1]:1080"`。进程内的所有监听地址统一检查冲突。 |
+| `user_set` | 引用本文件的[用户集合](#用户集合)，是否必填由协议决定。 |
+| `transport` | 可选，默认 RAW (TCP)。见[传输方式及字段](../transports/README.md)。使用内建传输的协议按协议页填写。 |
+| `security` | 可选。示例使用 [TLS 入站](../security/tls.md#入站)，可用类型见[安全设置](../security/README.md)。 |
+| `multiplex` | 可选。在普通 VLESS 或 VMess 入站接受 [sing-mux](../multiplex.md#服务端)。 |
+
+## 用户集合
+
+`user_sets` 与 `inbounds` 同级。集合名和集合内的用户名可自定。改集合名时同步更新 `user_set` 引用。
 
 凭据字段由协议决定。用户可选填 `speed_limit` 和 `device_limit`，分别是带单位的速率上限和同时在线的不同来源 IP 数上限。入站使用本文件的[路由](../routing.md)，省略路由时默认直连。
 

@@ -8,6 +8,13 @@ inbounds:
     protocol: vless
     listen: "127.0.0.1:10443"
     user_set: edge_users  # 引用下方同名用户集合
+    transport: { type: raw }
+    security:
+      type: tls
+      certificate_file: "./certs/edge.crt"
+      private_key: { file: "./certs/edge.key" }
+    multiplex:
+      enabled: true
 
 user_sets:
   edge_users:  # “edge_users”为可自定义的用户集合名
@@ -22,8 +29,9 @@ user_sets:
 | `decryption` | 可选。VLESS Encryption 配置字符串或秘密引用。省略或填 `none` 时关闭。 |
 | `uuid` | 每个用户必填。填写 UUID 或秘密引用。 |
 | `flow` | 用户可选字段。填写 `xtls-rprx-vision` 时，TCP 客户端须填写相同值。可以启用 `decryption`，也可以用 [RAW](../transports/raw.md) 搭配 [TLS 1.3](../security/tls.md) 或 [REALITY](../security/reality.md)。 |
-
-[传输组合](../transports/README.md#vless-组合)按需选择。上面的最小片段省略了外层安全设置，[TLS 入站示例](../security/tls.md#入站)包含服务端证书字段。
+| `transport` | 示例使用 [RAW](../transports/raw.md)，其他写法见 [VLESS 传输组合](../transports/README.md#vless-组合)。 |
+| `security` | 示例使用 [TLS 入站](../security/tls.md#入站)，也可按传输组合选择 [REALITY](../security/reality.md#入站)。 |
+| `multiplex` | 可选。普通 VLESS 入站可接受 [sing-mux](../multiplex.md#服务端)。 |
 
 UDP 请求可以使用原生数据报或 XUDP。两种方式都使用入站的用户认证和路由配置。
 

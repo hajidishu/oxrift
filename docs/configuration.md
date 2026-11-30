@@ -10,8 +10,23 @@ schema_version: 2  # 固定字段，配置格式版本
 logging:
   level: info  # 日志级别
 
+limits:
+  max_connections: 65536
+  handshake_timeout: "5s"
+  connect_timeout: "5s"
+  idle_timeout: "5m"
+  relay_buffer_budget: "128MiB"
+
 config_files:
   personal: "./config.yaml"  # “personal”为可自定义的配置实例名
+
+remote_configs:
+  airport_a:  # “airport_a”为可自定义的面板连接名
+    interface: v2node  # 远程配置接口
+    url: "https://panel-a.example.net"
+    token: { env: AIRPORT_A_NODE_TOKEN }
+    node_ids: [12, 13]
+    max_user_staleness: "30m"  # 可选，旧用户名单可用时长
 ```
 
 | 字段 | 说明 |
@@ -23,8 +38,9 @@ config_files:
 | `limits.connect_timeout` | 出站连接超时，默认 `"5s"`。 |
 | `limits.idle_timeout` | 连接空闲回收时间，默认 `"5m"`。 |
 | `limits.relay_buffer_budget` | 进程转发缓冲总预算，默认 `"128MiB"`。 |
-| `config_files` | 可选。键为自定义实例名，值为本地代理配置文件路径。 |
-| `remote_configs` | 可选。键为自定义连接名，值为接口和连接参数，见 [V2Node](panels/v2node.md)。 |
+| `config_files` | 可选。键为自定义实例名，值为[本地代理配置文件](configuration-example.md#configyaml)的路径。 |
+| `remote_configs` | 可选。键为自定义连接名，每个连接填写 `interface` 和该接口的连接参数。 |
+| `remote_configs.<连接名>.interface` | 每个远程连接必填。接口 `v2node` 的 `url`、`token`、`node_ids` 等字段见 [V2Node 配置](panels/v2node.md)。 |
 
 `config_files` 和 `remote_configs` 可以分别填写，也可以同时使用。两项均省略或为空时，Oxrift 记录一条 WARN 并继续运行。每张表内的名称须唯一。
 
@@ -35,6 +51,5 @@ config_files:
 - [入站通用字段](inbounds/README.md) · [出站通用字段](outbounds/README.md)
 - [路由](routing.md) · [DNS](dns.md) · [GeoSite 和 GeoIP](geodata.md)
 - [传输配置](transports/README.md) · [安全设置](security/README.md) · [多路复用](multiplex.md)
-- [V2Node 接口](panels/v2node.md)
 
 规划中的功能见[规则提供者](rule-providers.md)、[代理提供者](proxy-providers.md)和[出站组](outbound-groups.md)。

@@ -125,3 +125,12 @@ routing:
 每份本地配置只引用本文件定义的入站、出站、用户集合和 DNS 上游。各面板也独立使用自己下发的配置。不同来源可以使用同名的出站或 DNS 上游，监听端口仍需避开实际冲突。
 
 `protocol: direct`、`interface: v2node`、DNS 地址 `system` 等值由各字段定义。域名、UUID、端口和路径填写实际值，Geo 分类名从所用数据库里选取。
+
+| 代理配置字段 | 配置文档 |
+| --- | --- |
+| `inbounds`、`user_sets` | [入站通用字段](inbounds/README.md) · [用户集合](inbounds/README.md#用户集合) |
+| `outbounds` | [出站通用字段及各协议](outbounds/README.md) |
+| `transport`、`security` | [传输配置](transports/README.md) · [安全设置](security/README.md) |
+| `dns` | [DNS 上游与解析规则](dns.md) |
+| `geodata` | [GeoSite 和 GeoIP 数据源](geodata.md) |
+| `routing` | [路由规则与默认出站](routing.md) |
