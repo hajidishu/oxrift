@@ -39,7 +39,7 @@ struct Running {
 }
 
 pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
-    let users = Arc::new(Users::default());
+    let users = Arc::new(Users::managed());
     let last_sync = Arc::new(Mutex::new(Instant::now()));
     let unconfirmed = Arc::new(Mutex::new(HashSet::new()));
     let mut node_tag = None;
@@ -105,18 +105,20 @@ async fn sync(
         binding.adapter.node(binding.id, node_tag.as_deref()),
         binding.adapter.users(binding.id, user_tag.as_deref())
     );
-    let user_result = user_update.and_then(|update| {
-        let changed = match update {
+    let user_result = async {
+        let changed = match user_update? {
             Update::Changed { value, etag } => {
-                users.replace(value)?;
+                let registry = users.clone();
+                tokio::task::spawn_blocking(move || registry.replace(value)).await??;
                 *user_tag = etag;
                 true
             }
             Update::Unchanged => false,
         };
         *last_sync.lock().expect("staleness lock poisoned") = Instant::now();
-        Ok(changed)
-    });
+        Ok::<_, anyhow::Error>(changed)
+    }
+    .await;
     let node_result = match node {
         Ok(Update::Changed {
             value: mut node,
@@ -457,11 +459,8 @@ fn reportable(
     threshold: u64,
     unconfirmed: &HashSet<u64>,
 ) -> (BTreeMap<u64, [u64; 2]>, Snapshots) {
-    let mut snapshots: Snapshots = users
-        .counters()
-        .into_iter()
-        .filter(|(user, _, _)| !unconfirmed.contains(&user.spec.uid))
-        .collect();
+    let mut snapshots = users.counters();
+    snapshots.retain(|(user, _, _)| !unconfirmed.contains(&user.spec.uid));
     let mut traffic = BTreeMap::<u64, [u64; 2]>::new();
     for (user, up, down) in &snapshots {
         let total = traffic.entry(user.spec.uid).or_default();

@@ -19,6 +19,7 @@ use crate::{
 };
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
+const INLINE_DECODE_LIMIT: usize = 256 * 1024;
 
 pub struct V2Node {
     base: Url,
@@ -64,7 +65,7 @@ impl V2Node {
         ]))
     }
 
-    async fn get<T: DeserializeOwned>(
+    async fn get<T: DeserializeOwned + Send + 'static>(
         &self,
         id: u64,
         path: &str,
@@ -108,21 +109,10 @@ impl V2Node {
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.contains("msgpack"));
         let body = read_body(response).await?;
-        let value = if is_msgpack {
-            rmp_serde::from_slice(&body).context("invalid panel MessagePack")?
+        let value = if body.len() > INLINE_DECODE_LIMIT {
+            tokio::task::spawn_blocking(move || decode(&body, is_msgpack)).await??
         } else {
-            let data: Value = serde_json::from_slice(&body).context("invalid panel JSON")?;
-            ensure!(
-                data.get("status").and_then(Value::as_str) != Some("fail"),
-                "panel refused the node request"
-            );
-            if path == CONFIG {
-                // Parse the original object so duplicate policy keys reach the typed validators.
-                drop(data);
-                serde_json::from_slice(&body).context("invalid panel response shape")?
-            } else {
-                serde_json::from_value(data).context("invalid panel response shape")?
-            }
+            decode(&body, is_msgpack)?
         };
         Ok(Update::Changed { value, etag })
     }
@@ -147,6 +137,23 @@ impl V2Node {
         );
         Ok(())
     }
+}
+
+fn decode<T: DeserializeOwned>(bytes: &[u8], is_msgpack: bool) -> Result<T> {
+    if is_msgpack {
+        return rmp_serde::from_slice(bytes).context("invalid panel MessagePack");
+    }
+    #[derive(Deserialize)]
+    struct Status {
+        status: Option<Value>,
+    }
+    // Skip large fields during the status check and deserialize them directly into T.
+    let status: Status = serde_json::from_slice(bytes).context("invalid panel JSON")?;
+    ensure!(
+        status.status.as_ref().and_then(Value::as_str) != Some("fail"),
+        "panel refused the node request"
+    );
+    serde_json::from_slice(bytes).context("invalid panel response shape")
 }
 
 const CONFIG: &str = "/api/v2/server/config";

@@ -1,18 +1,22 @@
+mod reporting;
+
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, hash_map::Entry},
     net::IpAddr,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
 
 use anyhow::{Context, Result, ensure};
+use arc_swap::ArcSwap;
 use proxy_config::VlessFlow;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::relay::{Flow, RateLimit};
+use reporting::Reports;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UserSpec {
@@ -25,13 +29,9 @@ pub struct UserSpec {
 
 #[derive(Default)]
 pub struct Users {
-    entries: RwLock<UserIndex>,
-}
-
-#[derive(Default)]
-struct UserIndex {
-    active: HashMap<Uuid, Arc<User>>,
-    retired: Vec<Arc<User>>,
+    active: ArcSwap<HashMap<Uuid, Arc<User>>>,
+    refresh: Mutex<()>,
+    reports: Option<Arc<Reports>>,
 }
 
 pub struct User {
@@ -46,41 +46,41 @@ pub struct User {
 pub struct Session {
     user: Arc<User>,
     ip: IpAddr,
+    reports: Option<Arc<Reports>>,
 }
 
 impl Users {
-    pub fn replace(&self, specs: Vec<UserSpec>) -> Result<()> {
-        let mut verified = HashSet::new();
-        for user in &specs {
-            ensure!(
-                verified.insert(user_key(user.uuid)),
-                "duplicate VLESS user ID"
-            );
+    pub fn managed() -> Self {
+        Self {
+            reports: Some(Arc::default()),
+            ..Self::default()
         }
-        let mut index = self.entries.write().expect("user lock poisoned");
-        let mut old = std::mem::take(&mut index.active);
+    }
+
+    pub fn replace(&self, specs: Vec<UserSpec>) -> Result<()> {
+        let _refresh = self.refresh.lock().expect("user refresh lock poisoned");
+        let previous = self.active.load_full();
         let mut next = HashMap::with_capacity(specs.len());
         for spec in specs {
             let key = user_key(spec.uuid);
-            let user = match old.remove(&key) {
-                Some(user) if user.spec == spec => user,
-                Some(user) => {
-                    user.removed.cancel();
-                    index.retired.push(user);
-                    Arc::new(User::new(spec))
-                }
-                None => Arc::new(User::new(spec)),
+            let Entry::Vacant(entry) = next.entry(key) else {
+                anyhow::bail!("duplicate VLESS user ID");
             };
-            next.insert(key, user);
+            let user = previous
+                .get(&key)
+                .filter(|user| user.spec == spec)
+                .map_or_else(|| Arc::new(User::new(spec)), Arc::clone);
+            entry.insert(user);
         }
-        for removed in old.into_values() {
-            removed.removed.cancel();
-            index.retired.push(removed);
+        for (key, user) in previous.iter() {
+            if next
+                .get(key)
+                .is_none_or(|current| !Arc::ptr_eq(user, current))
+            {
+                user.removed.cancel();
+            }
         }
-        index.active = next;
-        index
-            .retired
-            .retain(|user| Arc::strong_count(user) > 1 || user.has_traffic());
+        self.active.store(Arc::new(next));
         Ok(())
     }
 
@@ -94,64 +94,48 @@ impl Users {
 
     fn connect_with_key(&self, uuid: Uuid, ip: IpAddr, exact: bool) -> Result<Session> {
         let user = self
-            .entries
-            .read()
-            .expect("user lock poisoned")
             .active
+            .load()
             .get(&user_key(uuid))
             .filter(|user| !exact || user.spec.uuid == uuid)
             .cloned()
             .context("unknown user")?;
         ensure!(!user.removed.is_cancelled(), "user removed");
-        let mut devices = user.devices.lock().expect("device lock poisoned");
         let cap = user.spec.device_limit;
-        ensure!(
-            cap == 0 || devices.len() < cap || devices.contains_key(&ip),
-            "device limit reached"
-        );
-        *devices.entry(ip).or_default() += 1;
-        drop(devices);
-        Ok(Session { user, ip })
+        if cap != 0 || self.reports.is_some() {
+            let mut devices = user.devices.lock().expect("device lock poisoned");
+            ensure!(
+                cap == 0 || devices.len() < cap || devices.contains_key(&ip),
+                "device limit reached"
+            );
+            if devices.is_empty()
+                && let Some(reports) = &self.reports
+            {
+                reports.connected(&user);
+            }
+            *devices.entry(ip).or_default() += 1;
+        }
+        Ok(Session {
+            user,
+            ip,
+            reports: self.reports.clone(),
+        })
     }
 
     pub fn active_specs(&self) -> Vec<UserSpec> {
-        self.entries
-            .read()
-            .expect("user lock poisoned")
-            .active
-            .values()
-            .map(|user| user.spec)
-            .collect()
+        self.active.load().values().map(|user| user.spec).collect()
     }
 
     pub fn counters(&self) -> Vec<(Arc<User>, u64, u64)> {
-        let mut index = self.entries.write().expect("user lock poisoned");
-        index
-            .retired
-            .retain(|user| Arc::strong_count(user) > 1 || user.has_traffic());
-        index
-            .active
-            .values()
-            .chain(index.retired.iter())
-            .filter_map(|user| {
-                let up = user.uploaded.load(Ordering::Relaxed);
-                let down = user.downloaded.load(Ordering::Relaxed);
-                (up != 0 || down != 0).then(|| (Arc::clone(user), up, down))
-            })
-            .collect()
+        self.reports
+            .as_deref()
+            .map_or_else(Vec::new, Reports::counters)
     }
 
     pub fn online(&self) -> HashMap<u64, Vec<IpAddr>> {
-        self.entries
-            .read()
-            .expect("user lock poisoned")
-            .active
-            .values()
-            .filter_map(|user| {
-                let devices = user.devices.lock().expect("device lock poisoned");
-                (!devices.is_empty()).then(|| (user.spec.uid, devices.keys().copied().collect()))
-            })
-            .collect()
+        self.reports
+            .as_deref()
+            .map_or_else(HashMap::new, Reports::online)
     }
 }
 
@@ -179,10 +163,6 @@ impl User {
         }
     }
 
-    fn has_traffic(&self) -> bool {
-        self.uploaded.load(Ordering::Relaxed) != 0 || self.downloaded.load(Ordering::Relaxed) != 0
-    }
-
     pub fn acknowledge(&self, upload: u64, download: u64) {
         self.uploaded.fetch_sub(upload, Ordering::Relaxed);
         self.downloaded.fetch_sub(download, Ordering::Relaxed);
@@ -207,22 +187,33 @@ impl Session {
     }
 
     pub fn count(&self, flow: Flow, size: usize) {
+        let Some(reports) = &self.reports else { return };
         let counter = match flow {
             Flow::Upload => &self.user.uploaded,
             Flow::Download => &self.user.downloaded,
         };
-        counter.fetch_add(size as u64, Ordering::Relaxed);
+        if size != 0 && counter.fetch_add(size as u64, Ordering::Relaxed) == 0 {
+            reports.record_traffic(&self.user);
+        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if self.reports.is_none() && self.user.spec.device_limit == 0 {
+            return;
+        }
         let mut devices = self.user.devices.lock().expect("device lock poisoned");
         if let Some(count) = devices.get_mut(&self.ip) {
             *count -= 1;
             if *count == 0 {
                 devices.remove(&self.ip);
             }
+        }
+        if devices.is_empty()
+            && let Some(reports) = &self.reports
+        {
+            reports.disconnected(&self.user);
         }
     }
 }
