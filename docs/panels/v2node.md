@@ -9,14 +9,14 @@ remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名
     interface: v2node  # 接口标识
     url: "https://panel-a.example.net"
-    token: { env: AIRPORT_A_NODE_TOKEN }
+    token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
     node_ids: [12, 13]
     max_user_staleness: "30m"
 
   airport_b:  # “airport_b”为可自定义的面板连接名
     interface: v2node
     url: "https://panel-b.example.net"
-    token: { file: "./secrets/airport-b.token" }
+    token: AIRPORT_B_NODE_TOKEN  # 替换为此面板的实际密钥
     node_ids: [12]
 ```
 
@@ -24,7 +24,7 @@ remote_configs:
 | --- | --- |
 | `interface` | 必填。使用 V2Node 接口时填写 `v2node`。 |
 | `url` | 必填。面板的 HTTPS 基础地址。 |
-| `token` | 必填。节点通讯密钥，填写 `env` 或 `file` 引用。 |
+| `token` | 必填。可直接填写节点通讯密钥，或用 `{ env: AIRPORT_A_NODE_TOKEN }` 从环境变量读取，用 `{ file: "./secrets/airport-a.token" }` 从文件读取。 |
 | `node_ids` | 必填。分配给本机的节点 ID 列表。每项是正整数，同一个连接内的 ID 唯一。不同面板可以有相同的节点 ID。 |
 | `max_user_staleness` | 可选。面板失联后，可使用上一次同步的用户列表接受新连接的时长，例如 `"30m"`。 |
 

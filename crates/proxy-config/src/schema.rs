@@ -59,7 +59,7 @@ pub struct Limits {
 #[serde(deny_unknown_fields)]
 pub struct PanelBinding {
     pub url: String,
-    pub token: SecretReference,
+    pub token: SecretValue,
     pub node_ids: Vec<u64>,
     pub max_user_staleness: Option<String>,
 }

@@ -22,7 +22,7 @@ remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名
     interface: v2node  # 远程配置接口
     url: "https://panel-a.example.net"
-    token: { env: AIRPORT_A_NODE_TOKEN }
+    token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
     node_ids: [12, 13]
     max_user_staleness: "30m"  # 可选，旧用户名单可用时长
 ```

@@ -25,14 +25,14 @@ remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名
     interface: v2node  # 接口标识，使用 V2Node 接口时填写 v2node
     url: "https://panel-a.example.net"  # 面板基址
-    token: { env: AIRPORT_A_NODE_TOKEN }  # 填写存有密钥的环境变量名
+    token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
     node_ids: [12, 13]  # 填写该面板分配的节点 ID
     max_user_staleness: "30m"  # 用户同步中断后旧名单的可用时长
 
   airport_b:  # “airport_b”为可自定义的面板连接名
     interface: v2node
     url: "https://panel-b.example.net"
-    token: { file: "./secrets/airport-b.token" }  # 填写存有密钥的文件路径
+    token: AIRPORT_B_NODE_TOKEN  # 替换为此面板的实际密钥
     node_ids: [12]  # 不同面板可以使用相同的节点 ID
 ```
 
