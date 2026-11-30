@@ -1,7 +1,12 @@
 mod cache;
 mod download;
 
-use std::{fs::File, path::Path, sync::Arc, time::Duration};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, Result};
 use proxy_config::GeoSource;
@@ -25,9 +30,22 @@ struct Remote {
     refresh_on_start: bool,
 }
 
+pub(super) fn cache_directory(app: &Path, source_kind: &str, name: &str) -> PathBuf {
+    let mut key = blake3::Hasher::new();
+    key.update(app.file_name().unwrap_or_default().as_encoded_bytes());
+    key.update(&[0]);
+    key.update(source_kind.as_bytes());
+    key.update(&[0]);
+    key.update(name.as_bytes());
+    app.with_file_name(".oxrift-cache")
+        .join("geodata")
+        .join(key.finalize().to_hex().as_str())
+}
+
 pub(super) async fn prepare(
     config: Option<proxy_config::GeoData>,
     base: &Path,
+    directory: &Path,
 ) -> Result<(Arc<GeoData>, Option<Refresh>)> {
     let data = Arc::new(GeoData::default());
     let settings = config.unwrap_or_default();
@@ -52,9 +70,8 @@ pub(super) async fn prepare(
                 data.install(kind, database, || Ok(()))?;
             }
             Some(GeoSource::Remote { url, sha256 }) => {
-                let directory = base.join(".oxrift-cache/geodata");
                 if refresh.is_none() {
-                    tokio::fs::create_dir_all(&directory)
+                    tokio::fs::create_dir_all(directory)
                         .await
                         .context("create Geo cache directory")?;
                     refresh = Some(Refresh {
@@ -64,7 +81,7 @@ pub(super) async fn prepare(
                     });
                 }
                 let refresh = refresh.as_mut().expect("remote Geo configuration");
-                let asset = Asset::new(kind, &directory, &url, sha256.as_deref())
+                let asset = Asset::new(kind, directory, &url, sha256.as_deref())
                     .with_context(|| format!("geodata.{}", kind.name()))?;
                 let remote = Remote::start(asset, &refresh.client, &data)
                     .await
@@ -154,15 +171,6 @@ impl Refresh {
                 _ = shutdown.cancelled() => return,
                 _ = tokio::time::sleep(self.interval) => {}
             }
-        }
-    }
-}
-
-pub(super) async fn release_unused(data: Arc<GeoData>, shutdown: CancellationToken) {
-    loop {
-        tokio::select! {
-            _ = shutdown.cancelled() => return,
-            _ = tokio::time::sleep(Duration::from_secs(60)) => data.release_unused(),
         }
     }
 }

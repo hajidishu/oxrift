@@ -14,7 +14,7 @@ pub(super) async fn serve(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = endpoint.local_addr() {
-        eprintln!("{} listening on {address} (QUIC)", states.borrow().name);
+        eprintln!("{} listening on {address} (QUIC)", states.borrow().label);
     }
     let mut carriers = JoinSet::new();
     loop {

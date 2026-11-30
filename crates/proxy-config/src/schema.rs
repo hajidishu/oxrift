@@ -4,35 +4,27 @@ use serde::Deserialize;
 
 use crate::{
     Hysteria2Inbound, Hysteria2Outbound, MultiplexInbound, MultiplexOutbound, TuicInbound,
-    TuicOutbound,
+    TuicOutbound, named::unique_map,
 };
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub schema_version: u32,
-    pub mode: Mode,
-    #[serde(default)]
-    pub inbounds: BTreeMap<String, Inbound>,
-    #[serde(default)]
-    pub outbounds: BTreeMap<String, Outbound>,
-    #[serde(default)]
-    pub v2node: BTreeMap<String, PanelBinding>,
-    pub local_nodes_file: Option<PathBuf>,
-    pub routing: Option<Routing>,
-    pub geodata: Option<crate::GeoData>,
-    pub dns: Option<crate::Dns>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub config_files: BTreeMap<String, PathBuf>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub remote_configs: BTreeMap<String, RemoteConfig>,
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]
     pub logging: Logging,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Client,
-    Server,
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "interface", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RemoteConfig {
+    V2node(PanelBinding),
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -275,12 +267,21 @@ impl Security {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LocalNodes {
-    #[serde(default)]
-    pub nodes: BTreeMap<String, Inbound>,
-    #[serde(default)]
-    pub user_sets: BTreeMap<String, BTreeMap<String, LocalUser>>,
+pub struct ProxyConfig {
+    #[serde(default, deserialize_with = "unique_map")]
+    pub inbounds: BTreeMap<String, Inbound>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub outbounds: BTreeMap<String, Outbound>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub user_sets: BTreeMap<String, UserSet>,
+    pub routing: Option<Routing>,
+    pub geodata: Option<crate::GeoData>,
+    pub dns: Option<crate::Dns>,
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(transparent)]
+pub struct UserSet(#[serde(deserialize_with = "unique_map")] pub BTreeMap<String, LocalUser>);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

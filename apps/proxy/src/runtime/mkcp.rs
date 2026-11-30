@@ -17,7 +17,7 @@ pub(super) async fn serve(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = socket.local_addr() {
-        eprintln!("{} listening on {address} (mKCP)", states.borrow().name);
+        eprintln!("{} listening on {address} (mKCP)", states.borrow().label);
     }
     let Some(mut listener) = states
         .borrow()

@@ -164,7 +164,7 @@ pub(super) async fn serve_udp(
     if let Ok(address) = socket.local_addr() {
         eprintln!(
             "{} listening on {address} (Mieru UDP)",
-            states.borrow().name
+            states.borrow().label
         );
     }
     let (accept, mut incoming) = mpsc::channel(32);

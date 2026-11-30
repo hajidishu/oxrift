@@ -22,9 +22,8 @@ async fn main() -> Result<()> {
     ensure!(args.next().is_none(), "unexpected argument");
     let path = Path::new(&path);
     proxy_core::security::init_crypto();
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let (config, manual) = proxy_config::load(path)?;
-    let prepared = runtime::prepare(config, manual, base)
+    let config = proxy_config::load(path)?;
+    let prepared = runtime::prepare(config, path)
         .await
         .with_context(|| format!("prepare {}", path.display()))?;
     if command == "check" {

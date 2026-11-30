@@ -8,127 +8,87 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
-    Config, Fingerprint, LocalNodes, Mode, Outbound, Routing, SecretReference, SecretValue,
-    Security, Transport,
+    Config, Fingerprint, Inbound, Outbound, ProxyConfig, RemoteConfig, Routing, SecretReference,
+    SecretValue, Security, Selector, Transport,
 };
 
-pub fn load(path: &Path) -> Result<(Config, LocalNodes)> {
+pub fn load(path: &Path) -> Result<Config> {
     let config: Config = read_yaml(path)?;
-    ensure!(config.schema_version == 1, "unsupported schema_version");
-    let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut manual = LocalNodes::default();
-    if let Some(local_path) = &config.local_nodes_file {
-        let local_path = base.join(local_path);
-        manual = read_yaml(&local_path)?;
-        let local_base = local_path.parent().unwrap_or(base);
-        for node in manual.nodes.values_mut() {
-            if let Security::Tls {
-                certificate_file,
-                private_key,
-                ..
-            } = &mut node.security
-            {
-                if let Some(path) = certificate_file {
-                    *path = local_base.join(&*path);
+    ensure!(
+        config.schema_version == 2,
+        "unsupported schema_version in {}",
+        path.display()
+    );
+    for (name, remote) in &config.remote_configs {
+        match remote {
+            RemoteConfig::V2node(panel) => {
+                let field = format!("remote_configs.{name}");
+                let mut ids = HashSet::new();
+                ensure!(!panel.node_ids.is_empty(), "{field}.node_ids is empty");
+                for &id in &panel.node_ids {
+                    ensure!(
+                        id > 0 && ids.insert(id),
+                        "invalid or duplicate ID in {field}.node_ids"
+                    );
                 }
-                if let Some(SecretReference::File { file }) = private_key {
-                    *file = local_base.join(&*file);
-                }
-            }
-            if let Security::Reality {
-                private_key: Some(SecretReference::File { file }),
-                ..
-            } = &mut node.security
-            {
-                *file = local_base.join(&*file);
-            }
-            if let Some(secret) = &mut node.password {
-                secret.make_absolute(local_base);
-            }
-            if let Some(secret) = &mut node.server_key {
-                secret.make_absolute(local_base);
-            }
-            if let Some(crate::Hysteria2Obfs::Salamander { password }) = node
-                .hysteria2
-                .as_mut()
-                .and_then(|settings| settings.obfs.as_mut())
-            {
-                password.make_absolute(local_base);
-            }
-            if let Transport::Mkcp(settings) = &mut node.transport
-                && let Some(seed) = &mut settings.seed
-            {
-                seed.make_absolute(local_base);
-            }
-            if let Some(secret) = &mut node.decryption {
-                secret.make_absolute(local_base);
-            }
-        }
-        for users in manual.user_sets.values_mut() {
-            for user in users.values_mut() {
-                if let Some(secret) = &mut user.uuid {
-                    secret.make_absolute(local_base);
-                }
-                if let Some(secret) = &mut user.password {
-                    secret.make_absolute(local_base);
-                }
-                if let Some(secret) = &mut user.key {
-                    secret.make_absolute(local_base);
+                if let Some(value) = &panel.max_user_staleness {
+                    parse_duration(value).with_context(|| format!("{field}.max_user_staleness"))?;
                 }
             }
         }
     }
-    match config.mode {
-        Mode::Client => {
-            ensure!(
-                !config.inbounds.is_empty(),
-                "client mode requires an inbound"
-            );
-            ensure!(config.routing.is_some(), "client mode requires routing");
-            ensure!(
-                config.v2node.is_empty() && config.local_nodes_file.is_none(),
-                "panel bindings and local_nodes_file require server mode"
-            );
+    Ok(config)
+}
+
+pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {
+    let config: ProxyConfig = read_yaml(path)?;
+    config
+        .validate()
+        .with_context(|| format!("validate {}", path.display()))?;
+    Ok(config)
+}
+
+impl ProxyConfig {
+    fn validate(&self) -> Result<()> {
+        for (name, inbound) in &self.inbounds {
+            validate_inbound_layers(&inbound.transport, &inbound.security)
+                .with_context(|| format!("inbounds.{name}"))?;
+            if let Some(set) = &inbound.user_set {
+                ensure!(
+                    self.user_sets.contains_key(set),
+                    "inbounds.{name}.user_set references unknown user set {set}"
+                );
+            }
         }
-        Mode::Server => {
-            ensure!(
-                !config.v2node.is_empty() || !manual.nodes.is_empty(),
-                "server mode requires a panel binding or a manual node"
-            );
-            ensure!(
-                config.inbounds.is_empty(),
-                "server mode uses local_nodes_file for manual listeners"
-            );
+        for (name, outbound) in &self.outbounds {
+            validate_layers(&outbound.transport, &outbound.security)
+                .with_context(|| format!("outbounds.{name}"))?;
         }
-    }
-    for (name, panel) in &config.v2node {
-        let mut ids = HashSet::new();
-        ensure!(
-            !panel.node_ids.is_empty(),
-            "v2node.{name}.node_ids is empty"
-        );
-        for &id in &panel.node_ids {
-            ensure!(
-                id > 0 && ids.insert(id),
-                "invalid or duplicate ID in v2node.{name}.node_ids"
-            );
+        if let Some(routing) = &self.routing {
+            routing.validate_outbounds(&self.outbounds)?;
+            for (index, rule) in routing.rules.iter().enumerate() {
+                validate_inbound_names(&rule.selector, &self.inbounds)
+                    .with_context(|| format!("routing.rules[{index}].match"))?;
+            }
         }
-        if let Some(value) = &panel.max_user_staleness {
-            parse_duration(value).with_context(|| format!("v2node.{name}.max_user_staleness"))?;
-        }
+        Ok(())
     }
-    for (name, inbound) in config.inbounds.iter().chain(manual.nodes.iter()) {
-        validate_inbound_layers(&inbound.transport, &inbound.security)
-            .with_context(|| format!("inbound {name}"))?;
+}
+
+fn validate_inbound_names(selector: &Selector, inbounds: &BTreeMap<String, Inbound>) -> Result<()> {
+    for name in &selector.inbounds {
+        ensure!(inbounds.contains_key(name), "unknown inbound {name}");
     }
-    for (name, outbound) in &config.outbounds {
-        validate_layers(&outbound.transport, &outbound.security)
-            .with_context(|| format!("outbound {name}"))?;
+    for child in selector
+        .and
+        .iter()
+        .flatten()
+        .chain(selector.or.iter().flatten())
+        .chain(selector.not.as_deref())
+    {
+        validate_inbound_names(child, inbounds)?;
     }
-    if let Some(routing) = &config.routing {
-        routing.validate_outbounds(&config.outbounds)?;
-    }
-    Ok((config, manual))
+    Ok(())
 }
 
 impl Routing {
@@ -279,12 +239,6 @@ impl SecretValue {
         match self {
             Self::Literal(value) => Ok(value.clone()),
             Self::Reference(reference) => reference.read(base),
-        }
-    }
-
-    fn make_absolute(&mut self, base: &Path) {
-        if let Self::Reference(SecretReference::File { file }) = self {
-            *file = base.join(&*file);
         }
     }
 }

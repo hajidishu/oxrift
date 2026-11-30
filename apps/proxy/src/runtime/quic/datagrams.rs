@@ -226,7 +226,7 @@ async fn associate(
             Ok(Ok(true)) => {}
             Ok(Err(error)) => {
                 if carrier.shared.debug {
-                    eprintln!("{} QUIC datagrams: {error:#}", carrier.node.name);
+                    eprintln!("{} QUIC datagrams: {error:#}", carrier.node.label);
                 }
                 break;
             }

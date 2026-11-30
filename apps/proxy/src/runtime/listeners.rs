@@ -83,7 +83,7 @@ async fn serve_tcp(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = listener.local_addr() {
-        eprintln!("{} listening on {address}", states.borrow().name);
+        eprintln!("{} listening on {address}", states.borrow().label);
     }
     let mut carriers = JoinSet::new();
     loop {

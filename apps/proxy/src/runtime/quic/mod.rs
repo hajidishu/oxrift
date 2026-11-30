@@ -68,7 +68,7 @@ pub(super) async fn serve(
     cancellation: CancellationToken,
 ) {
     if let Ok(address) = endpoint.local_addr() {
-        eprintln!("{} listening on {address} (QUIC)", states.borrow().name);
+        eprintln!("{} listening on {address} (QUIC)", states.borrow().label);
     }
     let mut tasks = JoinSet::new();
     loop {
@@ -251,7 +251,7 @@ async fn carrier_loop(
                 tasks.spawn(async move {
                     let _permit = permit;
                     if let Err(error) = tcp(wire, send, recv, &node, &shared, &session, peer).await && shared.debug {
-                        eprintln!("{} QUIC stream: {error:#}", node.name);
+                        eprintln!("{} QUIC stream: {error:#}", node.label);
                     }
                 });
             }

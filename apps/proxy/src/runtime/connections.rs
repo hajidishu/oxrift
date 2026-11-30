@@ -8,10 +8,9 @@ use anyhow::{Context, Result, ensure};
 use proxy_config::{Protocol, VlessFlow};
 use proxy_core::{
     Stream,
-    dns::Resolver,
     protocol::{mux, shadowsocks, socks5, trojan, vless, vmess},
     relay::{self, BufferBudget},
-    routing::{Router, geodata::GeoData},
+    routing::Router,
     transport::Ingress,
     users::Users,
 };
@@ -24,8 +23,6 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub struct Shared {
-    pub default_resolver: Resolver,
-    pub geodata: Arc<GeoData>,
     pub permits: Arc<Semaphore>,
     pub handshakes: Arc<Semaphore>,
     pub budget: BufferBudget,
@@ -38,6 +35,7 @@ pub struct Shared {
 
 pub struct NodeState {
     pub name: String,
+    pub label: String,
     pub protocol: Protocol,
     pub ingress: Option<Ingress>,
     pub(super) quic: Option<super::quic::Inbound>,
@@ -71,6 +69,7 @@ impl NodeState {
         router: Arc<Router>,
     ) -> Self {
         Self {
+            label: name.clone(),
             name,
             protocol,
             ingress,
