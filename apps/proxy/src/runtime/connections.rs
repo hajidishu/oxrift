@@ -24,7 +24,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub struct Shared {
-    pub resolver: Resolver,
+    pub default_resolver: Resolver,
     pub permits: Arc<Semaphore>,
     pub handshakes: Arc<Semaphore>,
     pub budget: BufferBudget,
@@ -339,7 +339,7 @@ pub async fn connection(
                     node.router
                         .validate_direct_udp(&node.name, peer, destination)?;
                     let socket =
-                        timeout(shared.connect, shared.resolver.udp(destination)).await??;
+                        timeout(shared.connect, node.router.resolver().udp(destination)).await??;
                     vless::write_response(&mut stream).await?;
                     tokio::select! {
                         result = udp_relay(stream, socket, shared.idle, &session) => result?,

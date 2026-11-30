@@ -195,7 +195,7 @@ async fn associate(
                     {
                         *address
                     } else {
-                        let address = timeout(carrier.shared.connect, carrier.shared.resolver.udp_address(&packet.destination)).await??;
+                        let address = timeout(carrier.shared.connect, carrier.node.router.resolver().udp_address(&packet.destination)).await??;
                         resolved = Some((packet.destination, address));
                         address
                     };

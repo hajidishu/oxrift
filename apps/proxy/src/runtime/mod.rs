@@ -58,7 +58,7 @@ pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepar
         base,
     )?);
     let shared = Arc::new(Shared {
-        resolver: router.resolver().clone(),
+        default_resolver: router.resolver().clone(),
         permits: Arc::new(Semaphore::new(max_connections)),
         handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
         budget: BufferBudget::new(budget),

@@ -129,14 +129,21 @@ async fn sync(
                     node.report_min_bytes,
                 );
                 let router = match node.routing.take() {
+                    Some(policy) if policy.dns.is_some() => Router::with_dns(
+                        Some(policy.routing),
+                        policy.outbounds,
+                        policy.dns,
+                        std::path::Path::new("."),
+                    )
+                    .context("invalid assigned routing and DNS policy")?,
                     Some(policy) => Router::new(
                         Some(policy.routing),
                         policy.outbounds,
                         std::path::Path::new("."),
-                        shared.resolver.clone(),
+                        shared.default_resolver.clone(),
                     )
                     .context("invalid assigned routing policy")?,
-                    None => Router::direct(shared.resolver.clone()),
+                    None => Router::direct(shared.default_resolver.clone()),
                 };
                 apply(
                     binding,

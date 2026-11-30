@@ -51,4 +51,19 @@ VLESS Encryption 在面板的节点设置中启用。加密模式、票据有效
 
 同一节点可以同时绑定原版 v2node 使用的 Xray 规则，两个后端各自拉取匹配的格式。无路由绑定时默认直连。策略刷新成功后用于新的转发连接，刷新失败时继续使用上一份有效策略。遇到 HTTP 409 时检查节点是否绑定了恰好一份 Oxrift 策略。
 
+## DNS
+
+在面板的 Oxrift 路由策略中，把 `dns` 写在 `routing` 和 `outbounds` 同一级。字段同 [DNS 配置](../dns.md)。
+
+```yaml
+dns:
+  default_nameserver: office
+  nameserver:
+    office: "udp://192.0.2.53:53"
+```
+
+节点从支持托管 DNS 的面板收到 `dns` 时，使用该段配置解析目标和代理节点地址。上游的 `via` 引用同一份策略里的出站。每个托管节点使用自己的 DNS 缓存。省略或移除 `dns` 时，节点继承 `server.yaml` 的 DNS。
+
+DNS 随路由和出站一起校验并更新。新的连接和 UDP 会话使用更新后的配置，已建立的会话继续使用建立时的配置。
+
 同时部署手动节点时填写 [`local_nodes_file`](../inbounds/README.md#手动节点)。纯面板部署可省略该项。

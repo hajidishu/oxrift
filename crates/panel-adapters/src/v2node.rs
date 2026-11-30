@@ -73,7 +73,8 @@ impl V2Node {
     ) -> Result<Update<T>> {
         let mut request = self.request(id, Method::GET, path)?;
         if path == CONFIG {
-            request = request.query(&[("routing_format", "oxrift-v1")]);
+            request =
+                request.query(&[("routing_format", "oxrift-v1"), ("dns_format", "oxrift-v1")]);
         }
         if let Some(tag) = etag {
             request = request.header(header::IF_NONE_MATCH, tag);
@@ -115,7 +116,13 @@ impl V2Node {
                 data.get("status").and_then(Value::as_str) != Some("fail"),
                 "panel refused the node request"
             );
-            serde_json::from_value(data).context("invalid panel response shape")?
+            if path == CONFIG {
+                // Parse the original object so duplicate policy keys reach the typed validators.
+                drop(data);
+                serde_json::from_slice(&body).context("invalid panel response shape")?
+            } else {
+                serde_json::from_value(data).context("invalid panel response shape")?
+            }
         };
         Ok(Update::Changed { value, etag })
     }

@@ -2,6 +2,7 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use proxy_core::{
+    dns::Resolver,
     protocol::{
         Destination,
         shadowsocks::{PacketWindow, ServerDatagram, UdpServer},
@@ -116,10 +117,17 @@ pub async fn serve(
         let server = server.clone();
         let shutdown = shutdown.clone();
         let timeout = shared.connect;
-        let shared = shared.clone();
+        let resolver = node.router.resolver().clone();
         jobs.spawn(async move {
             let _connection = connection;
-            let result = associate(server, packet, receiver, session.as_ref(), &shared, timeout);
+            let result = associate(
+                server,
+                packet,
+                receiver,
+                session.as_ref(),
+                &resolver,
+                timeout,
+            );
             if let Some(state) = &session {
                 tokio::select! {
                     _ = shutdown.cancelled() => {}
@@ -142,10 +150,10 @@ async fn associate(
     first: ServerDatagram,
     mut packets: mpsc::Receiver<Packet>,
     session: Option<&Session>,
-    shared: &Shared,
+    resolver: &Resolver,
     timeout: Duration,
 ) -> Result<()> {
-    let socket = tokio::time::timeout(timeout, shared.resolver.udp(&first.destination)).await??;
+    let socket = tokio::time::timeout(timeout, resolver.udp(&first.destination)).await??;
     let mut control = server.reply_control(&first)?;
     let idle = sleep(IDLE_LIMIT);
     tokio::pin!(idle);
