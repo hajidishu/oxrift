@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "oxrift"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "panel-adapters"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "proxy-config",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-config"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "proxy-core"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "aes",
  "anyhow",
