@@ -136,6 +136,7 @@ async fn sync(
                         policy.outbounds,
                         policy.dns,
                         std::path::Path::new("."),
+                        &shared.geodata,
                     )
                     .context("invalid assigned routing and DNS policy")?,
                     Some(policy) => Router::new(
@@ -143,6 +144,7 @@ async fn sync(
                         policy.outbounds,
                         std::path::Path::new("."),
                         shared.default_resolver.clone(),
+                        &shared.geodata,
                     )
                     .context("invalid assigned routing policy")?,
                     None => Router::direct(shared.default_resolver.clone()),

@@ -11,7 +11,7 @@ use proxy_core::{
     dns::Resolver,
     protocol::{mux, shadowsocks, socks5, trojan, vless, vmess},
     relay::{self, BufferBudget},
-    routing::Router,
+    routing::{Router, geodata::GeoData},
     transport::Ingress,
     users::Users,
 };
@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 
 pub struct Shared {
     pub default_resolver: Resolver,
+    pub geodata: Arc<GeoData>,
     pub permits: Arc<Semaphore>,
     pub handshakes: Arc<Semaphore>,
     pub budget: BufferBudget,

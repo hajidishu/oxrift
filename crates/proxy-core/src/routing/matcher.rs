@@ -2,32 +2,39 @@ use std::{
     borrow::Cow,
     net::{IpAddr, SocketAddr},
     ops::RangeInclusive,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
 use proxy_config::{PortSpec, Routing, Selector};
 use regex::{RegexSet, RegexSetBuilder};
 
+use super::geodata::{Category, GeoData, Kind, Snapshot};
 use crate::protocol::{Destination, address::Host};
 
 pub(super) struct CompiledRouting {
     rules: Vec<(Matcher, String)>,
     default_outbound: String,
+    geodata: Option<Arc<GeoData>>,
 }
 
 impl CompiledRouting {
-    pub fn new(config: Routing) -> Result<Self> {
-        let rules = config
+    pub fn new(config: Routing, geodata: &Arc<GeoData>) -> Result<Self> {
+        let rules: Vec<_> = config
             .rules
             .into_iter()
             .enumerate()
             .map(|(index, rule)| {
-                let matcher = Matcher::new(rule.selector, 0)
+                let matcher = Matcher::new(rule.selector, 0, geodata)
                     .with_context(|| format!("routing.rules[{index}].match"))?;
                 Ok((matcher, rule.outbound))
             })
             .collect::<Result<_>>()?;
         Ok(Self {
+            geodata: rules
+                .iter()
+                .any(|(matcher, _)| matcher.uses_geodata())
+                .then(|| Arc::clone(geodata)),
             rules,
             default_outbound: config.default_outbound,
         })
@@ -43,7 +50,9 @@ impl CompiledRouting {
         if self.rules.is_empty() {
             return &self.default_outbound;
         }
-        let request = Request::new(inbound, source, target, network);
+        let geo = self.geodata.as_ref().map(|data| data.snapshot());
+        let mut request = Request::new(inbound, source, target, network);
+        request.geodata = geo.as_deref().map(Arc::as_ref);
         self.rules
             .iter()
             .find(|(matcher, _)| matcher.matches(&request))
@@ -59,6 +68,7 @@ struct Request<'a> {
     target: &'a Destination,
     domain: Option<Cow<'a, str>>,
     network: &'a str,
+    geodata: Option<&'a Snapshot>,
 }
 
 impl<'a> Request<'a> {
@@ -78,6 +88,7 @@ impl<'a> Request<'a> {
             target,
             domain,
             network,
+            geodata: None,
         }
     }
 }
@@ -95,6 +106,7 @@ struct Matcher {
     domains: DomainMatcher,
     ip_cidrs: Vec<IpRange>,
     source_ip_cidrs: Vec<IpRange>,
+    geodata: Option<Box<GeoConditions>>,
     destination_ports: Vec<RangeInclusive<u16>>,
     source_ports: Vec<RangeInclusive<u16>>,
     network: Option<String>,
@@ -105,7 +117,7 @@ struct Matcher {
 }
 
 impl Matcher {
-    fn new(selector: Selector, depth: usize) -> Result<Self> {
+    fn new(selector: Selector, depth: usize, geodata: &GeoData) -> Result<Self> {
         ensure!(depth < 32, "routing condition nesting exceeds 32 levels");
         ensure!(
             selector
@@ -114,7 +126,21 @@ impl Matcher {
                 .is_none_or(|value| matches!(value, "tcp" | "udp")),
             "network must be tcp or udp"
         );
+        let geo = if selector.geosite.is_empty()
+            && selector.geoip.is_empty()
+            && selector.source_geoip.is_empty()
+        {
+            None
+        } else {
+            Some(Box::new(GeoConditions {
+                sites: geo_categories(geodata, Kind::Site, &selector.geosite).context("geosite")?,
+                targets: geo_categories(geodata, Kind::Ip, &selector.geoip).context("geoip")?,
+                sources: geo_categories(geodata, Kind::Ip, &selector.source_geoip)
+                    .context("source_geoip")?,
+            }))
+        };
         Ok(Self {
+            geodata: geo,
             domains: DomainMatcher::new(
                 selector.domains,
                 selector.domain_suffixes,
@@ -129,17 +155,22 @@ impl Matcher {
             source_ports: port_ranges(selector.source_ports).context("source_ports")?,
             network: selector.network,
             inbounds: selector.inbounds,
-            and: Self::group(selector.and, "and", depth)?,
-            or: Self::group(selector.or, "or", depth)?,
+            and: Self::group(selector.and, "and", depth, geodata)?,
+            or: Self::group(selector.or, "or", depth, geodata)?,
             not: selector
                 .not
-                .map(|selector| Self::new(*selector, depth + 1).map(Box::new))
+                .map(|selector| Self::new(*selector, depth + 1, geodata).map(Box::new))
                 .transpose()
                 .context("not")?,
         })
     }
 
-    fn group(selectors: Option<Vec<Selector>>, name: &str, depth: usize) -> Result<Vec<Self>> {
+    fn group(
+        selectors: Option<Vec<Selector>>,
+        name: &str,
+        depth: usize,
+        geodata: &GeoData,
+    ) -> Result<Vec<Self>> {
         let Some(selectors) = selectors else {
             return Ok(Vec::new());
         };
@@ -151,9 +182,15 @@ impl Matcher {
             .into_iter()
             .enumerate()
             .map(|(index, selector)| {
-                Self::new(selector, depth + 1).with_context(|| format!("{name}[{index}]"))
+                Self::new(selector, depth + 1, geodata).with_context(|| format!("{name}[{index}]"))
             })
             .collect()
+    }
+
+    fn uses_geodata(&self) -> bool {
+        self.geodata.is_some()
+            || self.and.iter().chain(&self.or).any(Self::uses_geodata)
+            || self.not.as_deref().is_some_and(Self::uses_geodata)
     }
 
     fn matches(&self, request: &Request<'_>) -> bool {
@@ -171,6 +208,7 @@ impl Matcher {
                 range.contains(request.source.ip().to_canonical())
             })
             && self.matches_host(request)
+            && self.geodata.as_ref().is_none_or(|geo| geo.matches(request))
             && self.and.iter().all(|matcher| matcher.matches(request))
             && optional_match(&self.or, |matcher| matcher.matches(request))
             && self
@@ -194,6 +232,39 @@ impl Matcher {
             }
         }
     }
+}
+
+struct GeoConditions {
+    sites: Vec<Arc<Category>>,
+    targets: Vec<Arc<Category>>,
+    sources: Vec<Arc<Category>>,
+}
+
+impl GeoConditions {
+    fn matches(&self, request: &Request<'_>) -> bool {
+        let snapshot = request.geodata.expect("Geo conditions require a snapshot");
+        optional_match(&self.sites, |key| {
+            request
+                .domain
+                .as_deref()
+                .is_some_and(|domain| snapshot.domain(key, domain))
+        }) && optional_match(
+            &self.targets,
+            |key| matches!(request.target.host, Host::Ip(ip) if snapshot.ip(key, ip)),
+        ) && optional_match(&self.sources, |key| snapshot.ip(key, request.source.ip()))
+    }
+}
+
+fn geo_categories(loader: &GeoData, kind: Kind, names: &[String]) -> Result<Vec<Arc<Category>>> {
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            loader
+                .resolve(kind, name)
+                .with_context(|| format!("entry [{index}]"))
+        })
+        .collect()
 }
 
 fn optional_match<T>(items: &[T], matches: impl FnMut(&T) -> bool) -> bool {

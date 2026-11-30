@@ -20,6 +20,7 @@ pub struct Config {
     pub v2node: BTreeMap<String, PanelBinding>,
     pub local_nodes_file: Option<PathBuf>,
     pub routing: Option<Routing>,
+    pub geodata: Option<crate::GeoData>,
     pub dns: Option<crate::Dns>,
     #[serde(default)]
     pub limits: Limits,
@@ -325,6 +326,12 @@ pub struct Selector {
     pub ip_cidrs: Vec<String>,
     #[serde(default)]
     pub source_ip_cidrs: Vec<String>,
+    #[serde(default)]
+    pub geosite: Vec<String>,
+    #[serde(default)]
+    pub geoip: Vec<String>,
+    #[serde(default)]
+    pub source_geoip: Vec<String>,
     #[serde(default)]
     pub destination_ports: Vec<PortSpec>,
     #[serde(default)]

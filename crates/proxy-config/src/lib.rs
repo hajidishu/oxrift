@@ -1,4 +1,5 @@
 mod dns;
+mod geodata;
 mod http_upgrade;
 mod load;
 mod mkcp;
@@ -9,6 +10,7 @@ pub mod vless_encryption;
 mod xhttp;
 
 pub use dns::{Dns, DnsCache, DnsNameserver, DnsNameserverOptions, DnsRule};
+pub use geodata::{GeoData, GeoSource};
 pub use http_upgrade::HttpUpgrade;
 pub use load::{load, parse_duration, validate_inbound_layers, validate_layers};
 pub use mkcp::{Mkcp, MkcpHeader, MkcpMode};

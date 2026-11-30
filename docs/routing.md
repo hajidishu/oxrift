@@ -33,6 +33,9 @@ routing:
 | `domain_regexes` | Rust 正则表达式列表，默认忽略大小写。用 `^`、`$` 限定匹配范围。 |
 | `ip_cidrs` | 目标 IPv4 或 IPv6 地址及 CIDR 列表，只匹配请求直接提供的 IP。 |
 | `source_ip_cidrs` | 连接到 Oxrift 的对端 IPv4 或 IPv6 地址及 CIDR 列表。 |
+| `geosite` | [GeoSite 分类](geodata.md)，匹配目标域名。 |
+| `geoip` | [GeoIP 分类](geodata.md)，匹配请求直接提供的目标 IP。 |
+| `source_geoip` | [GeoIP 分类](geodata.md)，匹配连接到 Oxrift 的对端 IP。 |
 | `destination_ports` | 目标端口列表。支持单个端口和闭区间，例如 `[443, "5000-5010"]`。 |
 | `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |

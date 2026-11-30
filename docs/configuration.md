@@ -29,6 +29,7 @@ limits:
 | `limits.relay_buffer_budget` | 进程的转发缓冲总预算。 |
 | `local_nodes_file` | 服务端可选。路径和文件格式见[手动节点](inbounds/README.md#手动节点)。 |
 | `dns` | 可选。选择 Oxrift 发起域名解析时使用的 [DNS 上游](dns.md)。 |
+| `geodata` | 可选。[GeoSite 和 GeoIP](geodata.md) 路由规则引用的数据源。 |
 
 `limits` 可省略。以上容量和时间均为示例，默认值随实现和压测确定。
 

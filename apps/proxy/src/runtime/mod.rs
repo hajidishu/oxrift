@@ -1,6 +1,7 @@
 mod anytls;
 mod connections;
 mod datagrams;
+mod geodata;
 mod listeners;
 mod managed;
 mod mieru;
@@ -51,14 +52,17 @@ pub fn prepare(config: Config, manual: LocalNodes, base: &Path) -> Result<Prepar
         .relay_buffer_budget
         .as_deref()
         .map_or(Ok(128 * 1024 * 1024), parse_bytes)?;
+    let geodata = geodata::prepare(config.geodata, base)?;
     let router = Arc::new(Router::with_dns(
         config.routing,
         config.outbounds,
         config.dns,
         base,
+        &geodata,
     )?);
     let shared = Arc::new(Shared {
         default_resolver: router.resolver().clone(),
+        geodata,
         permits: Arc::new(Semaphore::new(max_connections)),
         handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
         budget: BufferBudget::new(budget),
