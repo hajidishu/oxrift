@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  vmess_edge:
+  vmess_edge:  # “vmess_edge”为可自定义的出站名
     protocol: vmess
     server: "proxy.example.net"
     port: 443

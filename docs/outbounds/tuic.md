@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  edge:
+  edge:  # “edge”为可自定义的出站名
     protocol: tuic
     server: "proxy.example.net"
     port: 443

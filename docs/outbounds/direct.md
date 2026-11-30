@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  direct:
+  direct:  # 键名“direct”可自定义，协议值 direct 表示直连
     protocol: direct
 ```
 

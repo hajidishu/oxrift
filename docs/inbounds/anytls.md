@@ -1,13 +1,13 @@
 # AnyTLS 入站
 
-在 `nodes.yaml` 中配置。
+在代理配置文件的 `inbounds` 下配置。
 
 ```yaml
-nodes:
-  edge:
+inbounds:
+  edge:  # “edge”为可自定义的入站名
     protocol: anytls
     listen: "0.0.0.0:443"
-    user_set: edge_users
+    user_set: edge_users  # 引用下方同名用户集合
     security:
       type: tls
       certificate_file: "./certs/edge.crt"
@@ -15,8 +15,8 @@ nodes:
         file: "./certs/edge.key"
 
 user_sets:
-  edge_users:
-    alice:
+  edge_users:  # “edge_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名
       password: "replace-with-a-long-password"
 ```
 

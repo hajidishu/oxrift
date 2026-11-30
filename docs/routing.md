@@ -1,20 +1,20 @@
 # 路由
 
-路由按列表顺序检查规则，首条命中即选定出站。所有规则都未命中时，使用 `default_outbound`。规则和默认出站都引用 `outbounds` 中的名称。
+路由按列表顺序检查规则，首条命中即选定出站。所有规则都未命中时，使用 `default_outbound`。在代理配置文件中省略 `routing` 时默认直连。规则和默认出站都引用同一份配置的 `outbounds` 名称。
 
 ```yaml
 outbounds:
-  direct:
+  direct:  # 键名“direct”可自定义，协议值 direct 表示直连
     protocol: direct
-  block:
+  block:  # “block”为可自定义的出站名
     protocol: reject
 
 routing:
   rules:
     - match:
         domain_suffixes: ["ads.example.org"]
-      outbound: block
-  default_outbound: direct
+      outbound: block  # 引用 outbounds 下的 block
+  default_outbound: direct  # 引用 outbounds 下的 direct
 ```
 
 | 字段 | 说明 |
@@ -39,7 +39,7 @@ routing:
 | `destination_ports` | 目标端口列表。支持单个端口和闭区间，例如 `[443, "5000-5010"]`。 |
 | `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |
-| `inbounds` | 入站或手动节点名称列表。 |
+| `inbounds` | 入站名称列表，引用同一份代理配置的 `inbounds` 键。 |
 
 同一列表命中任意一项即可。一条规则里的多个条件需同时命中。域名匹配忽略 ASCII 大小写和末尾的点。域名条件和目标 IP 条件作用于不同的地址类型，任一满足即可的规则可用 `or` 组合。
 
@@ -61,12 +61,12 @@ routing:
               - ip_cidrs: ["192.0.2.0/24"]
         not:
           source_ip_cidrs: ["10.0.0.0/8"]
-      outbound: block
-  default_outbound: direct
+      outbound: block  # 引用 outbounds 下的 block
+  default_outbound: direct  # 引用 outbounds 下的 direct
 ```
 
 示例中的 `block` 和 `direct` 引用上面定义的出站。
 
-客户端和手动服务端节点在主配置写 `outbounds` 和 `routing`。客户端需要配置路由，手动节点省略时默认直连。V2Node 托管节点在面板上配置，新增字段需要面板支持后才可保存。[V2Node 路由](panels/v2node.md#路由)
+每份本地代理配置独立填写 `outbounds` 和 `routing`。V2Node 托管节点的策略由各自面板下发。见 [V2Node 路由](panels/v2node.md#路由)。
 
 SOCKS5 UDP 和 VLESS XUDP 可以选用代理出站。普通 VLESS UDP、手动 Shadowsocks 入站 UDP、Hysteria2 和 TUIC 入站 UDP 支持直连和拒绝。

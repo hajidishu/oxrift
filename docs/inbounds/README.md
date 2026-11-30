@@ -1,10 +1,10 @@
 # 入站通用字段
 
-客户端在主配置的 `inbounds` 下为每个监听入口取一个名称。
+在代理配置文件的 `inbounds` 下为每个监听入口取一个名称。名称可自定，在同一文件内须唯一。路由用这个名称匹配入站。
 
 ```yaml
 inbounds:
-  local:
+  local:  # “local”为可自定义的入站名
     protocol: socks5
     listen: "127.0.0.1:1080"
 ```
@@ -18,16 +18,16 @@ inbounds:
 | `security` | 可选。选择[安全方式](../security/README.md)。需要 TLS 或 REALITY 的场景应显式填写。 |
 | `multiplex` | 可选。在普通 VLESS 或 VMess 入站接受 [sing-mux](../multiplex.md#服务端)。 |
 
-## 手动节点
+## 用户集合
 
-在 `server.yaml` 设置 `local_nodes_file: "./local-nodes.yaml"`。该文件用 `nodes` 代替 `inbounds`，每个节点复用上表字段。用户放在同一文件的 `user_sets.<集合名>.<用户名>` 下。
+需要用户认证的入站通过 `user_set` 引用同一文件中的 `user_sets.<集合名>`。集合名和集合内的用户名可自定。改集合名时同步更新 `user_set` 引用。
 
 ```yaml
-nodes:
-  private:
+inbounds:
+  private:  # “private”为可自定义的入站名
     protocol: vless
     listen: "0.0.0.0:30443"
-    user_set: private_users
+    user_set: private_users  # 引用同一文件中的用户集合
     security:
       type: tls
       certificate_file: "./certs/private.crt"
@@ -35,15 +35,15 @@ nodes:
         file: "./certs/private.key"
 
 user_sets:
-  private_users:
-    alice:
+  private_users:  # “private_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名
       uuid:
         env: MANUAL_ALICE_UUID
       speed_limit: "100Mbps"
       device_limit: 2
 ```
 
-凭据字段由协议决定。用户可选填 `speed_limit` 和 `device_limit`，分别是带单位的速率上限与正整数设备上限。省略用户限额时使用节点的默认策略。手动节点默认直连，也可以使用主配置中的[路由](../routing.md)。
+凭据字段由协议决定。用户可选填 `speed_limit` 和 `device_limit`，分别是带单位的速率上限和同时在线的不同来源 IP 数上限。入站使用本文件的[路由](../routing.md)，省略路由时默认直连。
 
 ## 协议
 

@@ -3,8 +3,8 @@
 经典 AEAD 使用 `password`。AEAD-2022 使用 Base64 预共享密钥，配置在 `server_key`。
 
 ```yaml
-nodes:
-  edge:
+inbounds:
+  edge:  # “edge”为可自定义的入站名
     protocol: shadowsocks
     listen: "0.0.0.0:8388"
     cipher: 2022-blake3-chacha20-poly1305

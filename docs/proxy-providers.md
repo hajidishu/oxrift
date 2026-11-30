@@ -1,10 +1,12 @@
 # 代理提供者
 
+> 功能设计草案，待实现。
+
 `proxy_providers` 从远程文件加载出站列表。[出站组](outbound-groups.md)可以通过 `provider` 引用这个列表。
 
 ```yaml
 proxy_providers:
-  work:
+  work:  # “work”为可自定义的代理提供者名称
     url: "https://config.example.net/proxies.yaml"
     format: mihomo_yaml
     refresh_interval: "30m"
@@ -23,7 +25,7 @@ proxy_providers:
 ```yaml
 schema_version: 1
 outbounds:
-  - name: office
+  - name: office  # “office”为可自定义的出站名
     protocol: vless
     server: "proxy.example.net"
     port: 443

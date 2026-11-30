@@ -1,13 +1,13 @@
 # VMess 入站
 
-在 `nodes.yaml` 中配置。
+在代理配置文件的 `inbounds` 下配置。
 
 ```yaml
-nodes:
-  vmess_edge:
+inbounds:
+  vmess_edge:  # “vmess_edge”为可自定义的入站名
     protocol: vmess
     listen: "0.0.0.0:443"
-    user_set: vmess_users
+    user_set: vmess_users  # 引用下方同名用户集合
     security:
       type: tls
       certificate_file: "./certs/edge.crt"
@@ -15,8 +15,8 @@ nodes:
         file: "./certs/edge.key"
 
 user_sets:
-  vmess_users:
-    alice:
+  vmess_users:  # “vmess_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名
       uuid: "6150df68-2534-47d9-b580-cbda8cf744c3"
 ```
 

@@ -2,7 +2,7 @@
 
 ## Project scope
 
-- Oxrift is a Rust proxy core and a single executable with `client` and `server` modes. Share protocol, transport, routing, and relay code between the two modes.
+- Oxrift is a Rust proxy core with one configuration model. An instance can host local listeners and managed nodes together.
 - Keep native configuration in YAML 1.2. The public field names and examples live in [the configuration reference](docs/configuration.md). Update the reference in the same change as any configuration behavior.
 - Use `D:\daidajian\shuv2b` as a read-only API compatibility reference. Make Oxrift changes in this workspace.
 
@@ -12,7 +12,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 
 | Location | Responsibility |
 | --- | --- |
-| `apps/proxy/src/` | Program entry point, commands, and client and server startup and shutdown. |
+| `apps/proxy/src/` | Program entry point, commands, and startup and shutdown. |
 | `crates/proxy-core/src/protocol/` | Wire formats, handshake, and protocol behavior. Give each protocol its own module. |
 | `crates/proxy-core/src/transport/` | Shared network and transport handling. |
 | `crates/proxy-core/src/security/` | Reusable transport security, including TLS, REALITY, and shared cryptographic initialization. |
@@ -33,7 +33,9 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 - Version the native schema with `schema_version`. Use `snake_case`, stable names for references, ordered lists for rules, and explicit units. Report unknown fields, duplicate keys, invalid references, and unsupported combinations with the source and field path.
 - Use the singular spelling `nameserver` in every public DNS field name, including mappings and lists such as `dns.nameserver` and `dns.bootstrap_nameserver`.
 - Use named proxy and rule providers. Providers supply the content allowed by their declared types. Validate complete updates before activation and retain the last valid snapshot on refresh failure.
-- Name top-level panel binding sections after their interfaces. Use `v2node` for the V2Node interface. Each binding supplies a URL, a token reference, and assigned `node_ids`. The `shuv2b` node API looks up one ID at a time. Load runtime node settings and users from the panel. Put manually managed nodes in the optional `local_nodes_file`.
+- Put process settings and configuration source declarations in `oxrift.yaml`. Map custom names to local proxy files under `config_files` and to adapter settings under `remote_configs`. With no sources configured, log a warning and stay running.
+- Put `inbounds`, `user_sets`, `outbounds`, `routing`, `dns`, and `geodata` in the local proxy file. Isolate settings, references, users, and caches across local files and remote bindings. Resolve relative paths against the file that declares them.
+- Use `interface: v2node` for V2Node bindings. Each binding supplies a URL, a token reference, and assigned `node_ids`. The `shuv2b` node API looks up one ID at a time. Load runtime node settings and users from the panel.
 - Select the adapter by interface in the configuration and application layers. Keep node synchronization and reporting on shared contracts so adding an interface requires its own configuration and adapter. Keep the core, runtime lifecycle, and accounting independent of V2Node HTTP details and assumptions.
 - Scope configuration snapshots, user state, online reporting, and traffic batches by interface, binding name, and node ID. Use panel-provided intervals. Validate business errors in response bodies, handle `304` separately from an empty list, and apply confirmed user revocations to existing connections as well as new ones.
 - Check listener conflicts across managed and manual nodes. Apply validated settings per node. A failed listener update keeps the previous listener active while user updates proceed independently. Preserve traffic batches until their outcome is known. Replay a batch after confirming it was not applied, or use the panel's idempotency mechanism.
@@ -45,7 +47,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 - Support Hysteria2 and TUIC v5 over their native QUIC transport. Keep their QUIC options on their protocol pages. Preserve Hysteria2 bandwidth direction when mapping panel values and support both negotiated Brutal and BBR.
 - Model proxy protocol, transport, and transport security as separate settings. Allow supported combinations and validate the full combination before activation. Keep protocol-specific transports and options with the protocol where the wire format requires them.
 - Preserve interoperability in both directions. For supported combinations, verify that independent clients connect to Oxrift servers and that Oxrift clients connect to independent servers. Use reference implementations and record their versions when qualifying changes to handshakes, framing, credentials, or defaults. Account for limitations in a particular peer or version when interpreting results.
-- Preserve existing valid configuration and wire behavior when extending protocol, transport, or security support. Keep compatibility requirements in this guide.
+- Preserve wire behavior when extending protocol, transport, or security support. The prerelease configuration schema can change without a legacy loader.
 - Exercise supported combinations against Xray, Mihomo, and sing-box where the peer exposes that combination. Use the Linux test host for comparable benchmarks that track per-connection memory, error rates, and p99 latency under many users.
 
 ## Documentation
@@ -53,6 +55,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 - Keep project documentation in `docs/`. Use English for this guide and clear, practical language for user-facing documentation.
 - Follow Mihomo's documentation structure for configuration topics. Start with a small working example, then explain each field, its required status or default, and any behavior users need to operate it.
 - Keep the main configuration page focused on global settings and links. Give DNS and routing their own pages. Give inbounds and outbounds a common-fields page for each direction and a page for each protocol. Give reusable transports and security types their own pages. Keep XHTTP variants on the XHTTP page and protocol-specific settings on the relevant protocol page.
+- Mark user-defined YAML mapping keys with inline comments. Show where each name is referenced and distinguish fixed field names and accepted values in examples.
 - Write for someone configuring or maintaining Oxrift. Record settled requirements as project guidance and keep user-facing pages focused on the product.
 
 ## Git and local testing

@@ -4,7 +4,7 @@
 
 ## 客户端
 
-把以下字段加到 `client.yaml` 的 VLESS 或 VMess 出站下。
+把以下字段加到代理配置文件的 VLESS 或 VMess 出站下。
 
 ```yaml
 multiplex:
@@ -26,7 +26,7 @@ multiplex:
 
 ## 服务端
 
-把以下字段加到 [手动节点](inbounds/README.md#手动节点) 下。启用后，这个节点在原端口接受普通连接及 Mux 子流。子流按各自目标查路由，并计入进程并发额度。
+把以下字段加到代理配置文件的 [VLESS 或 VMess 入站](inbounds/README.md) 下。启用后，这个节点在原端口接受普通连接及 Mux 子流。子流按各自目标查路由，并计入进程并发额度。
 
 ```yaml
 multiplex:

@@ -1,13 +1,13 @@
 # Hysteria2 入站
 
-在 `local-nodes.yaml` 中配置。Hysteria2 在 UDP 端口上使用 QUIC 和 TLS，可转发 TCP 和 UDP。放行监听端口的 UDP 流量。
+在代理配置文件的 `inbounds` 下配置。Hysteria2 在 UDP 端口上使用 QUIC 和 TLS，可转发 TCP 和 UDP。放行监听端口的 UDP 流量。
 
 ```yaml
-nodes:
-  fast:
+inbounds:
+  fast:  # “fast”为可自定义的入站名
     protocol: hysteria2
     listen: "0.0.0.0:443"
-    user_set: hy2_users
+    user_set: hy2_users  # 引用下方同名用户集合
     security:
       type: tls
       certificate_file: "./certs/fullchain.pem"
@@ -18,8 +18,8 @@ nodes:
         down_mbps: 200
 
 user_sets:
-  hy2_users:
-    alice:
+  hy2_users:  # “hy2_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名
       password: { env: HY2_ALICE_PASSWORD }
 ```
 

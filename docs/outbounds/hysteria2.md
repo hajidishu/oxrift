@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  fast:
+  fast:  # “fast”为可自定义的出站名
     protocol: hysteria2
     server: "proxy.example.net"
     port: 443

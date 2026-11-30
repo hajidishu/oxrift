@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  blocked:
+  blocked:  # “blocked”为可自定义的出站名
     protocol: reject
 ```
 

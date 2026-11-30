@@ -1,17 +1,17 @@
 # VLESS 入站
 
-以下片段放在[手动节点文件](README.md#手动节点)中。
+以下片段放在代理配置文件中。见[入站通用字段](README.md)。
 
 ```yaml
-nodes:
-  edge:
+inbounds:
+  edge:  # “edge”为可自定义的入站名
     protocol: vless
     listen: "127.0.0.1:10443"
-    user_set: edge_users
+    user_set: edge_users  # 引用下方同名用户集合
 
 user_sets:
-  edge_users:
-    alice:
+  edge_users:  # “edge_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名
       uuid:
         env: VLESS_ALICE_UUID
 ```

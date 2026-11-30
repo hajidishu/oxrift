@@ -1,18 +1,18 @@
 # Mieru 入站
 
 ```yaml
-nodes:
-  edge:
+inbounds:
+  edge:  # “edge”为可自定义的入站名
     protocol: mieru
     listen: "0.0.0.0:2012"
-    user_set: mieru_users
+    user_set: mieru_users  # 引用下方同名用户集合
     mieru:
       network: tcp
       require_user_hint: true
 
 user_sets:
-  mieru_users:
-    alice:
+  mieru_users:  # “mieru_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名，客户端填同一名称
       password: "replace-with-a-long-password"
 ```
 

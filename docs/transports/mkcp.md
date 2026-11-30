@@ -1,6 +1,6 @@
 # mKCP
 
-mKCP 用 UDP 承载可靠字节流。入站监听 UDP 端口，防火墙应放行相应 UDP 流量。可搭配 [TLS](../security/tls.md)。入站在 `local_nodes_file` 中配置，出站在 `outbounds` 中配置。
+mKCP 用 UDP 承载可靠字节流。入站监听 UDP 端口，防火墙应放行相应 UDP 流量。可搭配 [TLS](../security/tls.md)。在代理配置文件的 `inbounds` 或 `outbounds` 下配置。
 
 ```yaml
 transport:

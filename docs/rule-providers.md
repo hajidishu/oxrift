@@ -1,10 +1,12 @@
 # 规则提供者
 
+> 功能设计草案，待实现。
+
 `rule_providers` 从远程文件加载匹配条件。在[路由](routing.md)的 `match.rule_set` 引用其名称，路由规则的 `outbound` 决定命中后的去向。
 
 ```yaml
 rule_providers:
-  work_sites:
+  work_sites:  # “work_sites”为可自定义的规则提供者名称
     url: "https://config.example.net/work-sites.yaml"
     format: native_yaml
     refresh_interval: "1h"

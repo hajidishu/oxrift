@@ -1,14 +1,16 @@
 # 出站组
 
+> 功能设计草案，待实现。
+
 出站组把多个出站组织成一个可供[路由](routing.md)引用的目标。
 
 ```yaml
 outbound_groups:
-  work_proxies:
+  work_proxies:  # “work_proxies”为可自定义的出站组名
     strategy: ordered
     members:
-      - outbound: office
-      - provider: work
+      - outbound: office  # 引用已定义的出站名
+      - provider: work  # 引用已定义的代理提供者名称
 ```
 
 | 字段 | 说明 |

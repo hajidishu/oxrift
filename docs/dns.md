@@ -1,23 +1,25 @@
 # DNS
 
-在 `client.yaml` 或 `server.yaml` 中配置 `dns`，可以选择 Oxrift 自己发起查询时使用的 DNS 上游。省略 `dns` 时使用系统解析器。
+在代理配置文件的 `dns` 中选择 Oxrift 发起查询时使用的上游。省略 `dns` 时使用系统解析器。
 
 ```yaml
 dns:
-  default_nameserver: public
+  default_nameserver: public  # 引用下面定义的 public
+  proxy_server_nameserver: os  # 引用下面定义的 os
   nameserver:
-    public: "https://dns.example.net/dns-query"
-    office: "udp://192.0.2.53:53"
+    os: system  # “os”为可自定义的上游名，改名时同步更新引用
+    public: "https://dns.example.net/dns-query"  # “public”为可自定义的上游名
+    office: "udp://192.0.2.53:53"  # “office”为可自定义的上游名
   bootstrap_nameserver:
     - "udp://192.0.2.53:53"
   hosts:
-    build.office.example.org: ["192.0.2.10"]
+    build.office.example.org: ["192.0.2.10"]  # 键填写要覆盖解析结果的完整域名
   rules:
     - domain_suffixes: ["office.example.org"]
-      nameserver: office
+      nameserver: office  # 引用上面定义的 office
 ```
 
-把示例地址换成实际的 DNS 服务地址。`public` 和 `office` 是自定义名称。其他字段通过这些名称引用上游，修改名称时也要更新对应的引用。
+把示例地址换成实际的 DNS 服务地址。`nameserver` 下的上游名可以自定，在同一份配置中须唯一。改名时，同步更新 `default_nameserver`、`direct_nameserver`、`proxy_server_nameserver` 和 DNS 规则里的相关引用。
 
 ## 字段
 
@@ -42,21 +44,21 @@ dns:
 | `tls://dot.example.net` | DoT，默认端口 `853`。 |
 | `https://dns.example.net/dns-query` | DoH，默认端口 `443`，填写完整查询路径。 |
 
-DoT 和 DoH 使用配置中的主机名或 IP 验证证书。需要通过代理查询时，在上游地址下写 `via`，引用同一主配置里的出站名称。
+DoT 和 DoH 使用配置中的主机名或 IP 验证证书。需要通过代理查询时，在上游地址下写 `via`，引用同一份代理配置里的出站名称。
 
 ```yaml
 dns:
   default_nameserver: public
   nameserver:
-    public:
+    public:  # “public”为可自定义的上游名
       address: "https://dns.example.net/dns-query"
-      via: upstream_proxy
+      via: upstream_proxy  # 引用 outbounds 下的同名出站
 ```
 
 示例中的 `upstream_proxy` 需要在 `outbounds` 中定义。省略 `via` 时直接连接 DNS 上游。解析该代理节点地址时，使用 `proxy_server_nameserver` 或系统解析器。
 
 ## 什么时候解析
 
-- **直连目标**依次检查 `hosts`、首条命中的 DNS 规则和 `direct_nameserver`。客户端执行直连时用客户端配置，服务端执行直连时用服务端配置。
+- **直连目标**依次检查 `hosts`、首条命中的 DNS 规则和 `direct_nameserver`。每条连接使用所属配置来源的 DNS。
 - **代理节点地址**先查 `hosts`，再使用 `proxy_server_nameserver`。代理请求携带的目标域名由下一跳继续处理。
-- **V2Node 托管节点**优先使用[面板策略的 DNS](panels/v2node.md#dns)。没有面板 DNS 的节点与手动节点共用 `server.yaml` 的 DNS 和缓存。
+- **V2Node 托管节点**使用[面板策略的 DNS](panels/v2node.md#dns)。省略时使用系统解析器。不同节点和本地配置的 DNS 缓存独立。

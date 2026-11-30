@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  upstream:
+  upstream:  # “upstream”为可自定义的出站名
     protocol: socks5
     server: "127.0.0.1"
     port: 1080

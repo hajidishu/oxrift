@@ -1,0 +1,127 @@
+# 完整配置示例
+
+> 新版配置草案，待确认和实现。
+
+把以下两个文件放在同一目录。行内标注「可自定义」的是你可以取名的键。改名时，引用该名称的地方也要一起更新。其余字段按各专题的写法填写。
+
+## `oxrift.yaml`
+
+```yaml
+schema_version: 2  # 配置格式版本
+
+logging:
+  level: info  # 日志级别
+
+limits:
+  max_connections: 65536  # 进程并发连接上限
+  handshake_timeout: "5s"  # 入站握手超时
+  connect_timeout: "5s"  # 出站连接超时
+  idle_timeout: "5m"  # 连接空闲回收时间
+  relay_buffer_budget: "128MiB"  # 转发缓冲总预算
+
+config_files:
+  personal: "./config.yaml"  # “personal”为可自定义的实例名
+  # office: "./office.yaml"  # “office”为另一份配置的可自定义实例名
+
+remote_configs:
+  airport_a:  # “airport_a”为可自定义的面板连接名
+    interface: v2node  # 接口标识，使用 V2Node 接口时填写 v2node
+    url: "https://panel-a.example.net"  # 面板基址
+    token: { env: AIRPORT_A_NODE_TOKEN }  # 填写存有密钥的环境变量名
+    node_ids: [12, 13]  # 填写该面板分配的节点 ID
+    max_user_staleness: "30m"  # 用户同步中断后旧名单的可用时长
+
+  airport_b:  # “airport_b”为可自定义的面板连接名
+    interface: v2node
+    url: "https://panel-b.example.net"
+    token: { file: "./secrets/airport-b.token" }  # 填写存有密钥的文件路径
+    node_ids: [12]  # 不同面板可以使用相同的节点 ID
+```
+
+只加载本地配置时省略 `remote_configs`，只连接面板时省略 `config_files`。两项都省略时，进程记录一条 WARN 并继续运行。见[全局字段](configuration.md)和 [V2Node 接口](panels/v2node.md)。
+
+## `config.yaml`
+
+该文件名可以自定，修改时同步更新 `config_files` 中的路径。示例同时监听本地 SOCKS5 和一个 VLESS 节点。
+
+```yaml
+inbounds:
+  local_socks:  # “local_socks”为可自定义的入站名
+    protocol: socks5
+    listen: "127.0.0.1:1080"  # 本地应用连接的地址
+
+  personal_vless:  # “personal_vless”为可自定义的入站名
+    protocol: vless
+    listen: "0.0.0.0:30443"  # VLESS 节点监听地址
+    user_set: personal_users  # 引用 user_sets 下的同名集合
+    transport: { type: raw }  # TCP 传输
+    security:
+      type: tls
+      certificate_file: "./certs/edge.crt"  # PEM 证书链
+      private_key: { file: "./certs/edge.key" }  # PEM 私钥
+
+user_sets:
+  personal_users:  # “personal_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名
+      uuid: { env: OXRIFT_ALICE_UUID }  # 填写存有用户 UUID 的环境变量名
+      speed_limit: "100Mbps"  # 可选，用户限速
+      device_limit: 2  # 可选，同时在线的不同来源 IP 数上限
+
+outbounds:
+  proxy:  # “proxy”为可自定义的出站名
+    protocol: vless
+    server: "upstream.example.net"  # 远程代理节点
+    port: 443
+    uuid: { env: OXRIFT_UPSTREAM_UUID }  # 填写存有上游 UUID 的环境变量名
+    packet_encoding: xudp  # UDP 使用 XUDP
+    transport: { type: raw }
+    security:
+      type: tls
+      server_name: "upstream.example.net"  # TLS 校验名和 SNI
+      fingerprint: chrome
+
+  direct: { protocol: direct }  # 键名“direct”可自定义，协议值 direct 表示直连
+  block: { protocol: reject }  # “block”为可自定义的出站名，reject 表示拒绝
+
+dns:
+  nameserver:
+    os: system  # “os”为可自定义的上游名，改名时同步更新引用
+    public: "https://dns.google/dns-query"  # “public”为可自定义的上游名
+  default_nameserver: public  # 引用上面定义的 public
+  direct_nameserver: public  # 直连目标的默认 DNS 上游
+  proxy_server_nameserver: os  # 用 os 解析远程代理节点的域名
+  bootstrap_nameserver: ["udp://8.8.8.8:53"]  # 解析 DNS 上游自身的域名
+  hosts:
+    build.office.example.org: ["192.0.2.10"]  # 键填写要覆盖解析结果的完整域名
+  rules:
+    - domain_suffixes: ["office.example.org"]
+      nameserver: os  # 命中时使用上面定义的 os
+  cache:
+    max_entries: 4096  # 本实例的 DNS 缓存条数上限
+
+geodata:
+  refresh_interval: "24h"  # 远程文件刷新间隔
+  geosite:
+    url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+  geoip:
+    url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
+
+routing:
+  rules:  # 从上往下匹配，首条命中生效
+    - match:
+        geosite: ["category-ads-all"]  # 分类名由数据库提供
+      outbound: block  # 引用 outbounds 下的 block
+    - match:
+        inbounds: [personal_vless]  # 引用 inbounds 下的 personal_vless
+      outbound: direct
+    - match:
+        or:
+          - geosite: ["cn"]  # 中国站点域名
+          - geoip: ["cn", "private"]  # 请求直接提供的中国或私有 IP
+      outbound: direct
+  default_outbound: proxy  # 剩余流量使用 outbounds 下的 proxy
+```
+
+每份本地配置只引用本文件定义的入站、出站、用户集合和 DNS 上游。各面板也独立使用自己下发的配置。不同来源可以使用同名的出站或 DNS 上游，监听端口仍需避开实际冲突。
+
+`protocol: direct`、`interface: v2node`、DNS 地址 `system` 等值由各字段定义。域名、UUID、端口和路径填写实际值，Geo 分类名从所用数据库里选取。

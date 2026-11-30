@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  trojan_edge:
+  trojan_edge:  # “trojan_edge”为可自定义的出站名
     protocol: trojan
     server: "proxy.example.net"
     port: 443

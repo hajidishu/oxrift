@@ -1,29 +1,27 @@
 # V2Node 接口
 
-从支持 V2Node 接口的面板同步节点和用户。在 `server.yaml` 的 `v2node` 下为每个面板连接取一个名称。
+从支持 V2Node 接口的面板同步节点和用户。在 `oxrift.yaml` 的 `remote_configs` 下为每个面板连接取一个名称，再填写 `interface: v2node`。
 
 ```yaml
-schema_version: 1
-mode: server
+schema_version: 2
 
-v2node:
-  airport_a:
+remote_configs:
+  airport_a:  # “airport_a”为可自定义的面板连接名
+    interface: v2node  # 接口标识
     url: "https://panel-a.example.net"
-    token:
-      env: AIRPORT_A_NODE_TOKEN
+    token: { env: AIRPORT_A_NODE_TOKEN }
     node_ids: [12, 13]
 
-  airport_b:
+  airport_b:  # “airport_b”为可自定义的面板连接名
+    interface: v2node
     url: "https://panel-b.example.net"
-    token:
-      file: "./secrets/airport-b.token"
+    token: { file: "./secrets/airport-b.token" }
     node_ids: [12]
-
-local_nodes_file: "./local-nodes.yaml"
 ```
 
 | 字段 | 说明 |
 | --- | --- |
+| `interface` | 必填。使用 V2Node 接口时填写 `v2node`。 |
 | `url` | 必填。面板的 HTTPS 基础地址。 |
 | `token` | 必填。节点通讯密钥，填写 `env` 或 `file` 引用。 |
 | `node_ids` | 必填。分配给本机的节点 ID 列表。每项是正整数，同一个连接内的 ID 唯一。不同面板可以有相同的节点 ID。 |
@@ -51,7 +49,7 @@ VLESS Encryption 在面板的节点设置中启用。加密模式、票据有效
 
 同一节点可以同时绑定原版 v2node 使用的 Xray 规则，两个后端各自拉取匹配的格式。无路由绑定时默认直连。策略刷新成功后用于新的转发连接，刷新失败时继续使用上一份有效策略。遇到 HTTP 409 时检查节点是否绑定了恰好一份 Oxrift 策略。
 
-支持 Geo 路由的面板可在 Oxrift 策略的 `routing.rules[].match` 下填写 `geosite`、`geoip`、`source_geoip`。文件或下载地址由节点本机的 [Geo 数据源](../geodata.md) 提供。策略引用缺失分类时，节点继续使用上一份有效策略。
+支持 Geo 路由的面板可在 Oxrift 策略的 `routing.rules[].match` 下填写 `geosite`、`geoip`、`source_geoip`。新版配置下，托管节点的 Geo 数据源也由所属面板提供，需要面板接口支持。策略引用缺失分类时，节点继续使用上一份有效策略。
 
 Oxrift 在节点配置请求声明 `geodata_format=oxrift-v1`。面板根据该能力下发包含 Geo 条件的策略。Geo 条件参与规则的命中判断，旧版后端需要使用与其支持范围相符的策略。
 
@@ -63,11 +61,11 @@ Oxrift 在节点配置请求声明 `geodata_format=oxrift-v1`。面板根据该�
 dns:
   default_nameserver: office
   nameserver:
-    office: "udp://192.0.2.53:53"
+    office: "udp://192.0.2.53:53"  # “office”为可自定义的上游名
 ```
 
-节点从支持托管 DNS 的面板收到 `dns` 时，使用该段配置解析目标和代理节点地址。上游的 `via` 引用同一份策略里的出站。每个托管节点使用自己的 DNS 缓存。省略或移除 `dns` 时，节点继承 `server.yaml` 的 DNS。
+节点从支持托管 DNS 的面板收到 `dns` 时，使用该段配置解析目标和代理节点地址。上游的 `via` 引用同一份策略里的出站。每个托管节点使用自己的 DNS 缓存。省略或移除 `dns` 时，节点使用系统解析器。各面板连接的配置相互独立。
 
 DNS 随路由和出站一起校验并更新。新的连接和 UDP 会话使用更新后的配置，已建立的会话继续使用建立时的配置。
 
-同时部署手动节点时填写 [`local_nodes_file`](../inbounds/README.md#手动节点)。纯面板部署可省略该项。
+同时部署手动节点时，在 `oxrift.yaml` 添加 [`config_files`](../configuration.md) 条目。每个本地文件使用自己的路由、DNS 和 Geo 数据源。

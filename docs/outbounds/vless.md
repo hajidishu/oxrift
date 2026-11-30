@@ -2,7 +2,7 @@
 
 ```yaml
 outbounds:
-  office:
+  office:  # “office”为可自定义的出站名
     protocol: vless
     server: "proxy.example.net"
     port: 443
