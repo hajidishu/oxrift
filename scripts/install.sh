@@ -6,6 +6,56 @@ fail() {
     exit 1
 }
 
+version=
+api_host=
+api_key=
+node_ids=
+while (($#)); do
+    case $1 in
+        --api-host|--api-key|--node-id)
+            [[ -n ${2:-} ]] || fail "$1 需要填写值。"
+            case $1 in
+                --api-host) api_host=$2 ;;
+                --api-key) api_key=$2 ;;
+                --node-id) node_ids=$2 ;;
+            esac
+            shift 2
+            ;;
+        -h|--help)
+            printf '用法：bash install.sh [版本号] [--api-host URL --node-id ID[,ID] --api-key KEY]\n'
+            exit 0
+            ;;
+        --*) fail "未知选项：$1" ;;
+        *)
+            [[ -z $version ]] || fail '只接受一个版本号。'
+            version=$1
+            shift
+            ;;
+    esac
+done
+
+if [[ -n $api_host || -n $api_key || -n $node_ids ]]; then
+    [[ -n $api_host && -n $api_key && -n $node_ids ]] || fail '接入 V2Node 时需要同时填写 --api-host、--node-id 和 --api-key。'
+    [[ $node_ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail '节点 ID 必须是正整数，多个 ID 用英文逗号分隔。'
+    [[ $api_host != *[[:cntrl:]]* && $api_key != *[[:cntrl:]]* ]] || fail '面板地址和密钥不能包含控制字符。'
+fi
+
+yaml_string() {
+    local value=${1//\\/\\\\}
+    value=${value//\"/\\\"}
+    printf '"%s"' "$value"
+}
+
+write_config() {
+    printf 'schema_version: 2\n'
+    if [[ -n $api_host ]]; then
+        printf '\nremote_configs:\n  panel:\n    interface: v2node\n'
+        printf '    url: %s\n' "$(yaml_string "$api_host")"
+        printf '    token: %s\n' "$(yaml_string "$api_key")"
+        printf '    node_ids: [%s]\n' "${node_ids//,/, }"
+    fi
+}
+
 [[ $EUID -eq 0 ]] || fail '请用 root 用户运行。'
 [[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail '需要运行 systemd 的 Linux 系统。'
 
@@ -15,12 +65,11 @@ case $(uname -m) in
     *) fail '支持 x86_64 和 aarch64。' ;;
 esac
 
-for command in curl tar sha256sum systemctl useradd runuser; do
+for command in curl tar sha256sum systemctl useradd runuser flock; do
     command -v "$command" >/dev/null || fail "缺少命令 $command。"
 done
 
 repository=https://github.com/hajidishu/oxrift
-version=${1:-}
 if [[ -z $version ]]; then
     latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest")
     version=${latest##*/}
@@ -30,10 +79,14 @@ release_url="$repository/releases/download/$version"
 
 work_dir=$(mktemp -d)
 staged_binary=
+staged_config=
 cleanup() {
     rm -rf -- "$work_dir"
     if [[ -n $staged_binary ]]; then
         rm -f -- "$staged_binary"
+    fi
+    if [[ -n $staged_config ]]; then
+        rm -f -- "$staged_config"
     fi
 }
 trap cleanup EXIT
@@ -53,6 +106,20 @@ unit=/etc/systemd/system/oxrift.service
 doc_dir=/usr/local/share/doc/oxrift
 binary=/usr/local/bin/oxrift
 
+exec 9>/run/lock/oxrift-install.lock
+flock -n 9 || fail '另一个安装进程正在运行。'
+
+create_config=false
+if [[ ! -e $config && ! -L $config ]]; then
+    create_config=true
+elif [[ -n $api_host ]] && ! cmp -s "$config" <(write_config); then
+    if [[ ! -L $config ]] && cmp -s "$config" <(printf 'schema_version: 2\n'); then
+        create_config=true
+    else
+        fail "已有配置 $config，请在文件的 remote_configs 下修改或添加面板。"
+    fi
+fi
+
 if ! id oxrift >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin oxrift
 fi
@@ -62,18 +129,25 @@ fi
 if [[ ! -d $config_dir/.oxrift-cache ]]; then
     install -d -m 0750 -o oxrift -g oxrift "$config_dir/.oxrift-cache"
 fi
-if [[ ! -e $config && ! -L $config ]]; then
-    printf 'schema_version: 2\n' > "$work_dir/oxrift.yaml"
-    install -m 0640 -o root -g oxrift "$work_dir/oxrift.yaml" "$config"
+config_to_check=$config
+if [[ $create_config == true ]]; then
+    staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
+    write_config > "$staged_config"
+    chgrp oxrift "$staged_config"
+    chmod 0640 "$staged_config"
+    config_to_check=$staged_config
 fi
 
 install -d "${binary%/*}"
 staged_binary=$(mktemp "${binary}.XXXXXXXX")
 install -m 0755 "$work_dir/oxrift" "$staged_binary"
-runuser -u oxrift -- "$staged_binary" check --config "$config"
+runuser -u oxrift -- "$staged_binary" check --config "$config_to_check"
 install -d -m 0755 "$doc_dir"
 install -m 0644 "$work_dir/LICENSE" "$work_dir/README.md" "$doc_dir/"
 cp -R "$work_dir/third-party-licenses" "$doc_dir/"
+if [[ -n $staged_config ]]; then
+    mv -fT -- "$staged_config" "$config"
+fi
 mv -fT -- "$staged_binary" "$binary"
 
 if [[ ! -e $unit && ! -L $unit ]]; then
