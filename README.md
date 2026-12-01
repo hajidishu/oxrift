@@ -22,10 +22,10 @@ curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift
 **安装并接入 V2Node 面板**
 
 ```bash
-curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh && bash oxrift-install.sh --api-host 'https://panel.example.com' --node-id '12' --api-key '你的节点通讯密钥'
+curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh && bash oxrift-install.sh --interface v2node --api-host 'https://panel.example.com' --node-id '12' --api-key '你的节点通讯密钥'
 ```
 
-把示例中的地址、ID 和密钥换成面板提供的值。一个面板有多个节点时，可以写 `--node-id '12,13'`。脚本会生成 `/etc/oxrift/oxrift.yaml` 并启动开机自启的 `oxrift.service`，节点和用户由面板下发。更新时会保留原有配置。更换面板或接入多个面板的写法见 [V2Node 配置](docs/panels/v2node.md)。
+`--interface` 指定面板 API 接口，目前支持 `v2node`。把示例中的地址、ID 和密钥换成面板提供的值。一个面板有多个节点时，可以写 `--node-id '12,13'`。脚本会生成 `/etc/oxrift/oxrift.yaml` 并启动开机自启的 `oxrift.service`，节点和用户由面板下发。更新时会保留原有配置。更换面板或接入多个面板的写法见 [V2Node 配置](docs/panels/v2node.md)。
 
 用 `journalctl -u oxrift -f` 查看同步日志。需要手动添加节点时，参见[本地配置](docs/configuration.md)，保存后运行 `systemctl restart oxrift`。
 

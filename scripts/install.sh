@@ -7,14 +7,16 @@ fail() {
 }
 
 version=
+panel_interface=
 api_host=
 api_key=
 node_ids=
 while (($#)); do
     case $1 in
-        --api-host|--api-key|--node-id)
+        --interface|--api-host|--api-key|--node-id)
             [[ -n ${2:-} ]] || fail "$1 需要填写值。"
             case $1 in
+                --interface) panel_interface=$2 ;;
                 --api-host) api_host=$2 ;;
                 --api-key) api_key=$2 ;;
                 --node-id) node_ids=$2 ;;
@@ -22,7 +24,7 @@ while (($#)); do
             shift 2
             ;;
         -h|--help)
-            printf '用法：bash install.sh [版本号] [--api-host URL --node-id ID[,ID] --api-key KEY]\n'
+            printf '用法：bash install.sh [版本号] [--interface v2node --api-host URL --node-id ID[,ID] --api-key KEY]\n'
             exit 0
             ;;
         --*) fail "未知选项：$1" ;;
@@ -34,11 +36,17 @@ while (($#)); do
     esac
 done
 
-if [[ -n $api_host || -n $api_key || -n $node_ids ]]; then
-    [[ -n $api_host && -n $api_key && -n $node_ids ]] || fail '接入 V2Node 时需要同时填写 --api-host、--node-id 和 --api-key。'
-    [[ $node_ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail '节点 ID 必须是正整数，多个 ID 用英文逗号分隔。'
-    [[ $api_host != *[[:cntrl:]]* && $api_key != *[[:cntrl:]]* ]] || fail '面板地址和密钥不能包含控制字符。'
-fi
+case $panel_interface in
+    '')
+        [[ -z $api_host && -z $api_key && -z $node_ids ]] || fail '使用面板参数时请填写 --interface v2node。'
+        ;;
+    v2node)
+        [[ -n $api_host && -n $api_key && -n $node_ids ]] || fail '接入 V2Node 时需要同时填写 --api-host、--node-id 和 --api-key。'
+        [[ $node_ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail '节点 ID 必须是正整数，多个 ID 用英文逗号分隔。'
+        [[ $api_host != *[[:cntrl:]]* && $api_key != *[[:cntrl:]]* ]] || fail '面板地址和密钥不能包含控制字符。'
+        ;;
+    *) fail '不支持指定的面板接口。当前可用接口为 v2node。' ;;
+esac
 
 yaml_string() {
     local value=${1//\\/\\\\}
@@ -48,12 +56,14 @@ yaml_string() {
 
 write_config() {
     printf 'schema_version: 2\n'
-    if [[ -n $api_host ]]; then
-        printf '\nremote_configs:\n  panel:\n    interface: v2node\n'
-        printf '    url: %s\n' "$(yaml_string "$api_host")"
-        printf '    token: %s\n' "$(yaml_string "$api_key")"
-        printf '    node_ids: [%s]\n' "${node_ids//,/, }"
-    fi
+    case $panel_interface in
+        v2node)
+            printf '\nremote_configs:\n  panel:\n    interface: %s\n' "$panel_interface"
+            printf '    url: %s\n' "$(yaml_string "$api_host")"
+            printf '    token: %s\n' "$(yaml_string "$api_key")"
+            printf '    node_ids: [%s]\n' "${node_ids//,/, }"
+            ;;
+    esac
 }
 
 [[ $EUID -eq 0 ]] || fail '请用 root 用户运行。'
@@ -112,7 +122,7 @@ flock -n 9 || fail '另一个安装进程正在运行。'
 create_config=false
 if [[ ! -e $config && ! -L $config ]]; then
     create_config=true
-elif [[ -n $api_host ]] && ! cmp -s "$config" <(write_config); then
+elif [[ -n $panel_interface ]] && ! cmp -s "$config" <(write_config); then
     if [[ ! -L $config ]] && cmp -s "$config" <(printf 'schema_version: 2\n'); then
         create_config=true
     else

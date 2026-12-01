@@ -87,8 +87,9 @@ jobs:
           python -u -m http.server --bind 127.0.0.1 18080 > "$release/panel.log" 2>&1 &
           panel_pid=$!
           trap 'kill "$panel_pid"' EXIT
-          panel=(--api-host http://127.0.0.1:18080 --node-id 12,13 --api-key 'test"key\value')
+          panel=(--interface v2node --api-host http://127.0.0.1:18080 --node-id 12,13 --api-key 'test"key\value')
           sudo bash "$installer" "$tag" "${panel[@]}"
+          sudo grep -Fx '    interface: v2node' /etc/oxrift/oxrift.yaml
           sudo grep -Fx '    token: "test\"key\\value"' /etc/oxrift/oxrift.yaml
           sudo bash "$installer" "$tag" "${panel[@]}"
           if sudo bash "$installer" "$tag" "${panel[@]}" --node-id 99; then
