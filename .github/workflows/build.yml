@@ -84,6 +84,7 @@ jobs:
           installer="$release/install.sh"
           sed "s|^repository=.*|repository=file://$release|" scripts/install.sh > "$installer"
           sudo bash "$installer" "$tag"
+          test ! -e /usr/local/share/doc/oxrift
           python -u -m http.server --bind 127.0.0.1 18080 > "$release/panel.log" 2>&1 &
           panel_pid=$!
           trap 'kill "$panel_pid"' EXIT

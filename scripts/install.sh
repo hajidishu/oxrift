@@ -107,13 +107,12 @@ expected=$(awk -v archive="$archive" '$2 == archive { print $1 }' "$work_dir/SHA
 [[ $expected =~ ^[0-9a-f]{64}$ ]] || fail "找不到 $archive 的 SHA-256。"
 (cd "$work_dir" && printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --status) \
     || fail '安装包的 SHA-256 校验失败。'
-tar --no-same-owner -xzf "$work_dir/$archive" -C "$work_dir"
+tar --no-same-owner -xzf "$work_dir/$archive" -C "$work_dir" oxrift
 [[ $("$work_dir/oxrift" --version) == "oxrift ${version#v}" ]] || fail '无法运行当前版本的二进制文件。'
 
 config_dir=/etc/oxrift
 config="$config_dir/oxrift.yaml"
 unit=/etc/systemd/system/oxrift.service
-doc_dir=/usr/local/share/doc/oxrift
 binary=/usr/local/bin/oxrift
 
 exec 9>/run/lock/oxrift-install.lock
@@ -152,9 +151,6 @@ install -d "${binary%/*}"
 staged_binary=$(mktemp "${binary}.XXXXXXXX")
 install -m 0755 "$work_dir/oxrift" "$staged_binary"
 runuser -u oxrift -- "$staged_binary" check --config "$config_to_check"
-install -d -m 0755 "$doc_dir"
-install -m 0644 "$work_dir/LICENSE" "$work_dir/README.md" "$doc_dir/"
-cp -R "$work_dir/third-party-licenses" "$doc_dir/"
 if [[ -n $staged_config ]]; then
     mv -fT -- "$staged_config" "$config"
 fi
