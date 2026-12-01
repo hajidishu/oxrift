@@ -370,7 +370,7 @@ pub async fn connection(
             let (mut stream, destination, uid) =
                 timeout(shared.handshake, server.accept(stream)).await??;
             let session = uid
-                .map(|id| node.users.connect(id, peer.ip()))
+                .map(|id| node.users.connect_exact(id, peer.ip()))
                 .transpose()?;
             authenticated();
             let mut target = timeout(

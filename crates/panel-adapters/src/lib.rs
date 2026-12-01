@@ -1,7 +1,7 @@
 mod v2node;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     net::{IpAddr, SocketAddr},
     pin::Pin,
@@ -14,6 +14,7 @@ use proxy_config::{
     vless_encryption::EncryptionProfile,
 };
 use proxy_core::users::UserSpec;
+use uuid::Uuid;
 
 pub use v2node::V2Node;
 
@@ -84,6 +85,14 @@ pub enum NodeProtocol {
         cipher: String,
         server_key: String,
     },
+    ShadowsocksAead {
+        cipher: String,
+    },
+}
+
+pub struct UserList {
+    pub specs: Vec<UserSpec>,
+    pub password_overrides: HashMap<Uuid, String>,
 }
 
 pub type PanelFuture<'a, T, E = anyhow::Error> =
@@ -96,11 +105,7 @@ pub enum TrafficError {
 
 pub trait Panel: Send + Sync {
     fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>>;
-    fn users<'a>(
-        &'a self,
-        id: u64,
-        etag: Option<&'a str>,
-    ) -> PanelFuture<'a, Update<Vec<UserSpec>>>;
+    fn users<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<UserList>>;
     fn traffic<'a>(
         &'a self,
         id: u64,

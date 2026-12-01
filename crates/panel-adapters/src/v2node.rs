@@ -1,7 +1,7 @@
 mod routing;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     time::Duration,
 };
@@ -13,10 +13,11 @@ use proxy_core::users::UserSpec;
 use reqwest::{Client, Method, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use uuid::Uuid;
 
 use crate::{
     Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, PemIdentity, RoutingPolicy, TrafficError,
-    Update,
+    Update, UserList,
 };
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -203,29 +204,35 @@ impl Panel for V2Node {
         })
     }
 
-    fn users<'a>(
-        &'a self,
-        id: u64,
-        etag: Option<&'a str>,
-    ) -> PanelFuture<'a, Update<Vec<UserSpec>>> {
+    fn users<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<UserList>> {
         Box::pin(async move {
             match self.get::<UserResponse>(id, USERS, etag, true).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
                 Update::Changed { value, etag } => {
-                    let users = value
-                        .users
-                        .into_iter()
-                        .map(|user| {
-                            Ok(UserSpec {
-                                uid: user.id,
-                                uuid: user.uuid.parse().context("invalid panel user UUID")?,
-                                flow: None,
-                                speed_limit: user.speed_limit.unwrap_or(0),
-                                device_limit: user.device_limit.unwrap_or(0),
-                            })
-                        })
-                        .collect::<Result<_>>()?;
-                    Ok(Update::Changed { value: users, etag })
+                    let mut specs = Vec::with_capacity(value.users.len());
+                    let mut password_overrides = HashMap::new();
+                    for user in value.users {
+                        let uuid: Uuid = user.uuid.parse().context("invalid panel user UUID")?;
+                        let mut canonical = [0; 36];
+                        if user.uuid.as_str() != uuid.hyphenated().encode_lower(&mut canonical) {
+                            // Classic Shadowsocks subscriptions use the original UUID string as a password.
+                            password_overrides.insert(uuid, user.uuid);
+                        }
+                        specs.push(UserSpec {
+                            uid: user.id,
+                            uuid,
+                            flow: None,
+                            speed_limit: user.speed_limit.unwrap_or(0),
+                            device_limit: user.device_limit.unwrap_or(0),
+                        });
+                    }
+                    Ok(Update::Changed {
+                        value: UserList {
+                            specs,
+                            password_overrides,
+                        },
+                        etag,
+                    })
                 }
             }
         })
@@ -478,18 +485,20 @@ impl NodeResponse {
                 padding_scheme: decode_anytls_padding(self.padding_scheme)?,
             },
             "shadowsocks" => {
-                let cipher = self
-                    .cipher
-                    .filter(|cipher| {
-                        matches!(
-                            cipher.as_str(),
-                            "2022-blake3-aes-128-gcm" | "2022-blake3-aes-256-gcm"
-                        )
-                    })
-                    .context("managed Shadowsocks requires an AEAD-2022 AES cipher")?;
-                NodeProtocol::Shadowsocks2022 {
-                    cipher,
-                    server_key: self.server_key.context("missing Shadowsocks server key")?,
+                let cipher = self.cipher.context("missing Shadowsocks cipher")?;
+                match cipher.as_str() {
+                    "2022-blake3-aes-128-gcm" | "2022-blake3-aes-256-gcm" => {
+                        NodeProtocol::Shadowsocks2022 {
+                            cipher,
+                            server_key: self
+                                .server_key
+                                .context("missing Shadowsocks server key")?,
+                        }
+                    }
+                    "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305" => {
+                        NodeProtocol::ShadowsocksAead { cipher }
+                    }
+                    _ => bail!("unsupported managed Shadowsocks cipher"),
                 }
             }
             _ => bail!("unsupported managed node protocol"),
@@ -633,8 +642,10 @@ impl NodeResponse {
             "managed HTTP/2 requires TLS"
         );
         ensure!(
-            !matches!(protocol, NodeProtocol::Shadowsocks2022 { .. })
-                || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::None),
+            !matches!(
+                protocol,
+                NodeProtocol::Shadowsocks2022 { .. } | NodeProtocol::ShadowsocksAead { .. }
+            ) || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::None),
             "Shadowsocks uses its native transport and encryption"
         );
         if let Some(settings) = &self.oxrift_multiplex {

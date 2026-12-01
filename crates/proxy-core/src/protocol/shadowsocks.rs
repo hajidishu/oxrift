@@ -1,23 +1,28 @@
+mod classic;
+mod server_udp;
 mod udp_socket;
 
 use std::{collections::HashMap, future::poll_fn, net::SocketAddr, sync::Arc};
 
+pub use server_udp::{ServerDatagram, UdpReply, UdpServer};
+
 use anyhow::{Context as _, Result, bail, ensure};
 use shadowsocks::{
-    config::{ServerAddr, ServerConfig, ServerType, ServerUser, ServerUserManager},
+    config::{
+        ReplayAttackPolicy, ServerAddr, ServerConfig, ServerType, ServerUser, ServerUserManager,
+    },
     context::{Context, SharedContext},
     crypto::CipherKind,
     relay::{
         Address,
         tcprelay::{ProxyClientStream, ProxyServerStream},
-        udprelay::{ProxySocket, options::UdpSocketControlData, proxy_socket::UdpSocketType},
+        udprelay::{ProxySocket, options::UdpSocketControlData},
     },
 };
 use tokio::{
     io::{AsyncWriteExt, ReadBuf},
     net::TcpStream,
 };
-use udp_socket::SharedSocket;
 use uuid::Uuid;
 
 use crate::{
@@ -33,9 +38,31 @@ use crate::{
 #[derive(Clone)]
 pub struct Server {
     context: SharedContext,
-    config: Arc<ServerConfig>,
-    users: Arc<HashMap<Vec<u8>, Uuid>>,
-    multi_user: bool,
+    authentication: Authentication,
+}
+
+#[derive(Clone)]
+enum Authentication {
+    Native(Arc<NativeServer>),
+    Classic(Arc<classic::Accounts>),
+}
+
+struct NativeServer {
+    config: ServerConfig,
+    users: Option<HashMap<Vec<u8>, Uuid>>,
+}
+
+impl NativeServer {
+    fn identify(&self, key: Option<&[u8]>) -> Result<Option<Uuid>> {
+        self.users
+            .as_ref()
+            .map(|users| {
+                key.and_then(|key| users.get(key))
+                    .copied()
+                    .context("missing Shadowsocks authenticated user")
+            })
+            .transpose()
+    }
 }
 
 pub struct Client {
@@ -72,37 +99,9 @@ impl PacketWindow {
     }
 }
 
-pub struct UdpServer {
-    socket: SharedSocket,
-    proxy: ProxySocket<SharedSocket>,
-    server: Server,
-}
-
-pub struct ServerDatagram {
-    pub len: usize,
-    pub peer: SocketAddr,
-    pub destination: Destination,
-    pub user: Option<Uuid>,
-    control: Option<UdpSocketControlData>,
-}
-
-impl ServerDatagram {
-    pub fn packet_id(&self) -> Option<u64> {
-        self.control.as_ref().map(|control| control.packet_id)
-    }
-    pub fn client_session_id(&self) -> u64 {
-        self.control
-            .as_ref()
-            .map_or(0, |control| control.client_session_id)
-    }
-}
-
 impl Server {
     pub async fn bind_udp(&self, address: SocketAddr) -> Result<UdpServer> {
-        Ok(UdpServer::new(
-            SharedSocket::bind(address).await?,
-            self.clone(),
-        ))
+        UdpServer::bind(address, self).await
     }
 
     pub fn new(
@@ -114,9 +113,7 @@ impl Server {
         let method = cipher_kind(cipher)?;
         let mut config = ServerConfig::new(listen, password, method)
             .map_err(|_| anyhow::anyhow!("invalid Shadowsocks server credentials"))?;
-        let mut users = HashMap::new();
-        let multi_user = user_keys.is_some();
-        if let Some(user_keys) = user_keys {
+        let users = if let Some(user_keys) = user_keys {
             ensure!(
                 matches!(
                     method,
@@ -125,7 +122,7 @@ impl Server {
                 ),
                 "Shadowsocks user_set requires an AEAD-2022 AES cipher"
             );
-            users.reserve(user_keys.len());
+            let mut users = HashMap::with_capacity(user_keys.len());
             let mut manager = ServerUserManager::new();
             for (uid, value) in user_keys {
                 let user = ServerUser::with_encoded_key(uid.to_string(), &value)
@@ -141,97 +138,55 @@ impl Server {
                 manager.add_user(user);
             }
             config.set_user_manager(manager);
-        }
+            Some(users)
+        } else {
+            None
+        };
         Ok(Self {
             context: Context::new_shared(ServerType::Server),
-            config: Arc::new(config),
-            users: Arc::new(users),
-            multi_user,
+            authentication: Authentication::Native(Arc::new(NativeServer { config, users })),
+        })
+    }
+
+    pub fn classic(
+        cipher: &str,
+        users: impl IntoIterator<Item = (Uuid, String)>,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        let method = cipher_kind(cipher)?;
+        let accounts = classic::Accounts::new(method, users)?;
+        let context = previous.filter(|server| {
+            matches!(&server.authentication, Authentication::Classic(users) if users.method == method)
+        }).map(|server| server.context.clone()).unwrap_or_else(|| {
+            let mut context = Context::new(ServerType::Server);
+            context.set_replay_attack_policy(ReplayAttackPolicy::Reject);
+            Arc::new(context)
+        });
+        Ok(Self {
+            context,
+            authentication: Authentication::Classic(Arc::new(accounts)),
         })
     }
 
     pub async fn accept(&self, stream: Stream) -> Result<(Stream, Destination, Option<Uuid>)> {
-        let mut stream = ProxyServerStream::from_stream_with_user_manager(
-            self.context.clone(),
-            stream,
-            self.config.method(),
-            self.config.key(),
-            self.config.clone_user_manager(),
-        );
-        let target = stream.handshake().await?;
-        let uid = stream
-            .user_key()
-            .and_then(|key| self.users.get(key))
-            .copied();
-        ensure!(
-            !self.multi_user || uid.is_some(),
-            "missing Shadowsocks authenticated user"
-        );
-        Ok((Box::new(stream), from_address(target), uid))
-    }
-}
-
-impl UdpServer {
-    fn new(socket: SharedSocket, server: Server) -> Self {
-        let proxy = ProxySocket::from_socket(
-            UdpSocketType::Server,
-            server.context.clone(),
-            &server.config,
-            socket.clone(),
-        );
-        Self {
-            socket,
-            proxy,
-            server,
+        match &self.authentication {
+            Authentication::Classic(accounts) => {
+                let (stream, address, user) = accounts.accept(self.context.clone(), stream).await?;
+                Ok((stream, from_address(address), Some(user)))
+            }
+            Authentication::Native(server) => {
+                let mut stream = ProxyServerStream::from_stream_with_user_manager(
+                    self.context.clone(),
+                    stream,
+                    server.config.method(),
+                    server.config.key(),
+                    server.config.clone_user_manager(),
+                );
+                let address = stream.handshake().await?;
+                let user = server.identify(stream.user_key())?;
+                Ok((Box::new(stream), from_address(address), user))
+            }
         }
-    }
-
-    pub fn updated(&self, server: &Server) -> Self {
-        Self::new(self.socket.clone(), server.clone())
-    }
-
-    pub async fn recv(&self, output: &mut [u8]) -> Result<ServerDatagram> {
-        let (len, peer, target, _, control) = self.proxy.recv_from_with_ctrl(output).await?;
-        let uid = control
-            .as_ref()
-            .and_then(|control| control.user.as_ref())
-            .and_then(|user| self.server.users.get(user.key()))
-            .copied();
-        ensure!(
-            !self.server.multi_user || uid.is_some(),
-            "missing Shadowsocks authenticated user"
-        );
-        Ok(ServerDatagram {
-            len,
-            peer,
-            destination: from_address(target),
-            user: uid,
-            control,
-        })
-    }
-
-    pub fn reply_control(&self, packet: &ServerDatagram) -> Result<UdpSocketControlData> {
-        let mut control = packet.control.clone().unwrap_or_default();
-        control.server_session_id = random_session()?;
-        control.packet_id = 0;
-        Ok(control)
-    }
-
-    pub async fn reply(
-        &self,
-        packet: &ServerDatagram,
-        control: &UdpSocketControlData,
-        payload: &[u8],
-    ) -> Result<()> {
-        self.proxy
-            .send_to_with_ctrl(
-                packet.peer,
-                &to_address(&packet.destination),
-                control,
-                payload,
-            )
-            .await?;
-        Ok(())
     }
 }
 

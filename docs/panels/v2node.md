@@ -46,7 +46,7 @@ remote_configs:
 
 [VMess](../inbounds/vmess.md) 使用面板用户的 UUID，通过 VMess AEAD 认证。[Trojan](../inbounds/trojan.md) 使用订阅中的用户 UUID 作为密码。
 
-[Shadowsocks 2022](../inbounds/shadowsocks.md) 使用面板下发的节点密钥和用户密钥。节点在同一端口监听 TCP 和 UDP，两种流量都需要放行。
+[Shadowsocks](../inbounds/shadowsocks.md) 支持经典 AEAD（`aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`）和 AEAD-2022 AES。经典 AEAD 使用订阅中的用户 UUID 作为密码，AEAD-2022 AES 使用节点密钥和用户密钥。两种模式都按用户统计流量，在同一端口监听 TCP 和 UDP。
 
 普通 VLESS 和 VMess 节点可通过面板下发的 `oxrift_multiplex` 接受 [sing-mux](../multiplex.md#v2node-托管节点)。
 

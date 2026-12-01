@@ -6,7 +6,7 @@ use proxy_core::{
     protocol::{
         Destination,
         datagram::{DatagramBuffer, MAX_DATAGRAM, receive},
-        shadowsocks::{PacketWindow, ServerDatagram, UdpServer},
+        shadowsocks::{PacketWindow, ServerDatagram, UdpReply, UdpServer},
     },
     relay::Flow,
     users::Session,
@@ -30,6 +30,7 @@ struct Association {
     peer: SocketAddr,
     client_session_id: u64,
     user: Option<Uuid>,
+    classic_reply_id: Option<u64>,
     destination: Destination,
 }
 
@@ -78,10 +79,10 @@ pub async fn serve(
     shared: Arc<Shared>,
     shutdown: CancellationToken,
 ) {
-    let mut server = Arc::new(server);
+    let mut server = server;
     let mut node = states.borrow_and_update().clone();
     if let Some(current) = &node.shadowsocks {
-        server = Arc::new(server.updated(current));
+        server = server.updated(current);
     }
     let mut watch_open = true;
     let mut jobs = JoinSet::new();
@@ -98,7 +99,7 @@ pub async fn serve(
                 if changed.is_ok() {
                     node = states.borrow_and_update().clone();
                     let Some(current) = &node.shadowsocks else { break; };
-                    server = Arc::new(server.updated(current));
+                    server = server.updated(current);
                 } else {
                     watch_open = false;
                 }
@@ -113,6 +114,14 @@ pub async fn serve(
             _ = jobs.join_next(), if !jobs.is_empty() => continue,
             packet = server.recv(&mut buffer) => packet,
         };
+        let Ok(received) = packet else {
+            continue;
+        };
+        let packet = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            packet = server.authenticate(received, &mut buffer) => packet,
+        };
         let Ok(packet) = packet else {
             continue;
         };
@@ -125,6 +134,7 @@ pub async fn serve(
         let key = Association {
             peer: packet.peer,
             user: packet.user,
+            classic_reply_id: packet.classic_reply_id(),
             destination: packet.destination.clone(),
             client_session_id: packet.client_session_id(),
         };
@@ -151,7 +161,7 @@ pub async fn serve(
         };
         let Ok(session) = packet
             .user
-            .map(|id| node.users.connect(id, packet.peer.ip()))
+            .map(|id| node.users.connect_exact(id, packet.peer.ip()))
             .transpose()
         else {
             continue;
@@ -160,16 +170,18 @@ pub async fn serve(
         if sender.try_send(payload).is_err() {
             continue;
         }
+        let Ok(reply) = server.reply_for(&packet) else {
+            continue;
+        };
         peers.insert(key, sender);
-        let server = server.clone();
         let shutdown = shutdown.clone();
         let timeout = shared.connect;
         let resolver = node.router.resolver().clone();
         jobs.spawn(async move {
             let _connection = connection;
             let result = associate(
-                server,
-                packet,
+                reply,
+                packet.destination,
                 receiver,
                 session.as_ref(),
                 &resolver,
@@ -193,15 +205,14 @@ pub async fn serve(
 }
 
 async fn associate(
-    server: Arc<UdpServer>,
-    first: ServerDatagram,
+    mut reply: UdpReply,
+    destination: Destination,
     mut packets: mpsc::Receiver<Packet>,
     session: Option<&Session>,
     resolver: &Resolver,
     timeout: Duration,
 ) -> Result<()> {
-    let socket = tokio::time::timeout(timeout, resolver.udp(&first.destination)).await??;
-    let mut control = server.reply_control(&first)?;
+    let socket = tokio::time::timeout(timeout, resolver.udp(&destination)).await??;
     let idle = sleep(IDLE_LIMIT);
     tokio::pin!(idle);
     loop {
@@ -217,8 +228,7 @@ async fn associate(
                 let packet = packet?;
                 let size = packet.len();
                 if let Some(rate) = session.and_then(Session::rate) { rate.wait(size).await; }
-                control.packet_id = control.packet_id.checked_add(1).ok_or_else(|| anyhow::anyhow!("UDP packet counter exhausted"))?;
-                server.reply(&first, &control, &packet).await?;
+                reply.send(&packet).await?;
                 if let Some(session) = session { session.count(Flow::Download, size); }
             }
         }

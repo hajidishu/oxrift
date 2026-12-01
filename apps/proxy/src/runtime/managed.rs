@@ -2,6 +2,7 @@ mod policy;
 mod reporting;
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -16,6 +17,7 @@ use proxy_core::{
 };
 use tokio::{sync::watch, task::JoinHandle, time::sleep};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 use super::{
     connections::{NodeState, Shared},
@@ -68,8 +70,18 @@ struct SyncState {
     geodata: policy::Geodata,
 }
 
+#[derive(Default)]
+struct Accounts {
+    users: Arc<Users>,
+    password_overrides: Arc<HashMap<Uuid, String>>,
+}
+
 pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
     let users = Arc::new(Users::managed());
+    let mut accounts = Accounts {
+        users: users.clone(),
+        ..Default::default()
+    };
     let last_sync = Arc::new(Mutex::new(Instant::now()));
     let mut state = SyncState::default();
     let (schedule, schedule_rx) = watch::channel(None);
@@ -84,7 +96,7 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
     loop {
         let update = tokio::select! {
             _ = shared.shutdown.cancelled() => break,
-            result = sync(&binding, &shared, &users, &last_sync, &mut state) => result
+            result = sync(&binding, &shared, &mut accounts, &last_sync, &mut state) => result
         };
         state.geodata.release_unused();
         match update {
@@ -123,7 +135,7 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
 async fn sync(
     binding: &Binding,
     shared: &Arc<Shared>,
-    users: &Arc<Users>,
+    accounts: &mut Accounts,
     last_sync: &Arc<Mutex<Instant>>,
     state: &mut SyncState,
 ) -> Result<Option<(Duration, Duration, u64)>> {
@@ -140,8 +152,9 @@ async fn sync(
     let user_result = async {
         let changed = match user_update? {
             Update::Changed { value, etag } => {
-                let registry = users.clone();
-                tokio::task::spawn_blocking(move || registry.replace(value)).await??;
+                let registry = accounts.users.clone();
+                tokio::task::spawn_blocking(move || registry.replace(value.specs)).await??;
+                accounts.password_overrides = Arc::new(value.password_overrides);
                 *user_tag = etag;
                 true
             }
@@ -165,7 +178,7 @@ async fn sync(
                 let (router, geo_change) = geodata
                     .prepare(node.routing.take(), &binding.geo_cache)
                     .await?;
-                apply(binding, shared, users, last_sync, running, node, router).await?;
+                apply(binding, shared, accounts, last_sync, running, node, router).await?;
                 if let Some(change) = geo_change {
                     geodata.activate(change, &shared.shutdown).await;
                 }
@@ -183,6 +196,7 @@ async fn sync(
         && matches!(
             current.config.protocol,
             NodeProtocol::Shadowsocks2022 { .. }
+                | NodeProtocol::ShadowsocksAead { .. }
                 | NodeProtocol::Anytls { .. }
                 | NodeProtocol::Trojan
                 | NodeProtocol::Vmess
@@ -192,7 +206,10 @@ async fn sync(
         // A policy failure must not hold back the listener's user keys.
         let config = current.config.clone();
         let router = Arc::clone(&current.state.borrow().router);
-        if let Err(error) = apply(binding, shared, users, last_sync, running, config, router).await
+        if let Err(error) = apply(
+            binding, shared, accounts, last_sync, running, config, router,
+        )
+        .await
         {
             log::warn!("{}: user keys: {error:#}", binding.name);
         }
@@ -206,12 +223,13 @@ async fn sync(
 async fn apply(
     binding: &Binding,
     shared: &Arc<Shared>,
-    users: &Arc<Users>,
+    accounts: &Accounts,
     last_sync: &Arc<Mutex<Instant>>,
     running: &mut Option<Running>,
     node: Node,
     router: Arc<Router>,
 ) -> Result<()> {
+    let users = &accounts.users;
     let quic = quic::panel_config(&node.protocol, &node.security)?;
     let xhttp_h3 = node.transport.is_xhttp_h3();
     let quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) || xhttp_h3 {
@@ -311,6 +329,30 @@ async fn apply(
                 .map(Arc::new);
             (Protocol::Vless, None, encryption)
         }
+        NodeProtocol::ShadowsocksAead { cipher } => {
+            let previous = running
+                .as_ref()
+                .and_then(|current| current.state.borrow().shadowsocks.clone());
+            let cipher = cipher.clone();
+            let users = users.clone();
+            let overrides = accounts.password_overrides.clone();
+            let server = tokio::task::spawn_blocking(move || {
+                let credentials = users.active_specs().into_iter().map(|user| {
+                    let password = overrides
+                        .get(&user.uuid)
+                        .cloned()
+                        .unwrap_or_else(|| user.uuid.hyphenated().to_string());
+                    (user.uuid, password)
+                });
+                proxy_core::protocol::shadowsocks::Server::classic(
+                    &cipher,
+                    credentials,
+                    previous.as_ref(),
+                )
+            })
+            .await??;
+            (Protocol::Shadowsocks, Some(server), None)
+        }
         NodeProtocol::Shadowsocks2022 { cipher, server_key } => {
             let size = if cipher == "2022-blake3-aes-128-gcm" {
                 16
@@ -392,6 +434,7 @@ async fn apply(
         state
             .multiplex
             .update(node.multiplex.clone(), &state.router);
+        let has_shadowsocks = state.shadowsocks.is_some();
         let _ = current.state.send(Arc::new(state));
         if let Some(udp) = udp {
             current.udp = Some(spawn_shadowsocks_udp(
@@ -400,9 +443,7 @@ async fn apply(
                 shared,
                 &current.cancellation,
             ));
-        } else if !matches!(&node.protocol, NodeProtocol::Shadowsocks2022 { .. })
-            && let Some((stop, task)) = current.udp.take()
-        {
+        } else if !has_shadowsocks && let Some((stop, task)) = current.udp.take() {
             stop.cancel();
             let _ = task.await;
         }
