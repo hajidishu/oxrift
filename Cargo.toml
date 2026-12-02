@@ -24,7 +24,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 fst = "0.4"
 h2 = "0.4"
 # First upstream commit adding the CONNECT-IP extended CONNECT protocol.
-h3 = { git = "https://github.com/hyperium/h3.git", rev = "0e54a16df76102809ad99b03663b559dfc203917" }
+h3 = { git = "https://github.com/hyperium/h3.git", rev = "0e54a16df76102809ad99b03663b559dfc203917", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 h3-quinn = { git = "https://github.com/hyperium/h3.git", rev = "0e54a16df76102809ad99b03663b559dfc203917" }
 hickory-proto = { version = "0.26.3", default-features = false, features = ["std"] }
 http = "1"

@@ -94,11 +94,17 @@ impl Server {
             .headers()
             .get(http::header::AUTHORIZATION)
             .is_some_and(|value| {
-                aws_lc_rs::constant_time::verify_slices_are_equal(
-                    value.as_bytes(),
-                    self.authorization.as_bytes(),
-                )
-                .is_ok()
+                let (Some(scheme), Some(credentials)) =
+                    (value.as_bytes().get(..6), value.as_bytes().get(6..))
+                else {
+                    return false;
+                };
+                scheme.eq_ignore_ascii_case(b"Basic ")
+                    && aws_lc_rs::constant_time::verify_slices_are_equal(
+                        credentials,
+                        &self.authorization.as_bytes()[6..],
+                    )
+                    .is_ok()
             })
         {
             return StatusCode::UNAUTHORIZED;

@@ -2,6 +2,7 @@ use std::future::poll_fn;
 
 use anyhow::{Context, Result, ensure};
 use bytes::{Buf, Bytes, BytesMut};
+use h3::ConnectionState;
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use tokio::{sync::mpsc, task::JoinSet};
 
@@ -197,7 +198,12 @@ pub(super) async fn dial_h3(
     tasks.spawn(async move {
         let upload = async {
             while let Some(frame) = io.read.recv().await {
-                if let Some(frame) = datagram_or_capsule(&connection, index, frame)? {
+                if let Some(frame) = datagram_or_capsule(
+                    &connection,
+                    index,
+                    send.settings().enable_datagram(),
+                    frame,
+                )? {
                     send.send_data(frame).await?;
                 }
             }
@@ -261,7 +267,12 @@ pub(super) async fn accept_h3(
     tasks.spawn(async move {
         let upload = async {
             while let Some(frame) = io.read.recv().await {
-                if let Some(frame) = datagram_or_capsule(&connection, index, frame)? {
+                if let Some(frame) = datagram_or_capsule(
+                    &connection,
+                    index,
+                    send.settings().enable_datagram(),
+                    frame,
+                )? {
                     send.send_data(frame).await?;
                 }
             }
@@ -287,6 +298,7 @@ pub(super) async fn accept_h3(
 fn datagram_or_capsule(
     connection: &quinn::Connection,
     index: u64,
+    datagrams_negotiated: bool,
     frame: Capsule,
 ) -> Result<Option<Bytes>> {
     let Capsule::Packet(packet) = frame else {
@@ -295,9 +307,10 @@ fn datagram_or_capsule(
     let mut payload = BytesMut::with_capacity(packet.len() + 9);
     capsules::put_varint(&mut payload, index);
     capsules::put_varint(&mut payload, 0);
-    if connection
-        .max_datagram_size()
-        .is_none_or(|size| payload.len() + packet.len() > size)
+    if !datagrams_negotiated
+        || connection
+            .max_datagram_size()
+            .is_none_or(|size| payload.len() + packet.len() > size)
     {
         // IPv6 endpoints must be able to send 1280-byte IP packets even on a small QUIC path.
         return Ok(Some(Capsule::Packet(packet).encode()));
