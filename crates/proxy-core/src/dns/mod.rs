@@ -1,4 +1,4 @@
-mod cache;
+﻿mod cache;
 mod config;
 mod doh;
 mod upstream;
@@ -84,7 +84,7 @@ impl Resolver {
     pub(crate) async fn tcp(&self, target: &Destination) -> Result<TcpStream> {
         if let (Some(state), Host::Domain(host)) = (&self.state, &target.host) {
             let addresses = self.target(state, host, target.port).await?;
-            return Ok(TcpStream::connect(addresses.as_slice()).await?);
+            return Ok(crate::network::outbound::tcp_any(&addresses).await?);
         }
         Ok(target.connect().await?)
     }
@@ -164,10 +164,6 @@ pub(crate) async fn resolve_tunnel(
 }
 
 impl NodeResolver {
-    pub(crate) fn configured(&self) -> bool {
-        self.0.is_some()
-    }
-
     pub(crate) async fn addresses(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
         if let Ok(ip) = host.parse() {
             return Ok(vec![SocketAddr::new(ip, port)]);
@@ -181,10 +177,10 @@ impl NodeResolver {
     }
 
     pub(crate) async fn tcp(&self, host: &str, port: u16) -> Result<TcpStream> {
-        if !self.configured() {
-            return Ok(TcpStream::connect((host, port)).await?);
+        if self.0.is_none() {
+            return Ok(crate::network::outbound::tcp_host(host, port).await?);
         }
-        Ok(TcpStream::connect(self.addresses(host, port).await?.as_slice()).await?)
+        Ok(crate::network::outbound::tcp_any(&self.addresses(host, port).await?).await?)
     }
 
     pub(crate) async fn udp_address(&self, host: &str, port: u16) -> Result<SocketAddr> {

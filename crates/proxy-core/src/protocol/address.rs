@@ -77,9 +77,9 @@ impl Destination {
 
     pub async fn connect(&self) -> std::io::Result<tokio::net::TcpStream> {
         match &self.host {
-            Host::Ip(ip) => tokio::net::TcpStream::connect(SocketAddr::new(*ip, self.port)).await,
+            Host::Ip(ip) => crate::network::outbound::tcp(SocketAddr::new(*ip, self.port)).await,
             Host::Domain(domain) => {
-                tokio::net::TcpStream::connect((domain.as_str(), self.port)).await
+                crate::network::outbound::tcp_host(domain.as_str(), self.port).await
             }
         }
     }
@@ -91,7 +91,7 @@ pub(crate) async fn connect_udp_address(target: SocketAddr) -> Result<tokio::net
     } else {
         "[::]:0"
     };
-    let socket = tokio::net::UdpSocket::bind(listen).await?;
+    let socket = crate::network::outbound::udp_async(listen.parse()?, target.ip())?;
     socket.connect(target).await?;
     Ok(socket)
 }

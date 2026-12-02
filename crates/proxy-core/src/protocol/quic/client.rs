@@ -133,7 +133,7 @@ impl Client {
                 let (endpoint, index) = plan.bind(local, address, self.obfs.clone())?;
                 (endpoint, Some((plan.clone(), index)))
             }
-            _ => (super::bind(local, None, self.obfs.clone())?, None),
+            _ => (super::bind_client(local, address, self.obfs.clone())?, None),
         };
         let connection = timeout(
             AUTH_TIMEOUT,

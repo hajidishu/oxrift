@@ -1,6 +1,6 @@
 use std::{
     io::{self, IoSliceMut},
-    net::{SocketAddr, UdpSocket},
+    net::SocketAddr,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -141,7 +141,7 @@ fn socket(
     obfs: Option<&Arc<str>>,
     runtime: &dyn Runtime,
 ) -> Result<Arc<dyn AsyncUdpSocket>> {
-    let socket = UdpSocket::bind(local)?;
+    let socket = crate::network::outbound::udp(local, remote.ip())?;
     let io = match obfs {
         Some(password) => {
             Arc::new(salamander::Socket::new(socket, password.clone())?) as Arc<dyn AsyncUdpSocket>

@@ -1,0 +1,110 @@
+use std::{collections::BTreeSet, process::Command};
+
+use anyhow::{Context, Result, ensure};
+use proxy_config::Tun;
+use proxy_core::network::outbound::Bypass;
+use tun_rs::AsyncDevice;
+
+const MARK: u32 = 0x4000_0000;
+const UNMARKED: &str = "0/0x40000000";
+
+pub(super) fn open(settings: &Tun) -> Result<AsyncDevice> {
+    Ok(super::builder(settings).build_async()?)
+}
+
+pub(super) struct Routes {
+    undo: Vec<Vec<String>>,
+    _bypass: Bypass,
+}
+
+impl Routes {
+    pub(super) fn install(settings: &Tun, device: &AsyncDevice) -> Result<Self> {
+        let table = (30_000u64 + u64::from(device.if_index()?)).to_string();
+        let mut routes = Self {
+            undo: Vec::new(),
+            _bypass: Bypass::set(MARK, MARK),
+        };
+        for address in &settings.addresses {
+            let ipv4 = address.addr().is_ipv4();
+            let family = if ipv4 { "-4" } else { "-6" };
+            routes.add(&[
+                family,
+                "route",
+                "add",
+                "default",
+                "dev",
+                &settings.device,
+                "table",
+                &table,
+            ])?;
+            let exclusions: BTreeSet<_> = settings
+                .route_exclude
+                .iter()
+                .filter(|net| net.addr().is_ipv4() == ipv4)
+                .map(ToString::to_string)
+                .collect();
+            for exclude in exclusions {
+                routes.add(&[family, "route", "add", "throw", &exclude, "table", &table])?;
+            }
+            // Marked sockets and packets forwarded from other interfaces retain the original policy.
+            routes.add(&[
+                family,
+                "rule",
+                "add",
+                "priority",
+                "9999",
+                "fwmark",
+                UNMARKED,
+                "iif",
+                "lo",
+                "lookup",
+                "main",
+                "suppress_prefixlength",
+                "0",
+            ])?;
+            routes.add(&[
+                family, "rule", "add", "priority", "10000", "fwmark", UNMARKED, "iif", "lo",
+                "lookup", &table,
+            ])?;
+        }
+        Ok(routes)
+    }
+
+    fn add(&mut self, arguments: &[&str]) -> Result<()> {
+        ip(arguments)?;
+        let mut undo: Vec<String> = arguments.iter().map(|value| (*value).to_owned()).collect();
+        undo[2] = "del".to_owned();
+        self.undo.push(undo);
+        Ok(())
+    }
+
+    pub(super) fn refresh(&self) -> Result<()> {
+        // Linux resolves the original route for each new marked socket.
+        Ok(())
+    }
+}
+
+impl Drop for Routes {
+    fn drop(&mut self) {
+        for arguments in self.undo.iter().rev() {
+            let args: Vec<_> = arguments.iter().map(String::as_str).collect();
+            if let Err(error) = ip(&args) {
+                log::warn!("remove TUN policy route: {error:#}");
+            }
+        }
+    }
+}
+
+fn ip(args: &[&str]) -> Result<String> {
+    let output = Command::new("ip")
+        .args(args)
+        .output()
+        .context("execute iproute2 ip")?;
+    ensure!(
+        output.status.success(),
+        "ip {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim(),
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}

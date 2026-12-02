@@ -1,4 +1,5 @@
 pub mod dns;
+pub mod network;
 pub mod protocol;
 pub mod relay;
 pub mod routing;

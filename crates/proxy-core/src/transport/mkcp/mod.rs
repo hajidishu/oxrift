@@ -69,7 +69,7 @@ pub(super) async fn connect(config: Arc<Config>, addresses: Vec<SocketAddr>) -> 
         } else {
             "[::]:0"
         };
-        let socket = UdpSocket::bind(bind).await?;
+        let socket = crate::network::outbound::udp_async(bind.parse()?, address.ip())?;
         if let Err(error) = socket.connect(address).await {
             last_error = Some(error);
             continue;

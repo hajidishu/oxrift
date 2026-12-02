@@ -117,7 +117,7 @@ impl Client {
         } else {
             Ipv6Addr::UNSPECIFIED.into()
         };
-        let endpoint = quic::bind((listen, 0).into(), None, None)?;
+        let endpoint = quic::bind_client((listen, 0).into(), address, None)?;
         let connection = endpoint
             .connect_with(self.config.clone(), address, &self.name)?
             .await?;

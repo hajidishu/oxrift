@@ -442,7 +442,7 @@ impl RouteOutbound {
                     resolver,
                 )?)))
             }
-            Protocol::Http => bail!("HTTP is an inbound protocol"),
+            Protocol::Http | Protocol::Tun => bail!("protocol is only supported for inbounds"),
             Protocol::Direct => Ok(Self::Direct),
             Protocol::Reject => Ok(Self::Reject),
             Protocol::Mieru => {

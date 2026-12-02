@@ -38,6 +38,7 @@ rcgen.workspace = true
 regex.workspace = true
 ring.workspace = true
 smoltcp.workspace = true
+socket2 = { version = "0.6", features = ["all"] }
 sha2.workspace = true
 shake.workspace = true
 rustls.workspace = true
@@ -55,3 +56,6 @@ x509-parser.workspace = true
 yamux.workspace = true
 zeroize.workspace = true
 zstd-safe.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }

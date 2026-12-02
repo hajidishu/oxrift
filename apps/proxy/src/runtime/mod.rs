@@ -17,6 +17,7 @@ mod snell;
 mod socks_udp;
 mod stream_udp;
 mod system_proxy;
+mod tun;
 mod xudp;
 
 use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
@@ -35,6 +36,7 @@ pub struct Prepared {
     local: Vec<local::Prepared>,
     panels: Vec<managed::Binding>,
     system_proxy: Option<SocketAddr>,
+    tun: Option<tun::Selected>,
 }
 
 pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
@@ -113,11 +115,11 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         .system_proxy
         .filter(|selection| selection.enabled)
         .map(|selection| {
-            let label = selection_label(&selection).context("system_proxy")?;
-            let (address, node) = local
+            let (source, inbound) = selected_source(&local, &selection).context("system_proxy")?;
+            let (address, node) = source
+                .listeners
                 .iter()
-                .flat_map(|source| &source.listeners)
-                .find(|(_, node)| node.label == label)
+                .find(|(_, node)| node.name == inbound)
                 .context("system_proxy references an unknown local inbound")?;
             ensure!(
                 node.protocol == proxy_config::Protocol::Http && address.port() > 0,
@@ -126,21 +128,46 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
             Ok::<_, anyhow::Error>(*address)
         })
         .transpose()?;
+    let tun = config
+        .tun
+        .filter(|selection| selection.enabled)
+        .map(|selection| {
+            let (source, inbound) = selected_source(&local, &selection).context("tun")?;
+            let (_, settings) = source
+                .tunnels
+                .iter()
+                .find(|(name, _)| name == inbound)
+                .context("tun references an unknown TUN inbound")?;
+            tun::Selected::new(
+                inbound.to_owned(),
+                settings.clone(),
+                Arc::clone(&source.router),
+            )
+        })
+        .transpose()?;
     Ok(Prepared {
         shared,
         local,
         panels,
         system_proxy,
+        tun,
     })
 }
 
-fn selection_label(selection: &proxy_config::LocalIngress) -> Result<String> {
+fn selected_source<'a>(
+    local: &'a [local::Prepared],
+    selection: &'a proxy_config::LocalIngress,
+) -> Result<(&'a local::Prepared, &'a str)> {
     let config = selection.config.as_deref().context("config is required")?;
     let inbound = selection
         .inbound
         .as_deref()
         .context("inbound is required")?;
-    Ok(format!("config_files.{config}/{inbound}"))
+    let source = local
+        .iter()
+        .find(|source| source.name == config)
+        .context("unknown configuration instance")?;
+    Ok((source, inbound))
 }
 
 fn validate_listeners(sources: &[local::Prepared]) -> Result<()> {
@@ -239,10 +266,11 @@ pub async fn run(prepared: Prepared) -> Result<()> {
         }
         refreshes.extend(source.refresh);
     }
-    if bound.is_empty() && prepared.panels.is_empty() {
+    if bound.is_empty() && prepared.panels.is_empty() && prepared.tun.is_none() {
         log::warn!("no proxy listeners or remote configurations configured");
     }
 
+    let tunnel = prepared.tun.map(tun::Selected::open).transpose()?;
     let mut system_proxy = system_proxy::apply(prepared.system_proxy)?;
     let shared = prepared.shared;
     let mut tasks = Vec::new();
@@ -268,7 +296,14 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     for (data, refresh) in refreshes {
         tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
     }
-    let signal = shutdown_signal().await;
+    let signal = if let Some(tunnel) = tunnel {
+        tokio::select! {
+            signal = shutdown_signal() => signal.map_err(anyhow::Error::from),
+            result = tunnel.run(Arc::clone(&shared)) => result,
+        }
+    } else {
+        shutdown_signal().await.map_err(anyhow::Error::from)
+    };
     let restore = system_proxy.restore();
     shared.shutdown.cancel();
     for task in tasks {

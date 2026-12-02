@@ -21,13 +21,10 @@ use shadowsocks::{
     relay::{
         Address,
         tcprelay::{ProxyClientStream, ProxyServerStream},
-        udprelay::{ProxySocket, options::UdpSocketControlData},
+        udprelay::{ProxySocket, options::UdpSocketControlData, proxy_socket::UdpSocketType},
     },
 };
-use tokio::{
-    io::{AsyncWriteExt, ReadBuf},
-    net::TcpStream,
-};
+use tokio::io::{AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
 use crate::{
@@ -229,7 +226,7 @@ impl Client {
 
     pub async fn connect(&self, target: &Destination) -> Result<Stream> {
         let socket = match self.config.addr() {
-            ServerAddr::SocketAddr(addr) => TcpStream::connect(addr).await?,
+            ServerAddr::SocketAddr(addr) => crate::network::outbound::tcp(*addr).await?,
             ServerAddr::DomainName(name, port) => self.resolver.tcp(name, *port).await?,
         };
         socket.set_nodelay(true)?;
@@ -246,16 +243,17 @@ impl Client {
     }
 
     pub async fn udp(&self) -> Result<UdpClient> {
-        let socket = if let ServerAddr::DomainName(name, port) = self.config.addr()
-            && self.resolver.configured()
-        {
-            let address = self.resolver.udp_address(name, *port).await?;
-            let mut config = self.config.clone();
-            config.set_addr(address);
-            ProxySocket::connect(self.context.clone(), &config).await?
-        } else {
-            ProxySocket::connect(self.context.clone(), &self.config).await?
+        let address = match self.config.addr() {
+            ServerAddr::SocketAddr(address) => *address,
+            ServerAddr::DomainName(name, port) => self.resolver.udp_address(name, *port).await?,
         };
+        let socket = super::address::connect_udp_address(address).await?;
+        let socket = ProxySocket::from_socket(
+            UdpSocketType::Client,
+            self.context.clone(),
+            &self.config,
+            socket.into(),
+        );
         let mut control = UdpSocketControlData::default();
         control.client_session_id = random_session()?;
         Ok(UdpClient {

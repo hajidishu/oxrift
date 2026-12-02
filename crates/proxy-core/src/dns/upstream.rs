@@ -12,10 +12,7 @@ use hickory_proto::{
 };
 use http::Uri;
 use rustls::{ClientConfig, pki_types::ServerName};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_rustls::TlsConnector;
 
 use crate::{
@@ -359,7 +356,7 @@ async fn tcp_stream(
     if let Some(outbound) = via {
         return outbound.tcp(target).await;
     }
-    let socket = TcpStream::connect(address).await?;
+    let socket = crate::network::outbound::tcp(address).await?;
     socket.set_nodelay(true)?;
     Ok(Box::new(socket))
 }

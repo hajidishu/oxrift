@@ -195,7 +195,26 @@ pub fn bind(
     server: Option<ServerConfig>,
     obfs: Option<Arc<str>>,
 ) -> Result<Endpoint> {
-    let socket = UdpSocket::bind(addr)?;
+    endpoint(UdpSocket::bind(addr)?, server, obfs)
+}
+
+pub(crate) fn bind_client(
+    local: SocketAddr,
+    target: SocketAddr,
+    obfs: Option<Arc<str>>,
+) -> Result<Endpoint> {
+    endpoint(
+        crate::network::outbound::udp(local, target.ip())?,
+        None,
+        obfs,
+    )
+}
+
+fn endpoint(
+    socket: UdpSocket,
+    server: Option<ServerConfig>,
+    obfs: Option<Arc<str>>,
+) -> Result<Endpoint> {
     let runtime = quinn::default_runtime().context("QUIC requires a Tokio runtime")?;
     let mut config = quinn::EndpointConfig::default();
     if let Some(password) = obfs {

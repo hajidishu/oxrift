@@ -19,6 +19,25 @@ pub fn load(path: &Path) -> Result<Config> {
         "unsupported schema_version in {}",
         path.display()
     );
+    for (name, selection) in [("system_proxy", &config.system_proxy), ("tun", &config.tun)] {
+        if let Some(selection) = selection.as_ref().filter(|selection| selection.enabled) {
+            let source = selection
+                .config
+                .as_deref()
+                .with_context(|| format!("{name}.config is required"))?;
+            ensure!(
+                config.config_files.contains_key(source),
+                "{name}.config references unknown instance {source:?}"
+            );
+            ensure!(
+                selection
+                    .inbound
+                    .as_deref()
+                    .is_some_and(|name| !name.is_empty()),
+                "{name}.inbound is required"
+            );
+        }
+    }
     for (name, remote) in &config.remote_configs {
         match remote {
             RemoteConfig::V2node(panel) => {
@@ -51,6 +70,36 @@ pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {
 impl ProxyConfig {
     fn validate(&self) -> Result<()> {
         for (name, inbound) in &self.inbounds {
+            match (inbound.protocol, &inbound.tun, inbound.listen) {
+                (crate::Protocol::Tun, Some(tun), None) => {
+                    tun.validate()
+                        .with_context(|| format!("inbounds.{name}.tun"))?;
+                    ensure!(
+                        inbound.user_set.is_none()
+                            && inbound.cipher.is_none()
+                            && inbound.password.is_none()
+                            && inbound.server_key.is_none()
+                            && inbound.decryption.is_none()
+                            && inbound.hysteria2.is_none()
+                            && inbound.tuic.is_none()
+                            && inbound.anytls.is_none()
+                            && inbound.snell.is_none()
+                            && inbound.masque.is_none()
+                            && inbound.mieru.is_none()
+                            && inbound.multiplex.is_none()
+                            && matches!(inbound.transport, Transport::Raw)
+                            && matches!(inbound.security, Security::None),
+                        "inbounds.{name} uses unsupported TUN settings"
+                    );
+                }
+                (crate::Protocol::Tun, _, _) => {
+                    bail!("inbounds.{name} requires tun settings without listen")
+                }
+                (_, None, Some(_)) => {}
+                _ => bail!(
+                    "inbounds.{name} requires listen and only TUN inbounds accept tun settings"
+                ),
+            }
             validate_inbound_layers(&inbound.transport, &inbound.security)
                 .with_context(|| format!("inbounds.{name}"))?;
             if let Some(set) = &inbound.user_set {

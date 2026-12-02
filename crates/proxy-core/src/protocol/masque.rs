@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     Stream,
     dns::{self, NodeResolver, ProxyDial},
+    network::stack::{Stack, Udp},
     protocol::{
         Destination,
         address::Host,
@@ -38,7 +39,7 @@ use crate::{
 
 use self::{
     capsules::Capsule,
-    stack::{Stack, Udp},
+    stack::{MAX_FLOWS, MTU},
     transport::Wire,
 };
 pub use server::{Forward, Server};
@@ -260,7 +261,7 @@ impl Client {
                 } else {
                     IpAddr::from(Ipv6Addr::UNSPECIFIED)
                 };
-                let endpoint = quic::bind(SocketAddr::new(ip, 0), None, None)?;
+                let endpoint = quic::bind_client(SocketAddr::new(ip, 0), remote, None)?;
                 let connection = endpoint.connect_with(config.clone(), remote, name)?.await?;
                 transport::dial_h3(endpoint, connection, request).await?
             }
@@ -286,7 +287,7 @@ impl Client {
             anyhow::bail!("MASQUE server closed before assigning an IP address");
         })
         .await??;
-        let stack = Stack::new(&assigned, false)?;
+        let stack = Stack::new(&assigned, false, MTU, MAX_FLOWS)?;
         start_client(&stack, wire);
         let session = Arc::new(Session { stack, assigned });
         *cached = Some(session.clone());

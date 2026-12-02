@@ -11,6 +11,9 @@ use proxy_core::{
 use super::{anytls, connections::NodeState, geodata, mieru, parse_speed, passwords, quic};
 
 pub(super) struct Prepared {
+    pub name: String,
+    pub tunnels: Vec<(String, proxy_config::Tun)>,
+    pub router: Arc<Router>,
     pub listeners: Vec<(SocketAddr, Arc<NodeState>)>,
     pub refresh: Option<(Arc<GeoData>, geodata::Refresh)>,
 }
@@ -27,12 +30,19 @@ pub(super) async fn prepare(source: &str, path: &Path, cache: &Path) -> Result<P
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let (data, mut refresh) = geodata::prepare(geodata, base, cache).await?;
     let router = Arc::new(Router::with_dns(routing, outbounds, dns, base, &data)?);
-    let listeners = inbounds
+    let (tunnels, listeners): (Vec<_>, Vec<_>) = inbounds
+        .into_iter()
+        .partition(|(_, spec)| spec.protocol == Protocol::Tun);
+    let tunnels = tunnels
+        .into_iter()
+        .map(|(name, spec)| (name, spec.tun.expect("validated TUN settings")))
+        .collect();
+    let listeners = listeners
         .into_iter()
         .map(|(name, spec)| {
-            let address = spec.listen;
+            let address = spec.listen.expect("validated socket listener");
             let label = format!("config_files.{source}/{name}");
-            let mut node = prepare_node(name, spec, &user_sets, Arc::clone(&router), base)
+            let mut node = prepare_node(name, address, spec, &user_sets, Arc::clone(&router), base)
                 .with_context(|| format!("inbound {label}"))?;
             node.label = label;
             Ok((address, Arc::new(node)))
@@ -42,6 +52,9 @@ pub(super) async fn prepare(source: &str, path: &Path, cache: &Path) -> Result<P
         refresh.commit_initial()?;
     }
     Ok(Prepared {
+        name: source.to_owned(),
+        tunnels,
+        router,
         listeners,
         refresh: refresh.map(|refresh| (data, refresh)),
     })
@@ -49,6 +62,7 @@ pub(super) async fn prepare(source: &str, path: &Path, cache: &Path) -> Result<P
 
 fn prepare_node(
     name: String,
+    address: SocketAddr,
     spec: Inbound,
     groups: &BTreeMap<String, UserSet>,
     router: Arc<Router>,
@@ -107,7 +121,7 @@ fn prepare_node(
     match spec.protocol {
         Protocol::Http => ensure!(
             spec.user_set.is_none()
-                && spec.listen.ip().is_loopback()
+                && address.ip().is_loopback()
                 && matches!(spec.transport, Transport::Raw)
                 && matches!(spec.security, Security::None),
             "HTTP requires a no-auth loopback TCP listener"
@@ -168,7 +182,7 @@ fn prepare_node(
             mieru = Some(mieru::local(&users, group, base, settings)?);
         }
         Protocol::Socks5 => ensure!(
-            spec.user_set.is_none() && spec.listen.ip().is_loopback(),
+            spec.user_set.is_none() && address.ip().is_loopback(),
             "SOCKS5 no-auth listener must use a loopback address"
         ),
         Protocol::Hysteria2 | Protocol::Tuic => {
@@ -295,7 +309,7 @@ fn prepare_node(
             );
             users.replace(specs)?;
             shadowsocks = Some(proxy_core::protocol::shadowsocks::Server::new(
-                spec.listen,
+                address,
                 cipher,
                 password,
                 (!keys.is_empty()).then_some(keys),

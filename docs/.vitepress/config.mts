@@ -57,6 +57,7 @@ export default defineConfig({
         items: [
           { text: '通用字段', link: '/inbounds/README' },
           { text: 'HTTP', link: '/inbounds/http' },
+          { text: 'TUN', link: '/inbounds/tun' },
           ...protocols.map(([text, name]) => ({ text, link: `/inbounds/${name}` })),
         ],
       },

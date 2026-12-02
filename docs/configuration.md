@@ -23,6 +23,11 @@ system_proxy:
   config: personal  # 引用 config_files 下的实例名
   inbound: local_http  # 引用该实例中的 HTTP 入站名
 
+tun:
+  enabled: false  # 是否启用 TUN
+  config: personal  # 引用 config_files 下的实例名
+  inbound: local_tun  # 引用该实例中的 TUN 入站名
+
 remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名
     interface: v2node  # 远程配置接口
@@ -43,6 +48,7 @@ remote_configs:
 | `limits.relay_buffer_budget` | 进程转发缓冲总预算，默认 `"128MiB"`。 |
 | `config_files` | 可选。键为自定义实例名，值为[本地代理配置文件](configuration-example.md#configyaml)的路径。 |
 | `system_proxy` | 可选，默认关闭。见 [系统代理](system-proxy.md)。 |
+| `tun` | 可选，默认关闭。见 [TUN 入站](inbounds/tun.md)。 |
 | `remote_configs` | 可选。键为自定义连接名，每个连接填写 `interface` 和该接口的连接参数。 |
 | `remote_configs.<连接名>.interface` | 每个远程连接必填。接口 `v2node` 的 `url`、`token`、`node_ids` 等字段见 [V2Node 配置](panels/v2node.md)。 |
 

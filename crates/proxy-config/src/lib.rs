@@ -8,6 +8,7 @@ mod multiplex;
 mod named;
 mod quic;
 mod schema;
+mod tun;
 pub mod vless_encryption;
 mod xhttp;
 
@@ -20,4 +21,5 @@ pub use mkcp::{Mkcp, MkcpHeader, MkcpMode};
 pub use multiplex::{MultiplexInbound, MultiplexOutbound, MultiplexProtocol};
 pub use quic::*;
 pub use schema::*;
+pub use tun::{Tun, TunDnsMode};
 pub use xhttp::{HttpVersion, Xhttp, XhttpMode};

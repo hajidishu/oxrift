@@ -18,6 +18,7 @@ pub struct Config {
     #[serde(default, deserialize_with = "unique_map")]
     pub config_files: BTreeMap<String, PathBuf>,
     pub system_proxy: Option<LocalIngress>,
+    pub tun: Option<LocalIngress>,
     #[serde(default, deserialize_with = "unique_map")]
     pub remote_configs: BTreeMap<String, RemoteConfig>,
     #[serde(default)]
@@ -95,6 +96,7 @@ pub enum SecretValue {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
+    Tun,
     Http,
     Socks5,
     Vless,
@@ -115,7 +117,8 @@ pub enum Protocol {
 #[serde(deny_unknown_fields)]
 pub struct Inbound {
     pub protocol: Protocol,
-    pub listen: SocketAddr,
+    pub listen: Option<SocketAddr>,
+    pub tun: Option<crate::Tun>,
     pub user_set: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,

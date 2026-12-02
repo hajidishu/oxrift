@@ -26,6 +26,11 @@ system_proxy:
   config: personal  # 引用 config_files 下的实例名
   inbound: local_http  # 引用下方的 HTTP 入站
 
+tun:
+  enabled: false  # 可选。设为 true 时启用下面选中的 TUN 入站
+  config: personal  # 引用 config_files 下的实例名
+  inbound: local_tun  # 引用下方的 TUN 入站
+
 remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名
     interface: v2node  # 接口标识，使用 V2Node 接口时填写 v2node
@@ -49,6 +54,13 @@ remote_configs:
 
 ```yaml
 inbounds:
+  local_tun:  # “local_tun”为可自定义的入站名
+    protocol: tun
+    tun:
+      device: Oxrift  # 可自定义的虚拟网卡名称
+      addresses: ["172.30.255.1/30", "fd7a:9d2c:1f00::1/126"]
+      auto_route: true  # 启用 TUN 后自动接管系统路由
+
   local_http:  # “local_http”为可自定义的入站名
     protocol: http
     listen: "127.0.0.1:7890"  # 浏览器或系统代理连接的地址
