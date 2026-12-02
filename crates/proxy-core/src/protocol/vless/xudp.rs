@@ -213,7 +213,7 @@ impl Datagrams {
         Ok(())
     }
 
-    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+    pub async fn receive(&mut self) -> Result<(Vec<u8>, Option<Destination>)> {
         while !self.ended {
             let frame = self.reader.read(&mut *self.stream).await?;
             if frame.status == Status::Ping {
@@ -224,7 +224,7 @@ impl Datagrams {
                 Status::Keep | Status::End => {
                     self.ended = frame.status == Status::End;
                     if let Some(data) = frame.payload {
-                        return Ok(data);
+                        return Ok((data, frame.destination));
                     }
                 }
                 _ => bail!("unexpected XUDP response"),

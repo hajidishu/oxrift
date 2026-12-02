@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use bytes::{Buf, BytesMut};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     net::UdpSocket,
 };
 
@@ -43,32 +43,64 @@ impl DatagramLink {
     }
 
     pub async fn receive(&mut self) -> Result<DatagramBuffer> {
+        self.receive_from().await.map(|(packet, _)| packet)
+    }
+
+    pub async fn receive_from(&mut self) -> Result<(DatagramBuffer, Option<Destination>)> {
         match self {
-            Self::Direct(socket) => Ok(receive(socket).await?),
-            Self::LengthPrefixed { stream, input } => loop {
-                if input.len() >= 2 {
-                    let length = u16::from_be_bytes([input[0], input[1]]) as usize;
-                    if input.len() >= length + 2 {
-                        input.advance(2);
-                        let packet = DatagramBuffer::copy(&input[..length]);
-                        input.advance(length);
-                        return Ok(packet);
-                    }
-                    input.reserve(length + 2 - input.len());
-                } else {
-                    input.reserve(2);
-                }
-                ensure!(stream.read_buf(input).await? != 0, "datagram stream closed");
-            },
-            Self::Mieru(socket) => Ok(socket.receive().await?.into()),
-            Self::Socks5(socket) => socket.receive().await,
-            Self::Shadowsocks(socket) => socket.receive().await,
-            Self::Quic(socket) => Ok(socket.receive().await?.into()),
-            Self::Trojan(socket) => Ok(socket.receive().await?.into()),
-            Self::Xudp(socket) => Ok(socket.receive().await?.into()),
+            Self::Direct(socket) => Ok((receive(socket).await?, None)),
+            Self::LengthPrefixed { stream, input } => {
+                Ok((read_length_prefixed(stream, input).await?, None))
+            }
+            Self::Mieru(socket) => {
+                let (source, packet) = socket.receive().await?;
+                Ok((packet.into(), Some(source)))
+            }
+            Self::Socks5(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet, Some(source)))
+            }
+            Self::Shadowsocks(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet, Some(source)))
+            }
+            Self::Quic(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet.into(), Some(source)))
+            }
+            Self::Trojan(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet.into(), Some(source)))
+            }
+            Self::Xudp(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet.into(), source))
+            }
         }
     }
 }
+
+pub async fn read_length_prefixed(
+    stream: &mut (impl AsyncRead + Unpin),
+    input: &mut BytesMut,
+) -> Result<DatagramBuffer> {
+    loop {
+        if input.len() >= 2 {
+            let length = u16::from_be_bytes([input[0], input[1]]) as usize;
+            if input.len() >= length + 2 {
+                input.advance(2);
+                let packet = DatagramBuffer::copy(&input[..length]);
+                input.advance(length);
+                return Ok(packet);
+            }
+            input.reserve(length + 2 - input.len());
+        } else {
+            input.reserve(2);
+        }
+        ensure!(stream.read_buf(input).await? != 0, "datagram stream closed");
+    }
+}
+
 mod buffer;
 
 pub use buffer::{DatagramBuffer, MAX_DATAGRAM, receive, receive_from, with_receive_buffer};

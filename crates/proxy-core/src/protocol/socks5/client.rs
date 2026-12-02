@@ -132,7 +132,9 @@ impl Datagrams {
         Ok(())
     }
 
-    pub async fn receive(&mut self) -> Result<crate::protocol::datagram::DatagramBuffer> {
+    pub async fn receive(
+        &mut self,
+    ) -> Result<(crate::protocol::datagram::DatagramBuffer, Destination)> {
         use crate::protocol::datagram;
         loop {
             let mut packet = tokio::select! {
@@ -147,10 +149,10 @@ impl Datagrams {
                 continue;
             }
             let mut input = Cursor::new(&packet[3..]);
-            if Destination::read_socks(&mut input).await.is_ok() {
+            if let Ok(source) = Destination::read_socks(&mut input).await {
                 let offset = 3 + input.position() as usize;
                 packet.advance(offset);
-                return Ok(packet);
+                return Ok((packet, source));
             }
         }
     }

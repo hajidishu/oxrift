@@ -197,7 +197,9 @@ impl UdpServer {
 }
 
 impl UdpReply {
-    pub async fn send(&mut self, payload: &[u8]) -> Result<()> {
+    pub async fn send(&mut self, payload: &[u8], source: Option<&Destination>) -> Result<()> {
+        let source = source.map(to_address);
+        let address = source.as_ref().unwrap_or(&self.address);
         match &mut self.mode {
             ReplyMode::Native { proxy, control } => {
                 control.packet_id = control
@@ -205,7 +207,7 @@ impl UdpReply {
                     .checked_add(1)
                     .context("UDP packet counter exhausted")?;
                 proxy
-                    .send_to_with_ctrl(self.peer, &self.address, control, payload)
+                    .send_to_with_ctrl(self.peer, address, control, payload)
                     .await?;
             }
             ReplyMode::Classic {
@@ -219,7 +221,7 @@ impl UdpReply {
                     context,
                     *method,
                     account.key(*method),
-                    &self.address,
+                    address,
                     &Default::default(),
                     payload,
                     &mut packet,

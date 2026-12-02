@@ -112,7 +112,7 @@ impl Datagrams {
         write_packet(&mut self.stream, destination, data).await
     }
 
-    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+    pub async fn receive(&mut self) -> Result<(Vec<u8>, Destination)> {
         loop {
             let mut input = Cursor::new(&self.input[..]);
             match packet_from_buffer(&mut input).await {
@@ -137,8 +137,8 @@ impl Datagrams {
     }
 }
 
-async fn packet_from_buffer(input: &mut Cursor<&[u8]>) -> Result<Option<Vec<u8>>> {
-    Destination::read_socks(input).await?;
+async fn packet_from_buffer(input: &mut Cursor<&[u8]>) -> Result<Option<(Vec<u8>, Destination)>> {
+    let source = Destination::read_socks(input).await?;
     let length = usize::from(input.read_u16().await?);
     read_delimiter(input).await?;
     let start = input.position() as usize;
@@ -147,5 +147,5 @@ async fn packet_from_buffer(input: &mut Cursor<&[u8]>) -> Result<Option<Vec<u8>>
     if data.is_some() {
         input.set_position(end as u64);
     }
-    Ok(data)
+    Ok(data.map(|payload| (payload, source)))
 }

@@ -71,4 +71,4 @@ routing:
 
 每份本地代理配置独立填写 `outbounds` 和 `routing`。V2Node 托管节点的策略由各自面板下发。见 [V2Node 路由](panels/v2node.md#路由)。
 
-SOCKS5 UDP 和 VLESS XUDP 可以选用代理出站。普通 VLESS UDP、Shadowsocks 入站 UDP、Hysteria2 和 TUIC 入站 UDP 支持直连和拒绝。
+UDP 规则可以选用支持 UDP 的代理出站。例如，Hysteria2 或 TUIC 入站可以把 UDP 转发到 Shadowsocks 或 SOCKS5 出站。QUIC 入站按数据报的目标选路，同一会话可转发到多个目标。路由选择 `reject` 时会丢弃数据报。

@@ -31,4 +31,4 @@ user_sets:
 | `tuic.congestion_control.brutal_mbps` | Brutal 的服务端目标发送速率，单位为 Mbps，必填正数。对应客户端的下载方向。 |
 | `tuic.zero_rtt_handshake` | 默认 `false`。允许支持会话恢复的客户端发送 TLS 早期数据。转发从 TUIC 认证成功后开始。 |
 
-客户端可以使用自己的拥塞控制算法。服务端按每个 UDP 会话收到的包选择响应方式，支持 QUIC Datagram 和单向流。入站 UDP 会话使用直连出站。面板管理的节点见 [V2Node](../panels/v2node.md)。
+客户端可以使用自己的拥塞控制算法。服务端按每个 UDP 会话收到的包选择响应方式，支持 QUIC Datagram 和单向流。入站 UDP 数据报按[路由](../routing.md)选择出站。面板管理的节点见 [V2Node](../panels/v2node.md)。

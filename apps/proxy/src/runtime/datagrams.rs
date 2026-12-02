@@ -2,10 +2,9 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use proxy_core::{
-    dns::Resolver,
     protocol::{
         Destination,
-        datagram::{DatagramBuffer, MAX_DATAGRAM, receive},
+        datagram::{DatagramBuffer, DatagramLink, MAX_DATAGRAM},
         shadowsocks::{PacketWindow, ServerDatagram, UdpReply, UdpServer},
     },
     relay::Flow,
@@ -151,7 +150,7 @@ pub async fn serve(
         if !node.fresh()
             || node
                 .router
-                .validate_direct_udp(&node.name, packet.peer, &packet.destination)
+                .udp_route_name(&node.name, packet.peer, &packet.destination)
                 .is_err()
         {
             continue;
@@ -176,17 +175,19 @@ pub async fn serve(
         peers.insert(key, sender);
         let shutdown = shutdown.clone();
         let timeout = shared.connect;
-        let resolver = node.router.resolver().clone();
+        let router = node.router.clone();
+        let inbound = node.name.clone();
         jobs.spawn(async move {
             let _connection = connection;
-            let result = associate(
-                reply,
-                packet.destination,
-                receiver,
-                session.as_ref(),
-                &resolver,
-                timeout,
-            );
+            let result = async {
+                let link = tokio::time::timeout(
+                    timeout,
+                    router.udp(&inbound, packet.peer, &packet.destination),
+                )
+                .await??;
+                drop(router);
+                associate(reply, &packet.destination, receiver, session.as_ref(), link).await
+            };
             if let Some(state) = &session {
                 tokio::select! {
                     _ = shutdown.cancelled() => {}
@@ -206,13 +207,11 @@ pub async fn serve(
 
 async fn associate(
     mut reply: UdpReply,
-    destination: Destination,
+    destination: &Destination,
     mut packets: mpsc::Receiver<Packet>,
     session: Option<&Session>,
-    resolver: &Resolver,
-    timeout: Duration,
+    mut link: DatagramLink,
 ) -> Result<()> {
-    let socket = tokio::time::timeout(timeout, resolver.udp(&destination)).await??;
     let idle = sleep(IDLE_LIMIT);
     tokio::pin!(idle);
     loop {
@@ -221,14 +220,14 @@ async fn associate(
             packet = packets.recv() => {
                 let Some(packet) = packet else { return Ok(()); };
                 if let Some(rate) = session.and_then(Session::rate) { rate.wait(packet.bytes.len()).await; }
-                let count = socket.send(&packet.bytes).await?;
-                if let Some(session) = session { session.count(Flow::Upload, count); }
+                link.send(destination, &packet.bytes).await?;
+                if let Some(session) = session { session.count(Flow::Upload, packet.bytes.len()); }
             }
-            packet = receive(&socket) => {
-                let packet = packet?;
+            packet = link.receive_from() => {
+                let (packet, source) = packet?;
                 let size = packet.len();
                 if let Some(rate) = session.and_then(Session::rate) { rate.wait(size).await; }
-                reply.send(&packet).await?;
+                reply.send(&packet, source.as_ref()).await?;
                 if let Some(session) = session { session.count(Flow::Download, size); }
             }
         }

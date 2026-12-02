@@ -34,4 +34,4 @@ user_sets:
 
 客户端申报下载带宽且服务端接受申报时，服务端以客户端申报值和自身发送上限中的较小值运行 Brutal。客户端未申报下载带宽时，服务端使用 BBR。带宽设置参与 Brutal 协商，用户级限速用 `speed_limit`。
 
-入站 UDP 会话使用直连出站。面板管理的节点见 [V2Node](../panels/v2node.md)。
+入站 UDP 数据报按[路由](../routing.md)选择出站。面板管理的节点见 [V2Node](../panels/v2node.md)。

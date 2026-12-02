@@ -62,7 +62,7 @@ impl Datagrams {
         write_packet(&mut self.stream, target, data).await
     }
 
-    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+    pub async fn receive(&mut self) -> Result<(Destination, Vec<u8>)> {
         loop {
             if self.buffer.len() >= 3 {
                 ensure!(self.buffer[0] == 0, "invalid Mieru UDP packet marker");
@@ -71,7 +71,7 @@ impl Datagrams {
                 if self.buffer.len() >= size + 4 {
                     self.buffer.advance(3);
                     let mut packet = self.buffer.split_to(size + 1);
-                    return decode(&mut packet).await.map(|(_, data)| data);
+                    return decode(&mut packet).await;
                 }
                 self.buffer.reserve(size + 4 - self.buffer.len());
             } else {

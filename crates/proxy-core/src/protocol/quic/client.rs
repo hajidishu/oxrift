@@ -272,13 +272,13 @@ impl UdpAssociation {
             .await
     }
 
-    pub async fn receive(&mut self) -> Result<Vec<u8>> {
+    pub async fn receive(&mut self) -> Result<(Vec<u8>, Destination)> {
         let packet = self
             .inbound
             .recv()
             .await
             .context("QUIC UDP association closed")?;
-        Ok(packet.data.into())
+        Ok((packet.data.into(), packet.destination))
     }
 }
 

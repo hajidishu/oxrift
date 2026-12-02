@@ -279,16 +279,20 @@ impl UdpClient {
         Ok(())
     }
 
-    pub async fn receive(&mut self) -> Result<DatagramBuffer> {
+    pub async fn receive(&mut self) -> Result<(DatagramBuffer, Destination)> {
         loop {
-            let (packet, control) = poll_fn(|cx| {
+            let (packet, source, control) = poll_fn(|cx| {
                 with_receive_buffer(|buffer| {
                     let mut read = ReadBuf::new(buffer);
                     self.socket
                         .poll_recv_with_ctrl(cx, &mut read)
                         .map(|result| {
-                            result.map(|(size, _, _, control)| {
-                                (DatagramBuffer::copy(&read.filled()[..size]), control)
+                            result.map(|(size, source, _, control)| {
+                                (
+                                    DatagramBuffer::copy(&read.filled()[..size]),
+                                    from_address(source),
+                                    control,
+                                )
                             })
                         })
                 })
@@ -310,7 +314,7 @@ impl UdpClient {
                     continue;
                 }
             }
-            return Ok(packet);
+            return Ok((packet, source));
         }
     }
 }

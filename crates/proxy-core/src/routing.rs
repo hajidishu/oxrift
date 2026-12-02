@@ -266,20 +266,17 @@ impl Router {
         Ok(route)
     }
 
-    pub fn validate_direct_udp(
+    pub fn udp_is_direct(
         &self,
         inbound: &str,
         source: SocketAddr,
         target: &Destination,
-    ) -> Result<()> {
-        ensure!(
-            matches!(
-                self.select(inbound, source, target, "udp")?,
-                RouteOutbound::Direct
-            ),
-            "UDP requires a direct outbound"
-        );
-        Ok(())
+    ) -> Result<bool> {
+        match self.select(inbound, source, target, "udp")? {
+            RouteOutbound::Direct => Ok(true),
+            RouteOutbound::Reject => bail!("rejected by routing"),
+            _ => Ok(false),
+        }
     }
 
     fn select(

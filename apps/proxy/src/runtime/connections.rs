@@ -8,15 +8,18 @@ use anyhow::{Context, Result, ensure};
 use proxy_config::{Protocol, VlessFlow};
 use proxy_core::{
     Stream,
-    protocol::{mux, shadowsocks, socks5, trojan, vless, vmess},
+    protocol::{
+        Destination,
+        datagram::{DatagramLink, read_length_prefixed},
+        mux, shadowsocks, socks5, trojan, vless, vmess,
+    },
     relay::{self, BufferBudget},
     routing::Router,
     transport::Ingress,
     users::Users,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::UdpSocket,
+    io::AsyncWriteExt,
     sync::{OwnedSemaphorePermit, Semaphore},
     time::timeout,
 };
@@ -339,13 +342,14 @@ pub async fn connection(
                         .destination
                         .as_ref()
                         .context("missing VLESS UDP destination")?;
-                    node.router
-                        .validate_direct_udp(&node.name, peer, destination)?;
-                    let socket =
-                        timeout(shared.connect, node.router.resolver().udp(destination)).await??;
+                    let link = timeout(
+                        shared.connect,
+                        node.router.udp(&node.name, peer, destination),
+                    )
+                    .await??;
                     vless::write_response(&mut stream).await?;
                     tokio::select! {
-                        result = udp_relay(stream, socket, shared.idle, &session) => result?,
+                        result = udp_relay(stream, link, destination, shared.idle, &session) => result?,
                         _ = session.cancel().cancelled() => {}
                         _ = cancellation.cancelled() => {}
                     }
@@ -398,40 +402,39 @@ pub async fn connection(
 
 async fn udp_relay(
     stream: Stream,
-    socket: UdpSocket,
+    mut link: DatagramLink,
+    destination: &Destination,
     idle: Duration,
     stats: &proxy_core::users::Session,
 ) -> Result<()> {
-    use proxy_core::protocol::datagram::{DatagramBuffer, receive};
     use relay::Flow;
+
     let (mut reader, mut writer) = tokio::io::split(stream);
-    let pull = async {
-        loop {
-            let size = timeout(idle, reader.read_u16()).await?? as usize;
-            let mut packet = DatagramBuffer::new(size);
-            timeout(idle, reader.read_exact(&mut packet)).await??;
-            if let Some(rate) = stats.rate() {
-                rate.wait(size).await;
+    let mut input = bytes::BytesMut::new();
+    loop {
+        timeout(idle, async {
+            tokio::select! {
+                packet = read_length_prefixed(&mut reader, &mut input) => {
+                    let packet = packet?;
+                    if let Some(rate) = stats.rate() {
+                        rate.wait(packet.len()).await;
+                    }
+                    link.send(destination, &packet).await?;
+                    stats.count(Flow::Upload, packet.len());
+                }
+                packet = link.receive() => {
+                    let packet = packet?;
+                    if let Some(rate) = stats.rate() {
+                        rate.wait(packet.len()).await;
+                    }
+                    writer.write_u16(packet.len().try_into()?).await?;
+                    writer.write_all(&packet).await?;
+                    writer.flush().await?;
+                    stats.count(Flow::Download, packet.len());
+                }
             }
-            stats.count(Flow::Upload, socket.send(&packet).await?);
-        }
-        #[allow(unreachable_code)]
-        Ok::<(), anyhow::Error>(())
-    };
-    let push = async {
-        loop {
-            let packet = timeout(idle, receive(&socket)).await??;
-            let size = packet.len();
-            if let Some(rate) = stats.rate() {
-                rate.wait(size).await;
-            }
-            writer.write_u16(size as u16).await?;
-            writer.write_all(&packet).await?;
-            writer.flush().await?;
-            stats.count(Flow::Download, size);
-        }
-        #[allow(unreachable_code)]
-        Ok::<(), anyhow::Error>(())
-    };
-    tokio::select! { result = pull => result, result = push => result }
+            Ok::<(), anyhow::Error>(())
+        })
+        .await??;
+    }
 }
