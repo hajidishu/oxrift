@@ -52,7 +52,7 @@ fn bypass(socket: &SockRef<'_>, target: IpAddr) -> io::Result<()> {
     {
         use std::os::windows::io::AsRawSocket;
         use windows_sys::Win32::Networking::WinSock::{
-            IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, setsockopt,
+            IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, WSAGetLastError, setsockopt,
         };
         if option == u32::MAX {
             return Err(io::ErrorKind::NetworkUnreachable.into());
@@ -73,7 +73,7 @@ fn bypass(socket: &SockRef<'_>, target: IpAddr) -> io::Result<()> {
             )
         } != 0
         {
-            return Err(io::Error::last_os_error());
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
         }
     }
 
@@ -111,9 +111,9 @@ pub async fn tcp_host(host: &str, port: u16) -> io::Result<TcpStream> {
     if let Ok(address) = host.parse::<IpAddr>() {
         return tcp(SocketAddr::new(address, port)).await;
     }
-    let addresses = tokio::net::lookup_host((host, port))
-        .await?
-        .collect::<Vec<_>>();
+    let addresses = crate::dns::system::lookup(host, port)
+        .await
+        .map_err(io::Error::other)?;
     tcp_any(&addresses).await
 }
 

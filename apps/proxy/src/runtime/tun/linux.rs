@@ -108,3 +108,89 @@ fn ip(args: &[&str]) -> Result<String> {
     );
     Ok(String::from_utf8(output.stdout)?)
 }
+
+pub(super) fn system_dns() -> Result<Vec<std::net::SocketAddr>> {
+    let output = resolved(&["dns"])?;
+    let mut servers = Vec::new();
+    for line in output.lines() {
+        let Some((_, tail)) = line.split_once(": ") else {
+            continue;
+        };
+        for candidate in tail.split_whitespace() {
+            if let Ok(ip) = candidate.parse::<std::net::IpAddr>()
+                && !ip.is_loopback()
+                && !ip.is_unspecified()
+            {
+                let addr = std::net::SocketAddr::new(ip, 53);
+                if !servers.contains(&addr) {
+                    servers.push(addr);
+                }
+            }
+        }
+    }
+    servers.truncate(8);
+    Ok(servers)
+}
+
+pub(super) struct NativeDns(String);
+
+impl NativeDns {
+    pub(super) fn enable(_: std::sync::Arc<AsyncDevice>, settings: &Tun) -> Result<Self> {
+        let mut dns = vec!["dns".to_owned(), settings.device.clone()];
+        dns.extend(settings.dns_addresses().iter().map(ToString::to_string));
+        let args: Vec<_> = dns.iter().map(String::as_str).collect();
+        resolved(&args)?;
+        let guard = Self(settings.device.clone());
+        resolved(&["domain", &guard.0, "~."])?;
+        resolved(&["default-route", &guard.0, "yes"])?;
+        Ok(guard)
+    }
+}
+
+impl Drop for NativeDns {
+    fn drop(&mut self) {
+        if let Err(error) = resolved(&["revert", &self.0]) {
+            log::warn!("restore Linux interface DNS: {error:#}");
+        }
+    }
+}
+
+fn resolved(args: &[&str]) -> Result<String> {
+    let output = Command::new("resolvectl")
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
+        .context("native TUN DNS needs systemd-resolved and resolvectl")?;
+    ensure!(
+        output.status.success(),
+        "resolvectl {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+pub(super) fn validate_networks(pools: &[ipnet::IpNet]) -> Result<()> {
+    for (ipv4, family) in [(true, "-4"), (false, "-6")] {
+        let route = ip(&[family, "-json", "route", "show", "table", "all"])?;
+        let existing: Vec<serde_json::Value> = serde_json::from_str(&route)?;
+        for item in existing {
+            let Some(network) = item["dst"]
+                .as_str()
+                .and_then(|dst| dst.parse::<ipnet::IpNet>().ok())
+            else {
+                continue;
+            };
+            if network.prefix_len() <= 1 {
+                continue;
+            }
+            for pool in pools.iter().filter(|pool| pool.addr().is_ipv4() == ipv4) {
+                ensure!(
+                    !network.contains(&pool.network()) && !pool.contains(&network.network()),
+                    "TUN or Fake-IP network {pool} overlaps Linux route {network}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

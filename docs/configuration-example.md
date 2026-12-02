@@ -60,6 +60,7 @@ inbounds:
       device: Oxrift  # 可自定义的虚拟网卡名称
       addresses: ["172.30.255.1/30", "fd7a:9d2c:1f00::1/126"]
       auto_route: true  # 启用 TUN 后自动接管系统路由
+      dns_mode: native  # 使用 TUN 提供的 DNS
 
   local_http:  # “local_http”为可自定义的入站名
     protocol: http
@@ -118,6 +119,11 @@ dns:
       nameserver: os  # 命中时使用上面定义的 os
   cache:
     max_entries: 4096  # 本实例的 DNS 缓存条数上限
+  fake_ip:
+    enabled: false  # 打开后通过 TUN 为域名分配临时 IP
+    ipv4_range: "198.18.0.0/16"
+    ipv6_range: "fd7a:9d2c:2f00::/96"
+    exclude: { domain_suffixes: ["office.example.org"] }  # 返回真实地址的域名
 
 geodata:
   refresh_interval: "24h"  # 远程文件刷新间隔

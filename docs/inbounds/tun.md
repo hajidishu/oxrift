@@ -24,6 +24,7 @@ inbounds:
       addresses: ["172.30.255.1/30", "fd7a:9d2c:1f00::1/126"]
       mtu: 1500
       auto_route: true
+      dns_mode: native
       route_exclude: ["192.168.1.0/24"]
 ```
 
@@ -35,15 +36,16 @@ inbounds:
 | `tun.config` 和 `tun.inbound` | 启用时必填。选择本地实例和该实例里的 TUN 入站。 |
 | `protocol` | 填写 `tun`。 |
 | `tun.device` | 必填。网卡名，最多 15 个字符，可用字母、数字、下划线、点和连字符。 |
-| `tun.addresses` | 必填。每个地址族可填一个 IP 加前缀。根据实际网络选择空闲网段。 |
+| `tun.addresses` | 必填。每个地址族可填一个网卡 IP 加前缀。IPv4 前缀最长 /30，IPv6 最长 /126。根据实际网络选择空闲网段。 |
 | `tun.mtu` | 默认 `1500`，范围 `1280` 到 `9000`。 |
 | `tun.auto_route` | 默认 `false`，此时由用户配置路由。填 `true` 时自动设置已配置地址族的路由。 |
 | `tun.route_exclude` | 可选，自动路由要绕过的 CIDR，走原系统路由。 |
+| `tun.dns_mode` | 默认 `disabled`。填 `native` 时让系统使用 TUN 的 DNS，需要 `auto_route: true`。见 [TUN DNS 和 Fake-IP](../dns.md#tun-dns-和-fake-ip)。 |
 
 TUN 进入 [路由](../routing.md) 时可以用该入站名匹配。例如 `match: { inbounds: [local_tun], network: udp }`。原来的具体系统路由（如直连局域网网段）优先于自动接管的默认路由。在 Oxrift 路由中选直连时，连接仍经过 Oxrift，再由原有出口拨号。
 
 ## 运行
 
 - Windows 需要以管理员权限启动。将适合架构的签名 [`wintun.dll`](https://www.wintun.net/) 放在 Oxrift 可执行文件旁边。
-- Linux 需要 `/dev/net/tun` 和网卡管理权限。自动路由使用 iproute2 的 `ip` 命令。
+- Linux 需要 `/dev/net/tun` 和网卡管理权限。自动路由使用 iproute2 的 `ip` 命令。`native` 需要系统使用 systemd-resolved，并提供 `resolvectl`。
 - 切换入站后重启以应用配置。正常退出会撤回本次添加的系统路由。

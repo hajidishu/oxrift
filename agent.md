@@ -31,6 +31,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 ## Configuration and panel behavior
 
 - Version the native schema with `schema_version`. Use `snake_case`, stable names for references, ordered lists for rules, and explicit units. Report unknown fields, duplicate keys, invalid references, and unsupported combinations with the source and field path.
+- Keep TUN DNS and Fake-IP mappings local to the selected proxy configuration. Route transparently captured TCP and UDP through the existing router. Bypass TUN for the core's upstream connections and restore platform settings on shutdown.
 - Use the singular spelling `nameserver` in every public DNS field name, including mappings and lists such as `dns.nameserver` and `dns.bootstrap_nameserver`.
 - Use named proxy and rule providers. Providers supply the content allowed by their declared types. Validate complete updates before activation and retain the last valid snapshot on refresh failure.
 - Put process settings and configuration source declarations in `oxrift.yaml`. Map custom names to local proxy files under `config_files` and to adapter settings under `remote_configs`. With no sources configured, log a warning and stay running.

@@ -259,13 +259,32 @@ impl Endpoint {
     ) -> Result<(Message, u32)> {
         let mut request = Message::query();
         request.metadata.recursion_desired = true;
-        if matches!(&self.protocol, Wire::Doh(..)) {
-            request.metadata.id = 0;
-        }
         request.queries.push(question);
         let mut edns = Edns::new();
         edns.set_max_payload(UDP_PAYLOAD);
         request.set_edns(edns);
+        let (response, age) = self.query_at(address, request, connectors, via).await?;
+        ensure!(
+            matches!(
+                response.metadata.response_code,
+                ResponseCode::NoError | ResponseCode::NXDomain
+            ),
+            "DNS response {}",
+            response.metadata.response_code
+        );
+        Ok((response, age))
+    }
+
+    pub(super) async fn query_at(
+        &self,
+        address: SocketAddr,
+        mut request: Message,
+        connectors: &Connectors,
+        via: Option<&dyn ProxyDial>,
+    ) -> Result<(Message, u32)> {
+        if matches!(&self.protocol, Wire::Doh(..)) {
+            request.metadata.id = 0;
+        }
         let packet = request.to_vec()?;
         let mut age = 0;
         let endpoint = Destination {
@@ -302,15 +321,15 @@ impl Endpoint {
             matches_request(&request, &response) && !response.metadata.truncation,
             "invalid DNS response"
         );
-        ensure!(
-            matches!(
-                response.metadata.response_code,
-                ResponseCode::NoError | ResponseCode::NXDomain
-            ),
-            "DNS response {}",
-            response.metadata.response_code
-        );
         Ok((response, age))
+    }
+
+    pub(super) fn system(address: SocketAddr) -> Self {
+        Self {
+            host: Host::Ip(address.ip()),
+            port: address.port(),
+            protocol: Wire::Udp,
+        }
     }
 }
 

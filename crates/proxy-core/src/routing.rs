@@ -214,9 +214,19 @@ impl Router {
         source: SocketAddr,
         target: &Destination,
     ) -> Result<Stream> {
+        self.connect_family(inbound, source, target, None).await
+    }
+
+    pub async fn connect_family(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+        ipv4: Option<bool>,
+    ) -> Result<Stream> {
         match self.select(inbound, source, target, "tcp")? {
             RouteOutbound::Direct => {
-                let stream = self.resolver.tcp(target).await?;
+                let stream = self.resolver.tcp(target, ipv4).await?;
                 stream.set_nodelay(true)?;
                 Ok(Box::new(stream))
             }
@@ -242,8 +252,32 @@ impl Router {
         target: &Destination,
         association: Option<u64>,
     ) -> Result<DatagramLink> {
+        self.udp_routed(inbound, source, target, association, None)
+            .await
+    }
+
+    pub async fn udp_family(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+        ipv4: Option<bool>,
+    ) -> Result<DatagramLink> {
+        self.udp_routed(inbound, source, target, None, ipv4).await
+    }
+
+    async fn udp_routed(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        target: &Destination,
+        association: Option<u64>,
+        ipv4: Option<bool>,
+    ) -> Result<DatagramLink> {
         match self.select(inbound, source, target, "udp")? {
-            RouteOutbound::Direct => Ok(DatagramLink::Direct(self.resolver.udp(target).await?)),
+            RouteOutbound::Direct => Ok(DatagramLink::Direct(
+                self.resolver.udp_family(target, ipv4).await?,
+            )),
             RouteOutbound::Reject => bail!("rejected by routing"),
             proxy => proxy.connect_udp(target, association).await,
         }

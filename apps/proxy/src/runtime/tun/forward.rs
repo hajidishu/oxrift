@@ -3,11 +3,13 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use proxy_core::{
+    dns::{Lease, Service},
     network::packet::{Packet, inspect, udp_reply},
     protocol::{Destination, address::Host},
     relay,
 };
 use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
     sync::{OwnedSemaphorePermit, mpsc},
     task::JoinSet,
     time::{self, timeout},
@@ -58,8 +60,8 @@ impl Active {
                             if syn
                                 && let Ok(permit) = shared.permits.clone().try_acquire_owned()
                                 && let Ok(Some(stream)) = self.stack.accept_tcp(source, target)
+                                && let Ok(flow) = Forward::new(self, &shared, source, target, mtu, permit)
                             {
-                                let flow = Forward::new(self, &shared, source, target, mtu, permit);
                                 task.spawn(flow.tcp(stream));
                             }
                             input = Some(Bytes::copy_from_slice(&packet[..read]));
@@ -72,8 +74,8 @@ impl Active {
                                 let _ = sender.try_send(payload);
                             } else if udp.len() < MAX_UDP_FLOWS
                                 && let Ok(permit) = shared.permits.clone().try_acquire_owned()
+                                && let Ok(flow) = Forward::new(self, &shared, source, target, mtu, permit)
                             {
-                                let flow = Forward::new(self, &shared, source, target, mtu, permit);
                                 let (send, receive) = mpsc::channel(4);
                                 let _ = send.try_send(payload);
                                 udp.insert(key, send);
@@ -106,6 +108,8 @@ struct Forward {
     source: SocketAddr,
     target: SocketAddr,
     mtu: usize,
+    mapping: Option<Arc<Lease>>,
+    dns: Option<Arc<Service>>,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -117,31 +121,74 @@ impl Forward {
         target: SocketAddr,
         mtu: usize,
         permit: OwnedSemaphorePermit,
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        let dns = tun
+            .service
+            .as_ref()
+            .filter(|_| target.port() == 53 && tun.dns_addresses.contains(&target.ip()))
+            .cloned();
+        anyhow::ensure!(
+            dns.is_some()
+                || !tun
+                    .selection
+                    .settings
+                    .addresses
+                    .iter()
+                    .any(|net| net.contains(&target.ip())),
+            "target lies inside the TUN interface subnet"
+        );
+        anyhow::ensure!(
+            !tun.selection
+                .other_pools
+                .iter()
+                .any(|pool| pool.contains(&target.ip())),
+            "Fake-IP belongs to a different configuration",
+        );
+        let mapping = tun
+            .selection
+            .fake
+            .as_ref()
+            .map(|fake| fake.resolve(target.ip()))
+            .transpose()?
+            .flatten();
+        Ok(Self {
             router: Arc::clone(&tun.selection.router),
             inbound: tun.selection.name.clone(),
             shared: Arc::clone(shared),
             source,
             target,
             mtu,
+            mapping,
+            dns,
             _permit: permit,
-        }
+        })
     }
 
     fn destination(&self) -> Destination {
         Destination {
-            host: Host::Ip(self.target.ip()),
+            host: self
+                .mapping
+                .as_ref()
+                .map_or(Host::Ip(self.target.ip()), |mapping| {
+                    Host::Domain(mapping.domain.to_string())
+                }),
             port: self.target.port(),
         }
     }
 
     async fn tcp(self, mut stream: proxy_core::network::Tcp) -> Result<()> {
         timeout(self.shared.connect, stream.ready()).await??;
+        if let Some(service) = &self.dns {
+            return dns_tcp(service, stream, self.shared.idle).await;
+        }
         let mut remote = timeout(
             self.shared.connect,
-            self.router
-                .connect(&self.inbound, self.source, &self.destination()),
+            self.router.connect_family(
+                &self.inbound,
+                self.source,
+                &self.destination(),
+                self.mapping.as_ref().map(|lease| lease.address.is_ipv4()),
+            ),
         )
         .await??;
         relay::relay(
@@ -161,10 +208,27 @@ impl Forward {
         mut receive: mpsc::Receiver<Payload>,
         output: mpsc::Sender<Bytes>,
     ) -> Result<()> {
+        if let Some(service) = &self.dns {
+            let limit = self.mtu - if self.source.is_ipv4() { 28 } else { 48 };
+            let idle = self.shared.idle.min(Duration::from_secs(10));
+            while let Ok(Some(request)) = timeout(idle, receive.recv()).await {
+                if let Ok(answer) = service.answer(&request.bytes, Some(limit)).await
+                    && let Some(packet) = udp_reply(self.target, self.source, &answer, self.mtu)
+                {
+                    let _ = output.try_send(packet);
+                }
+            }
+            return Ok(());
+        }
         let target = self.destination();
         let mut remote = timeout(
             self.shared.connect,
-            self.router.udp(&self.inbound, self.source, &target),
+            self.router.udp_family(
+                &self.inbound,
+                self.source,
+                &target,
+                self.mapping.as_ref().map(|lease| lease.address.is_ipv4()),
+            ),
         )
         .await??;
         loop {
@@ -188,6 +252,33 @@ impl Forward {
                 Ok(Err(error)) => return Err(error),
                 _ => return Ok(()),
             }
+        }
+    }
+}
+
+async fn dns_tcp(
+    service: &Service,
+    mut stream: proxy_core::network::Tcp,
+    idle: Duration,
+) -> Result<()> {
+    let mut input = Vec::new();
+    loop {
+        let alive = timeout(idle, async {
+            let mut first = [0];
+            if stream.read(&mut first).await? == 0 {
+                return Ok::<_, anyhow::Error>(false);
+            }
+            let length = u16::from_be_bytes([first[0], stream.read_u8().await?]);
+            input.resize(usize::from(length), 0);
+            stream.read_exact(&mut input).await?;
+            let answer = service.answer(&input, None).await?;
+            stream.write_u16(answer.len().try_into()?).await?;
+            stream.write_all(&answer).await?;
+            Ok(true)
+        })
+        .await??;
+        if !alive {
+            return Ok(());
         }
     }
 }

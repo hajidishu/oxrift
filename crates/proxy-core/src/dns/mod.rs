@@ -1,7 +1,13 @@
-﻿mod cache;
+mod cache;
 mod config;
 mod doh;
+mod fake_ip;
+mod service;
+pub mod system;
 mod upstream;
+
+pub use fake_ip::{FakeIp, Lease};
+pub use service::Service;
 
 use std::{
     collections::BTreeMap,
@@ -13,7 +19,7 @@ use std::{
 use anyhow::{Context, Result, anyhow};
 use hickory_proto::rr::{Name, RecordType};
 use proxy_config::{Dns, Outbound};
-use tokio::net::{TcpStream, UdpSocket, lookup_host};
+use tokio::net::{TcpStream, UdpSocket};
 
 use crate::{
     protocol::{
@@ -81,9 +87,12 @@ impl Resolver {
         NodeResolver(self.state.clone())
     }
 
-    pub(crate) async fn tcp(&self, target: &Destination) -> Result<TcpStream> {
-        if let (Some(state), Host::Domain(host)) = (&self.state, &target.host) {
-            let addresses = self.target(state, host, target.port).await?;
+    pub(crate) async fn tcp(&self, target: &Destination, ipv4: Option<bool>) -> Result<TcpStream> {
+        if let Host::Domain(host) = &target.host {
+            let mut addresses = self.target_addresses(host, target.port).await?;
+            if let Some(ipv4) = ipv4 {
+                addresses.retain(|addr| addr.is_ipv4() == ipv4);
+            }
             return Ok(crate::network::outbound::tcp_any(&addresses).await?);
         }
         Ok(target.connect().await?)
@@ -94,18 +103,37 @@ impl Resolver {
     }
 
     pub async fn udp_address(&self, target: &Destination) -> Result<SocketAddr> {
-        match (&target.host, &self.state) {
-            (Host::Ip(ip), _) => Ok(SocketAddr::new(*ip, target.port)),
-            (Host::Domain(host), Some(state)) => self
-                .target(state, host, target.port)
+        self.udp_address_family(target, None).await
+    }
+
+    pub(crate) async fn udp_family(
+        &self,
+        target: &Destination,
+        ipv4: Option<bool>,
+    ) -> Result<UdpSocket> {
+        connect_udp_address(self.udp_address_family(target, ipv4).await?).await
+    }
+
+    async fn udp_address_family(
+        &self,
+        target: &Destination,
+        ipv4: Option<bool>,
+    ) -> Result<SocketAddr> {
+        match &target.host {
+            Host::Ip(ip) => Ok(SocketAddr::new(*ip, target.port)),
+            Host::Domain(host) => self
+                .target_addresses(host, target.port)
                 .await?
                 .into_iter()
-                .next()
+                .find(|addr| ipv4.is_none_or(|ipv4| addr.is_ipv4() == ipv4))
                 .context("UDP target not resolved"),
-            (Host::Domain(host), None) => lookup_host((host.as_str(), target.port))
-                .await?
-                .next()
-                .context("UDP target not resolved"),
+        }
+    }
+
+    async fn target_addresses(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+        match &self.state {
+            Some(state) => self.target(state, host, port).await,
+            None => system::lookup(host, port).await,
         }
     }
 
@@ -173,7 +201,7 @@ impl NodeResolver {
                 .addresses(host, port, state.settings.node, Work::Node, None)
                 .await;
         }
-        Ok(lookup_host((host, port)).await?.collect())
+        system::lookup(host, port).await
     }
 
     pub(crate) async fn tcp(&self, host: &str, port: u16) -> Result<TcpStream> {
@@ -208,7 +236,7 @@ impl State {
         let Some(id) =
             id.filter(|&id| matches!(self.settings.upstreams[id].upstream, Upstream::Network(_)))
         else {
-            return Ok(lookup_host((host, port)).await?.collect());
+            return system::lookup(host, port).await;
         };
         let nameserver = &self.settings.upstreams[id];
         let (v4, v6) = tokio::join!(
@@ -261,7 +289,7 @@ impl State {
             return Ok(socket_addresses(ips.iter().copied(), port));
         }
         if self.settings.bootstrap.is_empty() {
-            return Ok(lookup_host((host, port)).await?.collect());
+            return system::lookup(host, port).await;
         }
         let mut last = None;
         for index in 0..self.settings.bootstrap.len() {

@@ -2025,6 +2025,7 @@ dependencies = [
  "httparse",
  "hyper",
  "hyper-util",
+ "ipnet",
  "lru",
  "md-5",
  "ml-kem",

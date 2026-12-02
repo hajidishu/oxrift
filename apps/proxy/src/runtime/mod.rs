@@ -111,6 +111,22 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         );
     }
     validate_listeners(&local)?;
+    let mut pools = Vec::<(&str, ipnet::IpNet)>::new();
+    for source in &local {
+        if let Some(fake) = &source.fake_ip {
+            for range in fake.ranges() {
+                for (name, previous) in &pools {
+                    ensure!(
+                        !previous.contains(&range.network())
+                            && !range.contains(&previous.network()),
+                        "dns.fake_ip ranges {previous} in {name:?} and {range} in {:?} overlap",
+                        source.name
+                    );
+                }
+                pools.push((&source.name, range));
+            }
+        }
+    }
     let system_proxy = config
         .system_proxy
         .filter(|selection| selection.enabled)
@@ -142,6 +158,8 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                 inbound.to_owned(),
                 settings.clone(),
                 Arc::clone(&source.router),
+                source.fake_ip.clone(),
+                &pools,
             )
         })
         .transpose()?;

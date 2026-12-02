@@ -14,6 +14,7 @@ pub(super) struct Prepared {
     pub name: String,
     pub tunnels: Vec<(String, proxy_config::Tun)>,
     pub router: Arc<Router>,
+    pub fake_ip: Option<Arc<proxy_core::dns::FakeIp>>,
     pub listeners: Vec<(SocketAddr, Arc<NodeState>)>,
     pub refresh: Option<(Arc<GeoData>, geodata::Refresh)>,
 }
@@ -25,10 +26,17 @@ pub(super) async fn prepare(source: &str, path: &Path, cache: &Path) -> Result<P
         user_sets,
         routing,
         geodata,
-        dns,
+        mut dns,
     } = proxy_config::load_proxy(path)?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let (data, mut refresh) = geodata::prepare(geodata, base, cache).await?;
+    let fake_ip = dns
+        .as_mut()
+        .and_then(|settings| settings.fake_ip.take())
+        .filter(|settings| settings.enabled)
+        .map(proxy_core::dns::FakeIp::new)
+        .transpose()?
+        .map(Arc::new);
     let router = Arc::new(Router::with_dns(routing, outbounds, dns, base, &data)?);
     let (tunnels, listeners): (Vec<_>, Vec<_>) = inbounds
         .into_iter()
@@ -55,6 +63,7 @@ pub(super) async fn prepare(source: &str, path: &Path, cache: &Path) -> Result<P
         name: source.to_owned(),
         tunnels,
         router,
+        fake_ip,
         listeners,
         refresh: refresh.map(|refresh| (data, refresh)),
     })

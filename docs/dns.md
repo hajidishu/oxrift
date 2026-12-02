@@ -35,6 +35,7 @@ dns:
 | `bootstrap_nameserver` | 可选。解析 DNS 上游自身的域名。填写以 IP 为主机的 `udp://` 或 `tcp://` 地址列表，按顺序尝试。省略时使用系统解析器。 |
 | `hosts` | 可选。按完整域名指定一个或多个 IPv4 或 IPv6 地址。也可用于代理节点和 DNS 上游的域名。 |
 | `rules` | 可选。普通查询从上到下匹配，使用第一条命中规则的 `nameserver`。支持 `domains`、`domain_suffixes`、`domain_keywords`、`domain_wildcards` 和 `domain_regexes`，写法见[路由匹配条件](routing.md#匹配条件)。 |
+| `fake_ip` | 可选。为 [TUN 下的应用查询](#tun-dns-和-fake-ip) 分配临时地址。 |
 | `cache.max_entries` | 当前 DNS 配置的缓存上限，默认 `4096`，最大 `65536`。填 `0` 可关闭 Oxrift 缓存。同一个上游的 A 和 AAAA 各占一条，按 DNS 响应的 TTL 过期，最长保留一天。 |
 
 ## 上游地址
@@ -76,3 +77,37 @@ dns:
 - **直连目标**依次检查 `hosts`、首条命中的 DNS 规则和 `direct_nameserver`。每条连接使用所属配置来源的 DNS。
 - **代理节点地址**先查 `hosts`，再使用 `proxy_server_nameserver`。代理请求携带的目标域名由下一跳继续处理。
 - **V2Node 托管节点**使用[面板策略的 DNS](panels/v2node.md#dns)。省略时使用系统解析器。不同节点和本地配置的 DNS 缓存独立。
+
+## TUN DNS 和 Fake-IP
+
+[TUN 入站](inbounds/tun.md)使用 `dns_mode: native` 时，系统可以把 UDP 和 TCP DNS 查询交给该实例。Oxrift 按 `hosts`、`rules` 和 `default_nameserver` 回答。`system` 使用启用 TUN 前记录的上游。
+
+开启 Fake-IP 后，应用查询时获得一个临时地址。它连接临时地址时，Oxrift 找回域名，再应用路由规则。比如 `domain_suffixes: ["example.org"]` 可以匹配通过 Fake-IP 接入的 `www.example.org`。
+
+```yaml
+dns:
+  default_nameserver: os  # 引用下面的 os
+  nameserver:
+    os: system  # “os”为可自定义的上游名
+  fake_ip:
+    enabled: true
+    ipv4_range: "198.18.0.0/16"
+    ipv6_range: "fd7a:9d2c:2f00::/96"
+    ttl: "60s"
+    max_entries: 4096
+    exclude:
+      domain_suffixes: ["office.example.org", "local"]
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `enabled` | 默认 `false`。启用时所选 TUN 需配置 `auto_route: true` 和 `dns_mode: native`。 |
+| `ipv4_range` | A 查询的临时地址池，选用 `198.18.0.0/15` 内的空闲网段。 |
+| `ipv6_range` | AAAA 查询的临时地址池，选用 `fd00::/8` 内的空闲网段。 |
+| `ttl` | 应用缓存临时地址的时长，默认 `"60s"`。可填 1 到 600 秒。 |
+| `max_entries` | 两个地址族合计的映射上限，默认 `4096`，范围 1 到 65536。 |
+| `exclude` | 命中任一条件时返回真实地址。支持精确域名、后缀、关键词、通配符和正则，字段与 DNS 域名匹配字段相同。 |
+
+至少填一个地址池。没配置地址池的地址族返回真实结果。每个地址池对应的地址族也要在 `tun.addresses` 中配置。不同配置实例使用互不重叠的地址池。
+
+`hosts`、排除域名和声明需要 DNSSEC 数据的查询使用真实结果。应用自行发送 DoH 或使用已缓存的真实 IP 时，连接可按真实 IP 分流。映射保存在内存里，Oxrift 重启后，应用需要重新查询 DNS 以取得有效地址。

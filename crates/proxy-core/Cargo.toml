@@ -22,6 +22,7 @@ h2.workspace = true
 h3.workspace = true
 h3-quinn.workspace = true
 hickory-proto.workspace = true
+ipnet = "2"
 http.workspace = true
 httparse.workspace = true
 http-body.workspace = true

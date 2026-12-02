@@ -238,3 +238,127 @@ fn inet(ip: IpAddr) -> SOCKADDR_INET {
         },
     }
 }
+
+pub(super) fn system_dns() -> Result<Vec<std::net::SocketAddr>> {
+    use std::{net::SocketAddr, ptr::null};
+    use windows_sys::Win32::{
+        Foundation::ERROR_BUFFER_OVERFLOW,
+        NetworkManagement::IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH},
+        Networking::WinSock::SOCKADDR_INET,
+    };
+
+    let mut size = 16_u32 * 1024;
+    for _ in 0..3 {
+        ensure!(
+            size <= 4 * 1024 * 1024,
+            "Windows DNS interface table is too large"
+        );
+        let mut storage = vec![0u64; (size as usize).div_ceil(size_of::<u64>())];
+        let start = storage.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        let status =
+            unsafe { GetAdaptersAddresses(u32::from(AF_UNSPEC), 0, null(), start, &mut size) };
+        if status == ERROR_BUFFER_OVERFLOW {
+            continue;
+        }
+        check(status)?;
+        let mut servers = Vec::new();
+        // The adapter and DNS lists point into the system-filled buffer, which remains alive here.
+        let mut next = start;
+        unsafe {
+            while let Some(adapter) = next.as_ref() {
+                next = adapter.Next;
+                if adapter.OperStatus != 1 {
+                    continue;
+                }
+                let mut dns = adapter.FirstDnsServerAddress;
+                while let Some(record) = dns.as_ref() {
+                    dns = record.Next;
+                    let socket = record.Address.lpSockaddr;
+                    if socket.is_null() {
+                        continue;
+                    }
+                    let family = (*socket).sa_family;
+                    let minimum = match family {
+                        AF_INET => {
+                            size_of::<windows_sys::Win32::Networking::WinSock::SOCKADDR_IN>()
+                        }
+                        AF_INET6 => {
+                            size_of::<windows_sys::Win32::Networking::WinSock::SOCKADDR_IN6>()
+                        }
+                        _ => continue,
+                    };
+                    if usize::try_from(record.Address.iSockaddrLength).unwrap_or(0) < minimum {
+                        continue;
+                    }
+                    let owned = if family == AF_INET {
+                        SOCKADDR_INET {
+                            Ipv4: *socket.cast(),
+                        }
+                    } else {
+                        SOCKADDR_INET {
+                            Ipv6: *socket.cast(),
+                        }
+                    };
+                    let ip = address(&owned)?;
+                    if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() {
+                        let mut addr = SocketAddr::new(ip, 53);
+                        if let SocketAddr::V6(v6) = &mut addr {
+                            v6.set_scope_id(owned.Ipv6.Anonymous.sin6_scope_id);
+                        }
+                        if !servers.contains(&addr) {
+                            servers.push(addr);
+                        }
+                    }
+                }
+            }
+        }
+        servers.truncate(8);
+        return Ok(servers);
+    }
+    anyhow::bail!("Windows DNS interface list did not stabilize")
+}
+
+pub(super) struct NativeDns {
+    device: std::sync::Arc<AsyncDevice>,
+    families: Vec<bool>,
+}
+
+impl NativeDns {
+    pub(super) fn enable(device: std::sync::Arc<AsyncDevice>, settings: &Tun) -> Result<Self> {
+        device.set_metric(5)?;
+        let mut guard = Self {
+            device,
+            families: Vec::with_capacity(2),
+        };
+        for address in settings.dns_addresses() {
+            guard.device.set_dns_servers(&[address])?;
+            guard.families.push(address.is_ipv4());
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for NativeDns {
+    fn drop(&mut self) {
+        for &ipv4 in &self.families {
+            if let Err(error) = self.device.clear_dns_servers(ipv4) {
+                log::warn!("restore Windows interface DNS: {error}");
+            }
+        }
+    }
+}
+
+pub(super) fn validate_networks(pools: &[IpNet]) -> Result<()> {
+    for (network, _, _) in snapshot(u32::MAX)? {
+        if network.prefix_len() <= 1 {
+            continue;
+        }
+        for pool in pools {
+            ensure!(
+                !network.contains(&pool.network()) && !pool.contains(&network.network()),
+                "TUN or Fake-IP network {pool} overlaps Windows route {network}"
+            );
+        }
+    }
+    Ok(())
+}

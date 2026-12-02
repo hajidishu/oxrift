@@ -92,12 +92,10 @@ impl Tun {
         self.addresses
             .iter()
             .map(|address| {
-                let first = address.hosts().next().expect("validated TUN subnet");
-                if first == address.addr() {
-                    address.hosts().nth(1).expect("TUN peer address")
-                } else {
-                    first
-                }
+                address
+                    .hosts()
+                    .find(|ip| *ip != address.addr() && *ip != address.network())
+                    .expect("validated TUN subnet has a peer address")
             })
             .collect()
     }

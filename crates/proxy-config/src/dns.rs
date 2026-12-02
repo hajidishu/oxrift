@@ -20,6 +20,7 @@ pub struct Dns {
     pub rules: Vec<DnsRule>,
     #[serde(default)]
     pub cache: DnsCache,
+    pub fake_ip: Option<FakeIp>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -62,4 +63,38 @@ impl Default for DnsCache {
     fn default() -> Self {
         Self { max_entries: 4096 }
     }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FakeIp {
+    pub enabled: bool,
+    pub ipv4_range: Option<ipnet::IpNet>,
+    pub ipv6_range: Option<ipnet::IpNet>,
+    pub ttl: String,
+    pub max_entries: usize,
+    pub exclude: FakeIpExclude,
+}
+
+impl Default for FakeIp {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ipv4_range: None,
+            ipv6_range: None,
+            ttl: "60s".to_owned(),
+            max_entries: 4096,
+            exclude: FakeIpExclude::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FakeIpExclude {
+    pub domains: Vec<String>,
+    pub domain_suffixes: Vec<String>,
+    pub domain_keywords: Vec<String>,
+    pub domain_wildcards: Vec<String>,
+    pub domain_regexes: Vec<String>,
 }

@@ -12,6 +12,7 @@ pub(super) struct Settings {
     pub upstreams: Vec<Nameserver>,
     pub node: Option<usize>,
     pub direct: usize,
+    pub default: usize,
     pub bootstrap: Vec<Endpoint>,
     pub hosts: BTreeMap<Name, Arc<[IpAddr]>>,
     pub rules: Vec<(DomainMatcher, usize)>,
@@ -26,6 +27,10 @@ pub(super) struct Nameserver {
 
 impl Settings {
     pub(super) fn new(config: Dns, outbounds: &BTreeMap<String, Outbound>) -> Result<Self> {
+        ensure!(
+            config.fake_ip.is_none(),
+            "dns.fake_ip is only available for a local TUN configuration"
+        );
         ensure!(
             !config.nameserver.is_empty(),
             "nameserver must contain at least one entry"
@@ -115,6 +120,7 @@ impl Settings {
             upstreams,
             node,
             direct,
+            default,
             bootstrap,
             hosts,
             rules,
