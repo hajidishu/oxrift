@@ -16,6 +16,7 @@ panel-adapters = { path = "../../crates/panel-adapters" }
 proxy-config = { path = "../../crates/proxy-config" }
 proxy-core = { path = "../../crates/proxy-core" }
 quinn.workspace = true
+rcgen.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

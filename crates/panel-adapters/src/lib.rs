@@ -51,9 +51,15 @@ pub struct PemIdentity {
 }
 
 #[derive(Clone)]
+pub enum TlsIdentity {
+    Pem(PemIdentity),
+    SelfSigned { server_names: Vec<String> },
+}
+
+#[derive(Clone)]
 pub enum NodeSecurity {
     None,
-    Tls(PemIdentity),
+    Tls(TlsIdentity),
     Reality {
         target: String,
         server_names: Vec<String>,

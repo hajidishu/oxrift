@@ -4,7 +4,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use panel_adapters::{NodeProtocol, NodeSecurity};
+use panel_adapters::{NodeProtocol, PemIdentity};
 use proxy_config::{Congestion, LocalUser, Protocol};
 use proxy_core::{
     protocol::{hysteria2::ServerBandwidth, quic},
@@ -98,7 +98,7 @@ pub(in crate::runtime) fn local_config(
 
 pub(in crate::runtime) fn panel_config(
     protocol: &NodeProtocol,
-    security: &NodeSecurity,
+    tls: Option<&PemIdentity>,
 ) -> Result<Option<Inbound>> {
     let (auth, controller, early_data, obfs) = match protocol {
         NodeProtocol::Hysteria2 {
@@ -130,7 +130,7 @@ pub(in crate::runtime) fn panel_config(
         ),
         _ => return Ok(None),
     };
-    let NodeSecurity::Tls(pem) = security else {
+    let Some(pem) = tls else {
         bail!("managed QUIC listeners require TLS");
     };
     let h3 = matches!(auth, Authentication::Hysteria2 { .. });

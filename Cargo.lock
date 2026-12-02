@@ -1452,6 +1452,7 @@ dependencies = [
  "proxy-config",
  "proxy-core",
  "quinn",
+ "rcgen",
  "reqwest",
  "serde_json",
  "sha2",

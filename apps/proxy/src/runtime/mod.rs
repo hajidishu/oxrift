@@ -82,6 +82,7 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                     let geo_cache = geodata::cache_directory(path, "remote", &name);
                     panels.push(managed::Binding {
                         traffic_cache: managed::traffic_cache(path, &name, &origin),
+                        certificate_dir: managed::certificate_directory(path, &name, &origin),
                         name,
                         geo_cache,
                         adapter: panel.clone(),

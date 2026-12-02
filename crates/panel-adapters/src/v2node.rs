@@ -1,3 +1,4 @@
+mod certificates;
 mod mkcp;
 mod routing;
 
@@ -17,8 +18,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{
-    Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, PemIdentity, RoutingPolicy, TrafficError,
-    Update, UserList,
+    Node, NodeProtocol, NodeSecurity, Panel, PanelFuture, RoutingPolicy, TrafficError, Update,
+    UserList,
 };
 
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -602,24 +603,7 @@ impl NodeResponse {
         };
         let security = match self.tls.unwrap_or(0) {
             0 => NodeSecurity::None,
-            1 => {
-                let certificate = self
-                    .tls_settings
-                    .get("tls_cert")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .context("managed TLS certificate PEM is missing")?;
-                let private_key = self
-                    .tls_settings
-                    .get("tls_key")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .context("managed TLS private key PEM is missing")?;
-                NodeSecurity::Tls(PemIdentity {
-                    certificate: certificate.to_owned(),
-                    private_key: private_key.to_owned(),
-                })
-            }
+            1 => NodeSecurity::Tls(certificates::decode(&self.tls_settings)?),
             2 => decode_reality(&self.tls_settings)?,
             _ => bail!("invalid managed security type"),
         };

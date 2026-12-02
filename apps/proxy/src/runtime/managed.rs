@@ -1,7 +1,9 @@
+mod certificates;
 mod policy;
 mod reporting;
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -10,7 +12,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, Update};
+use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, TlsIdentity, Update};
 use proxy_config::Protocol;
 use proxy_core::{
     protocol::shadowsocks::UdpServer, routing::Router, transport::Ingress, users::Users,
@@ -31,12 +33,21 @@ pub struct Binding {
     pub name: String,
     pub geo_cache: PathBuf,
     pub traffic_cache: PathBuf,
+    pub certificate_dir: PathBuf,
     pub adapter: Arc<dyn Panel>,
     pub id: u64,
     pub max_staleness: Duration,
 }
 
 pub(super) fn traffic_cache(app: &Path, binding: &str, url: &str) -> PathBuf {
+    node_directory(app, binding, url, "traffic")
+}
+
+pub(super) fn certificate_directory(app: &Path, binding: &str, url: &str) -> PathBuf {
+    node_directory(app, binding, url, "certificates")
+}
+
+fn node_directory(app: &Path, binding: &str, url: &str, category: &str) -> PathBuf {
     let mut key = blake3::Hasher::new();
     for part in [
         app.file_name().unwrap_or_default().as_encoded_bytes(),
@@ -48,7 +59,8 @@ pub(super) fn traffic_cache(app: &Path, binding: &str, url: &str) -> PathBuf {
     }
     app.parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(".oxrift-cache/traffic")
+        .join(".oxrift-cache")
+        .join(category)
         .join(key.finalize().to_hex().as_str())
 }
 
@@ -230,7 +242,21 @@ async fn apply(
     router: Arc<Router>,
 ) -> Result<()> {
     let users = &accounts.users;
-    let quic = quic::panel_config(&node.protocol, &node.security)?;
+    let tls = match &node.security {
+        NodeSecurity::Tls(TlsIdentity::Pem(pem)) => Some(Cow::Borrowed(pem)),
+        NodeSecurity::Tls(TlsIdentity::SelfSigned { server_names }) => {
+            let directory = binding.certificate_dir.clone();
+            let label = binding.name.clone();
+            let names = server_names.clone();
+            let pem = tokio::task::spawn_blocking(move || {
+                certificates::load_or_create(&directory, &label, names)
+            })
+            .await??;
+            Some(Cow::Owned(pem))
+        }
+        _ => None,
+    };
+    let quic = quic::panel_config(&node.protocol, tls.as_deref())?;
     let xhttp_h3 = node.transport.is_xhttp_h3();
     let quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) || xhttp_h3 {
         ensure!(
@@ -240,9 +266,9 @@ async fn apply(
             ),
             "protocol cannot use managed QUIC transport"
         );
-        let NodeSecurity::Tls(pem) = &node.security else {
-            anyhow::bail!("managed QUIC transport requires TLS");
-        };
+        let pem = tls
+            .as_deref()
+            .context("managed QUIC transport requires TLS")?;
         Some(if xhttp_h3 {
             proxy_core::protocol::quic::server_config(
                 pem.certificate.as_bytes(),
@@ -262,7 +288,8 @@ async fn apply(
         None
     } else {
         Some(match &node.security {
-            NodeSecurity::Tls(pem) => {
+            NodeSecurity::Tls(_) => {
+                let pem = tls.as_deref().context("managed TLS identity is missing")?;
                 Ingress::with_pem(node.transport.clone(), &pem.certificate, &pem.private_key)?
             }
             NodeSecurity::Reality {
