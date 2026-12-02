@@ -51,10 +51,7 @@ pub enum Incoming {
 impl Ingress {
     pub fn new(transport: Transport, security: &Security, base: &Path) -> Result<Self> {
         proxy_config::validate_inbound_layers(&transport, security)?;
-        let mkcp = match &transport {
-            Transport::Mkcp(settings) => Some(Arc::new(mkcp::Config::new(settings, base)?)),
-            _ => None,
-        };
+        let mkcp = mkcp_config(&transport, base)?;
         let (tls, reality) = if matches!(security, Security::Reality { .. }) {
             (
                 None,
@@ -82,7 +79,7 @@ impl Ingress {
         )?);
         Ok(Self {
             xhttp: xhttp_server(&transport)?,
-            mkcp: None,
+            mkcp: mkcp_config(&transport, Path::new("."))?,
             transport,
             tls,
             reality: None,
@@ -132,6 +129,17 @@ impl Ingress {
         self.mkcp
             .as_ref()
             .map(|config| mkcp::Listener::new(socket, config.clone()))
+    }
+
+    pub fn update_mkcp_listener(&self, previous: &Self, listener: &mut mkcp::Listener) {
+        if let (Transport::Mkcp(current), Transport::Mkcp(previous), Some(config)) =
+            (&self.transport, &previous.transport, &self.mkcp)
+        {
+            let format_changed = current.mode != previous.mode
+                || current.seed != previous.seed
+                || current.header != previous.header;
+            listener.update(config.clone(), format_changed);
+        }
     }
 
     pub async fn accept_mkcp(&self, stream: Stream) -> Result<Stream> {
@@ -199,6 +207,13 @@ impl Ingress {
                 Arc::new(CancellationToken::new()),
             )),
         }
+    }
+}
+
+fn mkcp_config(transport: &Transport, base: &Path) -> Result<Option<Arc<mkcp::Config>>> {
+    match transport {
+        Transport::Mkcp(settings) => Ok(Some(Arc::new(mkcp::Config::new(settings, base)?))),
+        _ => Ok(None),
     }
 }
 
@@ -288,10 +303,7 @@ impl Egress {
             )?)),
             _ => None,
         };
-        let mkcp = match &transport {
-            Transport::Mkcp(settings) => Some(Arc::new(mkcp::Config::new(settings, base)?)),
-            _ => None,
-        };
+        let mkcp = mkcp_config(&transport, base)?;
         Ok(Self {
             transport,
             tcp,

@@ -12,32 +12,45 @@ use super::connections::{NodeState, Shared, connection};
 
 pub(super) async fn serve(
     socket: UdpSocket,
-    states: watch::Receiver<Arc<NodeState>>,
+    mut states: watch::Receiver<Arc<NodeState>>,
     shared: Arc<Shared>,
     cancellation: CancellationToken,
 ) {
+    let mut node = states.borrow_and_update().clone();
     if let Ok(address) = socket.local_addr() {
-        log::info!("{} listening on {address} (mKCP)", states.borrow().label);
+        log::info!("{} listening on {address} (mKCP)", node.label);
     }
-    let Some(mut listener) = states
-        .borrow()
+    let Some(mut listener) = node
         .ingress
         .as_ref()
         .and_then(|ingress| ingress.mkcp_listener(socket))
     else {
         return;
     };
+    let mut watch_open = true;
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
+            biased;
             _ = cancellation.cancelled() => break,
+            changed = states.changed(), if watch_open => {
+                if changed.is_err() {
+                    watch_open = false;
+                    continue;
+                }
+                let next = states.borrow_and_update().clone();
+                if let (Some(current), Some(previous)) = (&next.ingress, &node.ingress) {
+                    current.update_mkcp_listener(previous, &mut listener);
+                }
+                node = next;
+            }
             _ = connections.join_next(), if !connections.is_empty() => {}
             accepted = listener.accept() => {
                 match accepted {
                     Ok((stream, peer)) => {
                         let Ok(permit) = shared.permits.clone().try_acquire_owned() else { continue; };
                         let Ok(handshake) = shared.handshakes.clone().try_acquire_owned() else { continue; };
-                        let node = states.borrow().clone();
+                        let node = node.clone();
                         let shared = shared.clone();
                         let cancellation = cancellation.child_token();
                         connections.spawn(async move {

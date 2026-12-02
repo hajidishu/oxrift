@@ -64,14 +64,14 @@ pub struct PanelBinding {
     pub max_user_staleness: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum SecretReference {
     Env { env: String },
     File { file: PathBuf },
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum SecretValue {
     Literal(String),

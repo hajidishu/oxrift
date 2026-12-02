@@ -115,6 +115,33 @@ impl Listener {
         }
     }
 
+    pub(super) fn update(&mut self, config: Arc<Config>, format_changed: bool) {
+        if format_changed {
+            // Sessions keep their original codec, so a wire format change needs new sessions.
+            self.tasks = JoinSet::new();
+            let mut segment = Vec::new();
+            let mut wrapped = Vec::new();
+            for ((address, conversation), _) in self.peers.drain() {
+                packet::control(
+                    &mut segment,
+                    conversation,
+                    0,
+                    0,
+                    self.config.tti.as_millis() as u32,
+                    true,
+                );
+                if let Ok(data) = self
+                    .config
+                    .format
+                    .seal(&segment, &mut wrapped, 0, conversation)
+                {
+                    let _ = self.socket.try_send_to(data, address);
+                }
+            }
+        }
+        self.config = config;
+    }
+
     pub async fn accept(&mut self) -> io::Result<(Stream, SocketAddr)> {
         let mut buffer = [0; MAX_DATAGRAM];
         loop {
