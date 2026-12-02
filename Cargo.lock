@@ -1525,6 +1525,9 @@ dependencies = [
  "bytes",
  "flate2",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "log",
  "panel-adapters",
  "proxy-config",
@@ -1532,12 +1535,14 @@ dependencies = [
  "quinn",
  "rcgen",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
  "tokio-util",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

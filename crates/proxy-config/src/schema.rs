@@ -17,12 +17,22 @@ pub struct Config {
     pub schema_version: u32,
     #[serde(default, deserialize_with = "unique_map")]
     pub config_files: BTreeMap<String, PathBuf>,
+    pub system_proxy: Option<LocalIngress>,
     #[serde(default, deserialize_with = "unique_map")]
     pub remote_configs: BTreeMap<String, RemoteConfig>,
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]
     pub logging: Logging,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalIngress {
+    #[serde(default)]
+    pub enabled: bool,
+    pub config: Option<String>,
+    pub inbound: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -85,6 +95,7 @@ pub enum SecretValue {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
+    Http,
     Socks5,
     Vless,
     Vmess,

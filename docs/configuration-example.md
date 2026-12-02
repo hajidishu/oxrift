@@ -21,6 +21,11 @@ config_files:
   personal: "./config.yaml"  # “personal”为可自定义的实例名
   # office: "./office.yaml"  # “office”为另一份配置的可自定义实例名
 
+system_proxy:
+  enabled: false  # 可选。Windows 上改为 true 后启用系统代理
+  config: personal  # 引用 config_files 下的实例名
+  inbound: local_http  # 引用下方的 HTTP 入站
+
 remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名
     interface: v2node  # 接口标识，使用 V2Node 接口时填写 v2node
@@ -40,10 +45,14 @@ remote_configs:
 
 ## `config.yaml`
 
-该文件名可以自定，修改时同步更新 `config_files` 中的路径。示例同时监听本地 SOCKS5 和一个 VLESS 节点。
+该文件名可以自定，修改时同步更新 `config_files` 中的路径。示例同时监听本地 HTTP、SOCKS5 和一个 VLESS 节点。
 
 ```yaml
 inbounds:
+  local_http:  # “local_http”为可自定义的入站名
+    protocol: http
+    listen: "127.0.0.1:7890"  # 浏览器或系统代理连接的地址
+
   local_socks:  # “local_socks”为可自定义的入站名
     protocol: socks5
     listen: "127.0.0.1:1080"  # 本地应用连接的地址

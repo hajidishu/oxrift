@@ -2,6 +2,7 @@ mod anytls;
 mod connections;
 mod datagrams;
 mod geodata;
+mod http;
 mod listeners;
 mod local;
 mod managed;
@@ -15,6 +16,7 @@ mod quic_transport;
 mod snell;
 mod socks_udp;
 mod stream_udp;
+mod system_proxy;
 mod xudp;
 
 use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
@@ -32,6 +34,7 @@ pub struct Prepared {
     shared: Arc<Shared>,
     local: Vec<local::Prepared>,
     panels: Vec<managed::Binding>,
+    system_proxy: Option<SocketAddr>,
 }
 
 pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
@@ -106,11 +109,38 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         );
     }
     validate_listeners(&local)?;
+    let system_proxy = config
+        .system_proxy
+        .filter(|selection| selection.enabled)
+        .map(|selection| {
+            let label = selection_label(&selection).context("system_proxy")?;
+            let (address, node) = local
+                .iter()
+                .flat_map(|source| &source.listeners)
+                .find(|(_, node)| node.label == label)
+                .context("system_proxy references an unknown local inbound")?;
+            ensure!(
+                node.protocol == proxy_config::Protocol::Http && address.port() > 0,
+                "system_proxy requires an HTTP inbound with a fixed port"
+            );
+            Ok::<_, anyhow::Error>(*address)
+        })
+        .transpose()?;
     Ok(Prepared {
         shared,
         local,
         panels,
+        system_proxy,
     })
+}
+
+fn selection_label(selection: &proxy_config::LocalIngress) -> Result<String> {
+    let config = selection.config.as_deref().context("config is required")?;
+    let inbound = selection
+        .inbound
+        .as_deref()
+        .context("inbound is required")?;
+    Ok(format!("config_files.{config}/{inbound}"))
 }
 
 fn validate_listeners(sources: &[local::Prepared]) -> Result<()> {
@@ -213,6 +243,7 @@ pub async fn run(prepared: Prepared) -> Result<()> {
         log::warn!("no proxy listeners or remote configurations configured");
     }
 
+    let mut system_proxy = system_proxy::apply(prepared.system_proxy)?;
     let shared = prepared.shared;
     let mut tasks = Vec::new();
     for (listener, udp, node) in bound {
@@ -238,11 +269,13 @@ pub async fn run(prepared: Prepared) -> Result<()> {
         tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
     }
     let signal = shutdown_signal().await;
+    let restore = system_proxy.restore();
     shared.shutdown.cancel();
     for task in tasks {
         let _ = task.await;
     }
     signal?;
+    restore?;
     Ok(())
 }
 

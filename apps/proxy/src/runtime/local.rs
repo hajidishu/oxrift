@@ -105,6 +105,13 @@ fn prepare_node(
         "masque requires the MASQUE protocol"
     );
     match spec.protocol {
+        Protocol::Http => ensure!(
+            spec.user_set.is_none()
+                && spec.listen.ip().is_loopback()
+                && matches!(spec.transport, Transport::Raw)
+                && matches!(spec.security, Security::None),
+            "HTTP requires a no-auth loopback TCP listener"
+        ),
         Protocol::Masque => {
             ensure!(
                 matches!(spec.transport, Transport::Raw),

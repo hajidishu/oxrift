@@ -119,6 +119,10 @@ pub async fn connection(
         Protocol::Snell => {
             super::snell::serve(&node, &shared, stream, peer, &cancellation, authenticated).await?;
         }
+        Protocol::Http => {
+            authenticated();
+            super::http::serve(stream, &node, &shared, peer, &cancellation).await?;
+        }
         Protocol::Socks5 => {
             let request = timeout(shared.handshake, socks5::request(&mut stream)).await??;
             authenticated();

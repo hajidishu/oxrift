@@ -10,6 +10,9 @@ base64.workspace = true
 bytes.workspace = true
 flate2.workspace = true
 http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 log.workspace = true
 blake3.workspace = true
 panel-adapters = { path = "../../crates/panel-adapters" }
@@ -24,3 +27,7 @@ tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(windows)'.dependencies]
+serde.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinInet"] }

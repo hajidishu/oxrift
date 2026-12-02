@@ -38,6 +38,7 @@ export default defineConfig({
         items: [
           { text: 'Linux 一键安装', link: installGuide },
           { text: '全局配置', link: '/configuration' },
+          { text: '系统代理', link: '/system-proxy' },
           { text: '完整配置示例', link: '/configuration-example' },
           { text: 'V2Node 面板接入', link: '/panels/v2node' },
         ],
@@ -55,6 +56,7 @@ export default defineConfig({
         collapsed: true,
         items: [
           { text: '通用字段', link: '/inbounds/README' },
+          { text: 'HTTP', link: '/inbounds/http' },
           ...protocols.map(([text, name]) => ({ text, link: `/inbounds/${name}` })),
         ],
       },
