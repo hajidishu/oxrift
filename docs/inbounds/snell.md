@@ -14,7 +14,8 @@ inbounds:
 
 | 字段 | 说明 |
 | --- | --- |
-| `snell.version` | 必填。填 `1`、`3`、`4` 或 `5`，与客户端一致。v1 只转发 TCP。 |
+| `snell.version` | 必填。填 `1` 到 `6`，与客户端一致。v1 和 v2 只转发 TCP。 |
 | `snell.psk` | 必填。与客户端相同的预共享密钥。 |
+| `snell.mode` | v6 必填，填 `unshaped`。v6 的 PSK 长度为 12 至 255 字节。其他版本省略。 |
 
-客户端使用原生 TCP 模式。配置 Mihomo 时关闭 `reuse` 并省略 `obfs-opts`。v5 支持原生 TCP 上的转发，QUIC Proxy 扩展暂未实现。UDP 数据报按[路由](../routing.md)选择出站。
+客户端使用原生 TCP 模式，可开启 TCP 连接复用。UDP 数据报按[路由](../routing.md)选择出站。v5 的 QUIC Proxy、v6 的 `default` 模式以及额外混淆选项暂未实现。

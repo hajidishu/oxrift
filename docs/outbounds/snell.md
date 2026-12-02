@@ -15,7 +15,8 @@ outbounds:
 
 | 字段 | 说明 |
 | --- | --- |
-| `snell.version` | 必填。填 `1`、`3`、`4` 或 `5`，与服务端一致。v1 只转发 TCP。 |
+| `snell.version` | 必填。填 `1` 到 `6`，与服务端一致。v1 和 v2 只转发 TCP。 |
 | `snell.psk` | 必填。与服务端相同的预共享密钥。 |
+| `snell.mode` | v6 必填，填 `unshaped`，并在服务端配置相同模式。其他版本省略。 |
 
-Snell 自带 TCP 传输和加密。v3、v4 和 v5 的 UDP 报文通过 TCP 承载。连接使用原生 Snell，服务端须允许关闭混淆和连接复用。
+Snell 自带 TCP 传输和加密。v3 到 v6 的 UDP 报文通过 TCP 承载。出站每次建立新的承载连接，使用原生 Snell。

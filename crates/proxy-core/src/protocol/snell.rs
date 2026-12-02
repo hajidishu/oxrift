@@ -6,6 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use proxy_config::SnellMode;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroizing;
 
@@ -15,7 +16,10 @@ use crate::{
     protocol::{Destination, address::Host, datagram::DatagramBuffer},
 };
 
-use record::{MAX_RECORD, RecordStream, Replay};
+use record::{MAX_RECORD, Replay};
+
+pub type ServerStream = record::RecordStream<Stream>;
+use record::RecordStream;
 
 #[derive(Clone)]
 struct Profile {
@@ -25,13 +29,19 @@ struct Profile {
 }
 
 impl Profile {
-    fn new(psk: String, version: u8) -> Result<Self> {
+    fn new(psk: String, version: u8, mode: Option<SnellMode>) -> Result<Self> {
         let psk = Arc::new(Zeroizing::new(psk.into_bytes()));
         ensure!(!psk.is_empty(), "Snell PSK is empty");
-        ensure!(
-            matches!(version, 1 | 3..=5),
-            "Snell version must be 1, 3, 4 or 5"
-        );
+        match (version, mode) {
+            (1..=5, None) => {}
+            (6, Some(SnellMode::Unshaped)) => {
+                ensure!(
+                    (12..=255).contains(&psk.len()),
+                    "Snell v6 PSK must contain 12 to 255 bytes"
+                );
+            }
+            _ => bail!("Snell supports versions 1 through 5 and version 6 with mode unshaped"),
+        }
         Ok(Self {
             psk,
             version,
@@ -48,37 +58,39 @@ pub enum Request {
 }
 
 impl Server {
-    pub fn new(psk: String, version: u8) -> Result<Self> {
-        let mut profile = Profile::new(psk, version)?;
+    pub fn new(psk: String, version: u8, mode: Option<SnellMode>) -> Result<Self> {
+        let mut profile = Profile::new(psk, version, mode)?;
         profile.replay = Some(Arc::new(Replay::default()));
         Ok(Self(profile))
     }
 
-    pub async fn accept(&self, stream: Stream) -> Result<(Stream, Request)> {
-        let mut stream = RecordStream::new(stream, self.0.clone());
-        ensure!(
-            stream.read_u8().await? == 1,
-            "invalid Snell request version"
-        );
-        let command = stream.read_u8().await?;
-        let id_length = usize::from(stream.read_u8().await?);
-        let mut id = [0; 255];
-        stream.read_exact(&mut id[..id_length]).await?;
-        let request = match command {
-            1 => {
-                let host = read_host(&mut stream).await?;
-                let port = stream.read_u16().await?;
-                ensure!(port != 0, "Snell target port is zero");
-                Request::Connect(Destination { host, port })
-            }
-            6 if self.0.version >= 3 => Request::Udp,
-            _ => bail!("unsupported Snell command {command}"),
-        };
-        Ok((Box::new(stream), request))
+    pub fn stream(&self, stream: Stream) -> ServerStream {
+        RecordStream::new(stream, self.0.clone())
     }
 }
 
-pub async fn respond(stream: &mut Stream, success: bool) -> Result<()> {
+impl RecordStream<Stream> {
+    pub async fn request(&mut self) -> Result<Request> {
+        ensure!(self.read_u8().await? == 1, "invalid Snell request version");
+        let command = self.read_u8().await?;
+        let id_length = usize::from(self.read_u8().await?);
+        let mut id = [0; 255];
+        self.read_exact(&mut id[..id_length]).await?;
+        self.set_reuse(command == 5);
+        match command {
+            1 | 5 => {
+                let host = read_host(self).await?;
+                let port = self.read_u16().await?;
+                ensure!(port != 0, "Snell target port is zero");
+                Ok(Request::Connect(Destination { host, port }))
+            }
+            6 if self.version() >= 3 => Ok(Request::Udp),
+            _ => bail!("unsupported Snell command {command}"),
+        }
+    }
+}
+
+pub async fn respond(stream: &mut ServerStream, success: bool) -> Result<()> {
     if success {
         stream.write_u8(0).await?;
     } else {
@@ -101,13 +113,14 @@ impl Client {
         port: u16,
         psk: String,
         version: u8,
+        mode: Option<SnellMode>,
         resolver: NodeResolver,
     ) -> Result<Self> {
         ensure!(!server.is_empty() && port != 0, "invalid Snell endpoint");
         Ok(Self {
             server,
             port,
-            profile: Profile::new(psk, version)?,
+            profile: Profile::new(psk, version, mode)?,
             resolver,
         })
     }
@@ -120,11 +133,13 @@ impl Client {
         stream.flush().await?;
         // Some servers combine the success byte with the first target payload.
         stream.expect_reply();
+        stream.set_reuse(self.profile.version == 2);
         Ok(Box::new(stream))
     }
 
     pub async fn connect(&self, target: &Destination) -> Result<Stream> {
-        let mut request = vec![1, 1, 0];
+        let command = if self.profile.version == 2 { 5 } else { 1 };
+        let mut request = vec![1, command, 0];
         let host = match &target.host {
             Host::Domain(name) => name.clone(),
             Host::Ip(ip) => ip.to_string(),
@@ -135,10 +150,13 @@ impl Client {
     }
 
     pub async fn udp(&self) -> Result<Datagrams> {
-        ensure!(self.profile.version >= 3, "Snell v1 supports TCP only");
+        ensure!(
+            self.profile.version >= 3,
+            "Snell v1 and v2 support TCP only"
+        );
         Ok(Datagrams {
             stream: self.dial(&[1, 6, 0]).await?,
-            buffer: vec![0; MAX_RECORD],
+            buffer: vec![0; max_payload(self.profile.version)],
         })
     }
 }
@@ -161,7 +179,7 @@ impl Datagrams {
         }
         record.extend(target.port.to_be_bytes());
         record.extend_from_slice(data);
-        write_packet(&mut self.stream, &record).await
+        write_packet(&mut self.stream, &record, self.buffer.len()).await
     }
 
     pub async fn receive(&mut self) -> Result<(DatagramBuffer, Destination)> {
@@ -183,8 +201,9 @@ impl Datagrams {
 pub async fn read_request(
     reader: &mut (impl AsyncRead + Unpin),
     buffer: &mut Vec<u8>,
+    max_record: usize,
 ) -> Result<(Destination, Vec<u8>)> {
-    buffer.resize(MAX_RECORD, 0);
+    buffer.resize(max_record, 0);
     let size = reader.read(buffer).await?;
     ensure!(size != 0, "Snell datagram stream closed");
     let mut record = &buffer[..size];
@@ -204,6 +223,7 @@ pub async fn write_reply(
     writer: &mut (impl AsyncWrite + Unpin),
     source: &Destination,
     data: &[u8],
+    max_record: usize,
 ) -> Result<()> {
     let Host::Ip(ip) = source.host else {
         bail!("Snell UDP reply requires a source IP");
@@ -212,12 +232,24 @@ pub async fn write_reply(
     write_ip(ip, &mut record);
     record.extend(source.port.to_be_bytes());
     record.extend_from_slice(data);
-    write_packet(writer, &record).await
+    write_packet(writer, &record, max_record).await
 }
 
-async fn write_packet(writer: &mut (impl AsyncWrite + Unpin), record: &[u8]) -> Result<()> {
+pub fn max_payload(version: u8) -> usize {
+    if version == 6 {
+        usize::from(u16::MAX)
+    } else {
+        MAX_RECORD
+    }
+}
+
+async fn write_packet(
+    writer: &mut (impl AsyncWrite + Unpin),
+    record: &[u8],
+    max_record: usize,
+) -> Result<()> {
     ensure!(
-        record.len() <= MAX_RECORD,
+        record.len() <= max_record,
         "Snell UDP payload exceeds record size"
     );
     writer.write_all(record).await?;

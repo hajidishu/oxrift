@@ -438,6 +438,7 @@ impl RouteOutbound {
                     config.port.context("port is required")?,
                     settings.psk.read(base)?,
                     settings.version,
+                    settings.mode,
                     resolver,
                 )?)))
             }

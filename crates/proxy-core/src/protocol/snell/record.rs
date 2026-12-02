@@ -105,12 +105,13 @@ impl Cipher {
     }
 }
 
-pub(super) struct RecordStream<T> {
+pub struct RecordStream<T> {
     socket: T,
     profile: Profile,
     reader: Reader,
     writer: Writer,
     expect_reply: bool,
+    reuse: bool,
 }
 
 #[derive(Default)]
@@ -123,6 +124,7 @@ struct Reader {
     plaintext: Vec<u8>,
     offset: usize,
     eof: bool,
+    logical_eof: bool,
 }
 
 #[derive(Default)]
@@ -130,6 +132,7 @@ struct Writer {
     cipher: Option<Cipher>,
     pending: Vec<u8>,
     offset: usize,
+    logical_eof: bool,
 }
 
 impl<T> RecordStream<T> {
@@ -140,8 +143,27 @@ impl<T> RecordStream<T> {
             reader: Reader::default(),
             writer: Writer::default(),
             expect_reply: false,
+            reuse: false,
         }
     }
+    pub fn version(&self) -> u8 {
+        self.profile.version
+    }
+
+    pub(super) fn set_reuse(&mut self, reuse: bool) {
+        self.reuse = reuse;
+    }
+
+    pub fn restart(&mut self) -> bool {
+        if !self.reuse || !self.reader.logical_eof || !self.writer.logical_eof {
+            return false;
+        }
+        self.reader.eof = false;
+        self.reader.logical_eof = false;
+        self.writer.logical_eof = false;
+        true
+    }
+
     pub(super) fn expect_reply(&mut self) {
         self.expect_reply = true;
     }
@@ -174,14 +196,23 @@ impl<T: AsyncRead + Unpin> RecordStream<T> {
                 if state.input[0] != 4 {
                     return Poll::Ready(Err(invalid("invalid Snell record version")));
                 }
+                if self.profile.version == 6 && state.input[1..5] != [0; 4] {
+                    return Poll::Ready(Err(invalid(
+                        "unexpected padding or reserved bytes in Snell v6",
+                    )));
+                }
                 (word(&state.input[3..5]), word(&state.input[5..7]))
             } else {
                 (0, word(&state.input[..2]))
             };
-            if padding > MAX_RECORD || payload > MAX_RECORD || (payload == 0 && padding != 0) {
+            if padding > MAX_RECORD
+                || payload > super::max_payload(self.profile.version)
+                || (payload == 0 && padding != 0)
+            {
                 return Poll::Ready(Err(invalid("invalid Snell record length")));
             }
             if payload == 0 {
+                state.logical_eof = true;
                 state.eof = true;
                 return Poll::Ready(Ok(()));
             }
@@ -293,11 +324,12 @@ impl<T: AsyncWrite + Unpin> RecordStream<T> {
         if self.profile.version >= 4 {
             let mut header = [4, 0, 0, 0, 0, 0, 0];
             let mut sample = [0];
-            if first {
+            let padded = first && self.profile.version < 6 && !data.is_empty();
+            if padded {
                 rng.fill(&mut sample)
                     .map_err(|_| invalid("Snell randomness unavailable"))?;
             }
-            let padding = if first {
+            let padding = if padded {
                 256 + usize::from(sample[0])
             } else {
                 0
@@ -311,12 +343,16 @@ impl<T: AsyncWrite + Unpin> RecordStream<T> {
                 rng.fill(&mut writer.pending[start..])
                     .map_err(|_| invalid("Snell randomness unavailable"))?;
             }
-            cipher.append(&mut writer.pending, data)?;
+            if !data.is_empty() {
+                cipher.append(&mut writer.pending, data)?;
+            }
             let (padding, encrypted) = writer.pending[start..].split_at_mut(padding);
             exchange_padding(padding, encrypted);
         } else {
             cipher.append(&mut writer.pending, &(data.len() as u16).to_be_bytes())?;
-            cipher.append(&mut writer.pending, data)?;
+            if !data.is_empty() {
+                cipher.append(&mut writer.pending, data)?;
+            }
         }
         Ok(())
     }
@@ -328,8 +364,11 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for RecordStream<T> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
+        if self.writer.logical_eof {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
         ready!(self.drain(cx))?;
-        let size = data.len().min(MAX_RECORD);
+        let size = data.len().min(super::max_payload(self.profile.version));
         if size != 0 {
             self.frame(&data[..size])?;
         }
@@ -343,7 +382,16 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for RecordStream<T> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(self.drain(cx))?;
-        Pin::new(&mut self.socket).poll_shutdown(cx)
+        if self.reuse {
+            if !self.writer.logical_eof {
+                self.frame(&[])?;
+                self.writer.logical_eof = true;
+            }
+            ready!(self.drain(cx))?;
+            Pin::new(&mut self.socket).poll_flush(cx)
+        } else {
+            Pin::new(&mut self.socket).poll_shutdown(cx)
+        }
     }
 }
 

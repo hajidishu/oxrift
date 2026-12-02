@@ -117,46 +117,7 @@ pub async fn connection(
             server.h2(stream, forward, authenticated).await?;
         }
         Protocol::Snell => {
-            let server = node
-                .snell
-                .as_ref()
-                .context("Snell listener is not configured")?;
-            let (mut stream, command) = timeout(shared.handshake, server.accept(stream)).await??;
-            authenticated();
-            match command {
-                snell::Request::Connect(destination) => {
-                    let mut target = match timeout(
-                        shared.connect,
-                        node.router.connect(&node.name, peer, &destination),
-                    )
-                    .await
-                    {
-                        Ok(Ok(target)) => target,
-                        error => {
-                            snell::respond(&mut stream, false).await?;
-                            return error
-                                .context("Snell outbound connection timeout")?
-                                .map(|_| ());
-                        }
-                    };
-                    snell::respond(&mut stream, true).await?;
-                    tokio::select! {
-                        result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
-                        _ = cancellation.cancelled() => {}
-                    }
-                }
-                snell::Request::Udp => {
-                    snell::respond(&mut stream, true).await?;
-                    let account = Arc::new(
-                        node.users
-                            .connect_exact(proxy_core::users::synthetic_uid(1), peer.ip())?,
-                    );
-                    tokio::select! {
-                        result = super::stream_udp::forward(stream, super::stream_udp::Framing::Snell, None, &node, &shared, peer, &account) => result?,
-                        _ = cancellation.cancelled() => {}
-                    }
-                }
-            }
+            super::snell::serve(&node, &shared, stream, peer, &cancellation, authenticated).await?;
         }
         Protocol::Socks5 => {
             let request = timeout(shared.handshake, socks5::request(&mut stream)).await??;

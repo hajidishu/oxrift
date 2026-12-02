@@ -137,6 +137,7 @@ fn prepare_node(
             snell = Some(proxy_core::protocol::snell::Server::new(
                 settings.psk.read(base)?,
                 settings.version,
+                settings.mode,
             )?);
             users.replace(vec![UserSpec {
                 uid: 1,

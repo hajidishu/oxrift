@@ -25,7 +25,7 @@ pub(super) enum Framing {
     Uot(Option<Destination>),
     Trojan,
     Mieru,
-    Snell,
+    Snell(usize),
 }
 
 impl Framing {
@@ -38,7 +38,7 @@ impl Framing {
             Self::Uot(fixed) => udp::read_packet(reader, fixed.as_ref()).await,
             Self::Trojan => trojan::read_packet(reader).await,
             Self::Mieru => mieru::udp::read_packet(reader).await,
-            Self::Snell => snell::read_request(reader, scratch).await,
+            Self::Snell(max_record) => snell::read_request(reader, scratch, *max_record).await,
         }
     }
 
@@ -54,7 +54,7 @@ impl Framing {
             }
             Self::Trojan => trojan::write_packet(writer, address, data).await,
             Self::Mieru => mieru::udp::write_packet(writer, address, data).await,
-            Self::Snell => snell::write_reply(writer, address, data).await,
+            Self::Snell(max_record) => snell::write_reply(writer, address, data, *max_record).await,
         }
     }
 }
@@ -113,7 +113,7 @@ pub(super) async fn forward(
                 .await?;
             peers.insert(target.clone(), packets);
             let mut prepared = link.take();
-            let requires_source_ip = matches!(framing, Framing::Snell);
+            let requires_source_ip = matches!(framing, Framing::Snell(_));
             let router = node.router.clone();
             let inbound = node.name.clone();
             let budget = shared.budget.clone();

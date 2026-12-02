@@ -160,6 +160,13 @@ pub struct MieruSettings {
 pub struct Snell {
     pub psk: SecretValue,
     pub version: u8,
+    pub mode: Option<SnellMode>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SnellMode {
+    Unshaped,
 }
 
 #[derive(Clone, Debug, Deserialize)]

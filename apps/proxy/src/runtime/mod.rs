@@ -12,6 +12,7 @@ mod multiplex;
 mod passwords;
 mod quic;
 mod quic_transport;
+mod snell;
 mod socks_udp;
 mod stream_udp;
 mod xudp;
