@@ -1,3 +1,4 @@
+mod certificate_pin;
 mod fingerprint;
 pub(crate) mod quic;
 pub(crate) mod reality;

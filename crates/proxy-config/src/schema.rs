@@ -247,6 +247,7 @@ pub enum Security {
         server_name: Option<String>,
         certificate_file: Option<PathBuf>,
         ca_file: Option<PathBuf>,
+        pinned_peer_cert_sha256: Option<crate::CertificatePin>,
         private_key: Option<SecretReference>,
         #[serde(default)]
         alpn: Vec<String>,

@@ -1,13 +1,14 @@
 use std::{fs, io::Cursor, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use proxy_config::{Fingerprint, Security, Transport};
+use proxy_config::{CertificatePin, Fingerprint, Security, Transport};
 use rustls::{ClientConfig, RootCertStore, ServerConfig, pki_types::ServerName};
 use shaped_tls::ClientConnection;
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{
+    certificate_pin::PinnedCertificate,
     fingerprint::{self, BrowserHello},
     shaped_io::TlsStream,
     switchable::{RecordSocket, Switchable},
@@ -130,13 +131,39 @@ pub(crate) fn server_config(certificate: &[u8], key: &[u8]) -> Result<ServerConf
         .with_single_cert(chain, key)?)
 }
 
-pub(crate) fn client_config(ca_file: Option<&Path>, base: &Path) -> Result<ClientConfig> {
-    Ok(ClientConfig::builder()
-        .with_root_certificates(trust_roots(ca_file, base)?)
-        .with_no_client_auth())
+pub(crate) fn client_config(
+    ca_file: Option<&Path>,
+    pin: Option<CertificatePin>,
+    base: &Path,
+) -> Result<ClientConfig> {
+    let config = ClientConfig::builder();
+    let config = match pin {
+        Some(pin) => config
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedCertificate { pin })),
+        None => config.with_root_certificates(trust_roots(ca_file, base)?),
+    };
+    Ok(config.with_no_client_auth())
 }
 
-pub(super) fn trust_roots(ca_file: Option<&Path>, base: &Path) -> Result<RootCertStore> {
+pub(super) fn shaped_client_config(
+    builder: shaped_tls::ConfigBuilder<shaped_tls::ClientConfig, shaped_tls::WantsVerifier>,
+    ca_file: Option<&Path>,
+    pin: Option<CertificatePin>,
+    base: &Path,
+) -> Result<shaped_tls::ClientConfig> {
+    let builder = match pin {
+        Some(pin) => builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(PinnedCertificate { pin })),
+        None => builder.with_root_certificates(shaped_tls::RootCertStore {
+            roots: trust_roots(ca_file, base)?.roots,
+        }),
+    };
+    Ok(builder.with_no_client_auth())
+}
+
+fn trust_roots(ca_file: Option<&Path>, base: &Path) -> Result<RootCertStore> {
     let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     if let Some(path) = ca_file {
         let pem = fs::read(base.join(path)).context("read TLS trust certificates")?;
@@ -159,6 +186,7 @@ pub(crate) fn connector(
         Security::Tls {
             server_name,
             ca_file,
+            pinned_peer_cert_sha256,
             alpn: configured,
             ..
         } => {
@@ -166,22 +194,23 @@ pub(crate) fn connector(
             let name = ServerName::try_from(server_name.as_deref().unwrap_or(server).to_owned())?;
             let mut protocols = alpn(configured, transport);
             let connector = if fingerprint == Fingerprint::Rustls {
-                let mut config = client_config(ca_file.as_deref(), base)?;
+                let mut config = client_config(ca_file.as_deref(), *pinned_peer_cert_sha256, base)?;
                 config.alpn_protocols = protocols;
                 Connector::Rustls(TlsConnector::from(Arc::new(config)))
             } else {
                 if protocols.is_empty() {
                     protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
                 }
-                let roots = shaped_tls::RootCertStore {
-                    roots: trust_roots(ca_file.as_deref(), base)?.roots,
-                };
-                let mut config = shaped_tls::ClientConfig::builder_with_provider(Arc::new(
+                let builder = shaped_tls::ClientConfig::builder_with_provider(Arc::new(
                     shaped_tls::crypto::aws_lc_rs::default_provider(),
                 ))
-                .with_safe_default_protocol_versions()?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+                .with_safe_default_protocol_versions()?;
+                let mut config = shaped_client_config(
+                    builder,
+                    ca_file.as_deref(),
+                    *pinned_peer_cert_sha256,
+                    base,
+                )?;
                 config.alpn_protocols = protocols;
                 fingerprint::configure(&mut config, fingerprint);
                 config.client_hello_customizer = Some(Arc::new(BrowserHello(fingerprint)));

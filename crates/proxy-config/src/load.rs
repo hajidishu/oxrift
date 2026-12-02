@@ -108,6 +108,17 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()> {
+    ensure!(
+        !matches!(
+            security,
+            Security::Tls {
+                ca_file: Some(_),
+                pinned_peer_cert_sha256: Some(_),
+                ..
+            }
+        ),
+        "security.ca_file and security.pinned_peer_cert_sha256 cannot be combined"
+    );
     if security.fingerprint() != Fingerprint::Rustls
         && let Security::Tls { alpn, .. } = security
     {
@@ -194,6 +205,16 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
 }
 
 pub fn validate_inbound_layers(transport: &Transport, security: &Security) -> Result<()> {
+    ensure!(
+        !matches!(
+            security,
+            Security::Tls {
+                pinned_peer_cert_sha256: Some(_),
+                ..
+            }
+        ),
+        "security.pinned_peer_cert_sha256 applies to outbounds"
+    );
     ensure!(
         security.fingerprint() == Fingerprint::Rustls,
         "security.fingerprint applies to outbounds"

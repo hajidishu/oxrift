@@ -113,6 +113,7 @@ pub(crate) fn client_config(
 ) -> Result<(ClientConfig, String)> {
     let Security::Tls {
         ca_file,
+        pinned_peer_cert_sha256,
         server_name,
         alpn: protocols,
         ..
@@ -125,12 +126,19 @@ pub(crate) fn client_config(
     let alpn = alpn(protocols, h3)?;
     let crypto = match security.fingerprint() {
         Fingerprint::Rustls => {
-            let mut crypto = tls::client_config(ca_file.as_deref(), base)?;
+            let mut crypto =
+                tls::client_config(ca_file.as_deref(), *pinned_peer_cert_sha256, base)?;
             crypto.alpn_protocols = alpn;
             Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(crypto)?)
                 as Arc<dyn quinn::crypto::ClientConfig>
         }
-        fingerprint => quic_tls::client_config(fingerprint, ca_file.as_deref(), base, alpn)?,
+        fingerprint => quic_tls::client_config(
+            fingerprint,
+            ca_file.as_deref(),
+            *pinned_peer_cert_sha256,
+            base,
+            alpn,
+        )?,
     };
     let mut config = ClientConfig::new(crypto);
     config.transport_config(transport(h3, controller, true));

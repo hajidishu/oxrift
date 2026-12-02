@@ -5,7 +5,7 @@ mod kx;
 use std::{any::Any, io::Cursor, path::Path, sync::Arc};
 
 use anyhow::Result;
-use proxy_config::Fingerprint;
+use proxy_config::{CertificatePin, Fingerprint};
 use quinn_proto::{
     ConnectError, ConnectionId, Side, TransportError, TransportErrorCode,
     crypto::{self, ExportKeyingMaterialError, HeaderKey, KeyPair, Keys, PacketKey},
@@ -18,20 +18,17 @@ use super::tls;
 pub(crate) fn client_config(
     fingerprint: Fingerprint,
     ca_file: Option<&Path>,
+    pin: Option<CertificatePin>,
     base: &Path,
     alpn: Vec<Vec<u8>>,
 ) -> Result<Arc<dyn crypto::ClientConfig>> {
-    let roots = shaped_tls::RootCertStore {
-        roots: tls::trust_roots(ca_file, base)?.roots,
-    };
     let mut provider = aws_lc_rs::default_provider();
     if fingerprint == Fingerprint::Firefox {
         provider.kx_groups.push(&kx::P521);
     }
-    let mut tls = ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_protocol_versions(&[&TLS13])?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let builder = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&TLS13])?;
+    let mut tls = tls::shaped_client_config(builder, ca_file, pin, base)?;
     tls.alpn_protocols = alpn;
     hello::configure(&mut tls, fingerprint);
     tls.client_hello_customizer = Some(Arc::new(hello::BrowserHello(fingerprint)));

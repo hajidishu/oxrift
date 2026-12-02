@@ -337,7 +337,7 @@ pub(super) fn domain_name(domain: &str) -> Result<Name> {
 
 fn tls(http: bool) -> Result<TlsConnector> {
     let mut config: ClientConfig =
-        crate::security::tls::client_config(None, std::path::Path::new("."))?;
+        crate::security::tls::client_config(None, None, std::path::Path::new("."))?;
     if http {
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     }
