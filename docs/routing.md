@@ -1,6 +1,6 @@
 # 路由
 
-路由按列表顺序检查规则，首条命中即选定出站。所有规则都未命中时，使用 `default_outbound`。在代理配置文件中省略 `routing` 时默认直连。规则和默认出站都引用同一份配置的 `outbounds` 名称。
+路由按列表顺序检查规则，首条命中即选定出站。所有规则都未命中时，使用 `default_outbound`。在代理配置文件中省略 `routing` 时默认直连。规则和默认出站都引用同一份配置中 `outbounds` 下的键。
 
 ```yaml
 outbounds:
@@ -21,8 +21,8 @@ routing:
 | --- | --- |
 | `rules` | 可选，按顺序检查列表中的规则。 |
 | `rules[].match` | 必填，填写下方[匹配条件](#匹配条件)。 |
-| `rules[].outbound` | 必填，填写命中后使用的[出站名称](outbounds/README.md)。 |
-| `default_outbound` | 需要配置路由时必填。填入[出站](outbounds/README.md)名称。 |
+| `rules[].outbound` | 必填，填写命中后使用的[出站键](outbounds/README.md)。 |
+| `default_outbound` | 需要配置路由时必填。填写默认的[出站键](outbounds/README.md)。 |
 
 ## 匹配条件
 

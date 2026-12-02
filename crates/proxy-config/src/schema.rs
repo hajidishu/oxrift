@@ -150,6 +150,8 @@ pub struct MieruSettings {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outbound {
+    /// Display name for graphical clients.
+    pub name: Option<String>,
     pub protocol: Protocol,
     pub server: Option<String>,
     pub port: Option<u16>,

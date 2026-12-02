@@ -47,11 +47,11 @@ dns:
 | `tls://dot.example.net` | DoT，默认端口 `853`。 |
 | `https://dns.example.net/dns-query` | DoH，默认端口 `443`，填写完整查询路径。 |
 
-DoT 和 DoH 使用配置中的主机名或 IP 验证证书。需要通过代理查询时，在上游地址下写 `via`，引用同一份代理配置里的出站名称。
+DoT 和 DoH 使用配置中的主机名或 IP 验证证书。需要通过代理查询时，在上游地址下写 `via`，引用同一份配置中 `outbounds` 下的键。
 
 ```yaml
 outbounds:
-  upstream_proxy:  # “upstream_proxy”为可自定义的出站名
+  upstream_proxy:  # “upstream_proxy”为可自定义的出站键
     protocol: socks5
     server: "127.0.0.1"
     port: 1081
@@ -69,7 +69,7 @@ dns:
 | 上游对象字段 | 说明 |
 | --- | --- |
 | `address` | 必填，填写上表列出的 DNS 地址。 |
-| `via` | 可选，引用同一份配置的[出站名称](outbounds/README.md)。 |
+| `via` | 可选，引用同一份配置的[出站键](outbounds/README.md)。 |
 
 ## 什么时候解析
 

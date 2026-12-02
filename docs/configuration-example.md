@@ -66,7 +66,8 @@ user_sets:
       device_limit: 2  # 可选，同时在线的不同来源 IP 数上限
 
 outbounds:
-  proxy:  # “proxy”为可自定义的出站名
+  proxy:  # “proxy”为可自定义的出站键，供路由和 DNS 引用
+    name: "香港 01 🇭🇰"  # 可选，图形客户端显示名称
     protocol: vless
     server: "upstream.example.net"  # 远程代理节点
     port: 443
