@@ -91,6 +91,11 @@ impl Selected {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn auto_route(&self) -> bool {
+        self.settings.auto_route
+    }
+
     pub fn open(self) -> Result<Active> {
         #[cfg(any(windows, target_os = "linux"))]
         {

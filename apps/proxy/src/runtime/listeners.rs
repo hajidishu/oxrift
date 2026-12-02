@@ -63,6 +63,10 @@ impl SocketKind {
 impl Bound {
     pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
         Ok(match SocketKind::for_node(node) {
+            #[cfg(target_os = "linux")]
+            SocketKind::Tcp if node.protocol == proxy_config::Protocol::Redirect => {
+                Self::Tcp(super::transparent::listen_tcp(address, false)?)
+            }
             SocketKind::Tcp => Self::Tcp(TcpListener::bind(address).await?),
             SocketKind::Masque { tcp, .. } => {
                 let server = node.masque.as_ref().expect("MASQUE listener");

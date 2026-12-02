@@ -18,6 +18,8 @@ mod snell;
 mod socks_udp;
 mod stream_udp;
 mod system_proxy;
+#[cfg(target_os = "linux")]
+mod transparent;
 mod tun;
 mod xudp;
 
@@ -38,6 +40,8 @@ pub struct Prepared {
     panels: Vec<managed::Binding>,
     system_proxy: Option<SocketAddr>,
     tun: Option<tun::Selected>,
+    #[cfg(target_os = "linux")]
+    linux_bypass: bool,
     control_egress: Option<control_egress::ControlEgress>,
 }
 
@@ -71,10 +75,27 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
             .context("limits.idle_timeout")?,
         shutdown: CancellationToken::new(),
     });
-    let protect_control = config
-        .tun
-        .as_ref()
-        .is_some_and(|selection| selection.enabled)
+    let local_configs = config
+        .config_files
+        .into_iter()
+        .map(|(name, file)| {
+            let file = base.join(file);
+            let settings = proxy_config::load_proxy(&file)
+                .with_context(|| format!("config_files.{name} ({})", file.display()))?;
+            Ok((name, file, settings))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let transparent = local_configs.iter().any(|(_, _, settings)| {
+        settings
+            .inbounds
+            .values()
+            .any(|inbound| inbound.protocol.is_transparent())
+    });
+    let protect_control = transparent
+        || config
+            .tun
+            .as_ref()
+            .is_some_and(|selection| selection.enabled)
         || config
             .system_proxy
             .as_ref()
@@ -117,11 +138,10 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         }
     }
     let mut local = Vec::new();
-    for (name, file) in config.config_files {
-        let file = base.join(file);
+    for (name, file, settings) in local_configs {
         let cache = geodata::cache_directory(path, "local", &name);
         local.push(
-            local::prepare(&name, &file, &cache, proxy.clone())
+            local::prepare(&name, &file, settings, &cache, proxy.clone())
                 .await
                 .with_context(|| format!("config_files.{name} ({})", file.display()))?,
         );
@@ -195,6 +215,8 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         local,
         panels,
         system_proxy,
+        #[cfg(target_os = "linux")]
+        linux_bypass: transparent || tun.as_ref().is_some_and(tun::Selected::auto_route),
         tun,
         control_egress,
     })
@@ -285,6 +307,11 @@ fn parse_speed(text: &str) -> Result<u32> {
 }
 
 pub async fn run(prepared: Prepared) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let _bypass = prepared.linux_bypass.then(|| {
+        use proxy_core::network::outbound::{Bypass, LINUX_BYPASS_MARK};
+        Bypass::set(LINUX_BYPASS_MARK, LINUX_BYPASS_MARK)
+    });
     let mut bound = Vec::new();
     let mut refreshes = Vec::new();
     for source in prepared.local {

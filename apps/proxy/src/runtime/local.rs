@@ -22,6 +22,7 @@ pub(super) struct Prepared {
 pub(super) async fn prepare(
     source: &str,
     path: &Path,
+    config: ProxyConfig,
     cache: &Path,
     proxy: Option<reqwest::Proxy>,
 ) -> Result<Prepared> {
@@ -32,7 +33,7 @@ pub(super) async fn prepare(
         routing,
         geodata,
         mut dns,
-    } = proxy_config::load_proxy(path)?;
+    } = config;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let (data, mut refresh) = geodata::prepare(geodata, base, cache, proxy).await?;
     let fake_ip = dns
@@ -133,6 +134,22 @@ fn prepare_node(
         "masque requires the MASQUE protocol"
     );
     match spec.protocol {
+        Protocol::Redirect => {
+            ensure!(
+                cfg!(target_os = "linux"),
+                "REDIRECT is only available on Linux"
+            );
+            ensure!(
+                address.port() != 0
+                    && spec.user_set.is_none()
+                    && spec.cipher.is_none()
+                    && spec.password.is_none()
+                    && spec.server_key.is_none()
+                    && matches!(spec.transport, Transport::Raw)
+                    && matches!(spec.security, Security::None),
+                "REDIRECT requires a fixed TCP port and raw transport",
+            );
+        }
         Protocol::Http => ensure!(
             spec.user_set.is_none()
                 && address.ip().is_loopback()

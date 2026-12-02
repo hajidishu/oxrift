@@ -2,11 +2,8 @@ use std::{collections::BTreeSet, process::Command};
 
 use anyhow::{Context, Result, ensure};
 use proxy_config::Tun;
-use proxy_core::network::outbound::Bypass;
+use proxy_core::network::outbound::LINUX_BYPASS_MARK;
 use tun_rs::AsyncDevice;
-
-const MARK: u32 = 0x4000_0000;
-const UNMARKED: &str = "0/0x40000000";
 
 pub(super) fn open(settings: &Tun) -> Result<AsyncDevice> {
     let name = std::ffi::CString::new(settings.device.as_str())?;
@@ -21,16 +18,13 @@ pub(super) fn open(settings: &Tun) -> Result<AsyncDevice> {
 
 pub(super) struct Routes {
     undo: Vec<Vec<String>>,
-    _bypass: Bypass,
 }
 
 impl Routes {
     pub(super) fn install(settings: &Tun, device: &AsyncDevice) -> Result<Self> {
         let table = (30_000u64 + u64::from(device.if_index()?)).to_string();
-        let mut routes = Self {
-            undo: Vec::new(),
-            _bypass: Bypass::set(MARK, MARK),
-        };
+        let mut routes = Self { undo: Vec::new() };
+        let unmarked = format!("0/{LINUX_BYPASS_MARK:#x}");
         for address in &settings.addresses {
             let ipv4 = address.addr().is_ipv4();
             let family = if ipv4 { "-4" } else { "-6" };
@@ -61,7 +55,7 @@ impl Routes {
                 "priority",
                 "9999",
                 "fwmark",
-                UNMARKED,
+                &unmarked,
                 "iif",
                 "lo",
                 "lookup",
@@ -70,7 +64,7 @@ impl Routes {
                 "0",
             ])?;
             routes.add(&[
-                family, "rule", "add", "priority", "10000", "fwmark", UNMARKED, "iif", "lo",
+                family, "rule", "add", "priority", "10000", "fwmark", &unmarked, "iif", "lo",
                 "lookup", &table,
             ])?;
         }

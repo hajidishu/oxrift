@@ -10,6 +10,9 @@ use tokio::net::{TcpSocket, TcpStream};
 static IPV4: AtomicU32 = AtomicU32::new(0);
 static IPV6: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(target_os = "linux")]
+pub const LINUX_BYPASS_MARK: u32 = 0x4000_0000;
+
 pub struct Bypass;
 
 impl Bypass {
@@ -33,6 +36,7 @@ impl Drop for Bypass {
 }
 
 fn route_option(target: IpAddr) -> u32 {
+    #[cfg(windows)]
     if target.is_loopback() {
         return 0;
     }
@@ -81,6 +85,11 @@ fn bypass(socket: &SockRef<'_>, target: IpAddr) -> io::Result<()> {
     let _ = socket;
 
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub fn mark_socket(socket: &SockRef<'_>, target: IpAddr) -> io::Result<()> {
+    bypass(socket, target)
 }
 
 pub async fn tcp(target: SocketAddr) -> io::Result<TcpStream> {

@@ -107,6 +107,7 @@ pub enum SecretValue {
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
     Tun,
+    Redirect,
     Http,
     Socks5,
     Vless,
@@ -121,6 +122,12 @@ pub enum Protocol {
     Masque,
     Direct,
     Reject,
+}
+
+impl Protocol {
+    pub fn is_transparent(self) -> bool {
+        self == Self::Redirect
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

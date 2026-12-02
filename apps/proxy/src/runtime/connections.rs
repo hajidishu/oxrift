@@ -119,6 +119,18 @@ pub async fn connection(
         Protocol::Snell => {
             super::snell::serve(&node, &shared, stream, peer, &cancellation, authenticated).await?;
         }
+        #[cfg(target_os = "linux")]
+        Protocol::Redirect => {
+            authenticated();
+            Box::pin(super::transparent::tcp(
+                &node,
+                &shared,
+                stream,
+                peer,
+                &cancellation,
+            ))
+            .await?;
+        }
         Protocol::Http => {
             authenticated();
             super::http::serve(stream, &node, &shared, peer, &cancellation, None).await?;

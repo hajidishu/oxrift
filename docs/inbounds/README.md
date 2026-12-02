@@ -48,6 +48,7 @@ user_sets:
 
 - [HTTP](http.md)
 - [TUN](tun.md)
+- [REDIRECT](redirect.md)
 - [SOCKS5](socks5.md)
 - [VLESS](vless.md)
 - [VMess](vmess.md)
