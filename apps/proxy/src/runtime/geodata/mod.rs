@@ -46,6 +46,7 @@ pub(super) async fn prepare(
     config: Option<proxy_config::GeoData>,
     base: &Path,
     directory: &Path,
+    proxy: Option<reqwest::Proxy>,
 ) -> Result<(Arc<GeoData>, Option<Refresh>)> {
     let data = Arc::new(GeoData::default());
     let settings = config.unwrap_or_default();
@@ -75,7 +76,7 @@ pub(super) async fn prepare(
                         .await
                         .context("create Geo cache directory")?;
                     refresh = Some(Refresh {
-                        client: download::client()?,
+                        client: download::client(proxy.clone())?,
                         assets: Vec::new(),
                         interval,
                     });

@@ -29,12 +29,13 @@ impl Geodata {
         &self,
         mut policy: Option<RoutingPolicy>,
         cache: &Path,
+        proxy: Option<reqwest::Proxy>,
     ) -> Result<(Arc<Router>, Option<Candidate>)> {
         let settings = policy.as_mut().and_then(|policy| policy.geodata.take());
         if settings == self.settings {
             return Ok((compile(policy, &self.data).await?, None));
         }
-        let (data, mut refresh) = geodata::prepare(settings.clone(), Path::new("."), cache)
+        let (data, mut refresh) = geodata::prepare(settings.clone(), Path::new("."), cache, proxy)
             .await
             .context("assigned Geo data sources")?;
 

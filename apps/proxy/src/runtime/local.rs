@@ -19,7 +19,12 @@ pub(super) struct Prepared {
     pub refresh: Option<(Arc<GeoData>, geodata::Refresh)>,
 }
 
-pub(super) async fn prepare(source: &str, path: &Path, cache: &Path) -> Result<Prepared> {
+pub(super) async fn prepare(
+    source: &str,
+    path: &Path,
+    cache: &Path,
+    proxy: Option<reqwest::Proxy>,
+) -> Result<Prepared> {
     let ProxyConfig {
         inbounds,
         outbounds,
@@ -29,7 +34,7 @@ pub(super) async fn prepare(source: &str, path: &Path, cache: &Path) -> Result<P
         mut dns,
     } = proxy_config::load_proxy(path)?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let (data, mut refresh) = geodata::prepare(geodata, base, cache).await?;
+    let (data, mut refresh) = geodata::prepare(geodata, base, cache, proxy).await?;
     let fake_ip = dns
         .as_mut()
         .and_then(|settings| settings.fake_ip.take())

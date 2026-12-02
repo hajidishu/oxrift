@@ -107,6 +107,19 @@ pub async fn tcp_any(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
     Err(last)
 }
 
+pub async fn tcp_authority(address: &str) -> io::Result<TcpStream> {
+    if let Ok(socket) = address.parse::<SocketAddr>() {
+        return tcp(socket).await;
+    }
+    let (host, port) = address
+        .rsplit_once(':')
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "target requires a port"))?;
+    let port = port
+        .parse()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+    tcp_host(host, port).await
+}
+
 pub async fn tcp_host(host: &str, port: u16) -> io::Result<TcpStream> {
     if let Ok(address) = host.parse::<IpAddr>() {
         return tcp(SocketAddr::new(address, port)).await;

@@ -36,7 +36,7 @@ impl V2Node {
         self.base.origin().ascii_serialization()
     }
 
-    pub fn new(url: &str, token: String) -> Result<Self> {
+    pub fn new(url: &str, token: String, proxy: Option<reqwest::Proxy>) -> Result<Self> {
         let base = Url::parse(url).context("invalid panel URL")?;
         let local = base.host_str().is_some_and(|host| {
             host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -53,11 +53,14 @@ impl V2Node {
             "panel URL contains authentication or extra components"
         );
         ensure!(!token.is_empty(), "panel token is empty");
-        let client = Client::builder()
+        let mut client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
-            .timeout(Duration::from_secs(10))
-            .build()?;
+            .timeout(Duration::from_secs(10));
+        if let Some(proxy) = proxy {
+            client = client.proxy(proxy);
+        }
+        let client = client.build()?;
         Ok(Self {
             base,
             token,

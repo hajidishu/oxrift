@@ -43,10 +43,14 @@ struct Options {
 }
 
 pub(in super::super) fn apply(address: Option<SocketAddr>) -> Result<Guard> {
-    let directory = env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .context("locate Windows user data directory")?
-        .join("Oxrift");
+    let Some(directory) = env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
+        ensure!(
+            address.is_none(),
+            "cannot locate the Windows user data directory"
+        );
+        return Ok(Guard(None));
+    };
+    let directory = directory.join("Oxrift");
     let path = directory.join("system-proxy.json");
     if address.is_none() && !path.try_exists()? {
         return Ok(Guard(None));

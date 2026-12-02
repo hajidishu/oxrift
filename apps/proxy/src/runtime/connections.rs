@@ -121,7 +121,7 @@ pub async fn connection(
         }
         Protocol::Http => {
             authenticated();
-            super::http::serve(stream, &node, &shared, peer, &cancellation).await?;
+            super::http::serve(stream, &node, &shared, peer, &cancellation, None).await?;
         }
         Protocol::Socks5 => {
             let request = timeout(shared.handshake, socks5::request(&mut stream)).await??;

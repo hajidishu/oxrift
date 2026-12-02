@@ -193,7 +193,7 @@ async fn serve_tcp(
                                     drop(handshake);
                                     let _carrier = carrier;
                                     log::debug!("REALITY fallback from {peer}: {reason:#}");
-                                    if let Ok(Ok(mut remote)) = timeout(shared.connect, tokio::net::TcpStream::connect(&target)).await {
+                                    if let Ok(Ok(mut remote)) = timeout(shared.connect, proxy_core::network::outbound::tcp_authority(&target)).await {
                                         tokio::select! {
                                             _ = cancellation.cancelled() => {}
                                             _ = proxy_core::relay::relay(&mut *stream, &mut remote, &shared.budget, shared.idle, None, |_, _| {}) => {}

@@ -9,6 +9,13 @@ const MARK: u32 = 0x4000_0000;
 const UNMARKED: &str = "0/0x40000000";
 
 pub(super) fn open(settings: &Tun) -> Result<AsyncDevice> {
+    let name = std::ffi::CString::new(settings.device.as_str())?;
+    // The kernel resolves the name in this process's network namespace.
+    ensure!(
+        unsafe { libc::if_nametoindex(name.as_ptr()) } == 0,
+        "TUN device {} already exists",
+        settings.device
+    );
     Ok(super::builder(settings).build_async()?)
 }
 

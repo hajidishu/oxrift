@@ -29,6 +29,7 @@ pub(super) fn open(settings: &Tun) -> Result<AsyncDevice> {
     let path = dll.to_str().context("Wintun path is not Unicode")?;
     Ok(super::builder(settings)
         .wintun_file(path.to_owned())
+        .reuse_dev(false)
         .build_async()?)
 }
 

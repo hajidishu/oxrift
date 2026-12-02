@@ -58,7 +58,10 @@ pub(crate) async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     let Some(servers) = original() else {
         return Ok(tokio::net::lookup_host((host, port)).await?.collect());
     };
-    let servers = servers.as_ref();
+    Box::pin(lookup_captured(&servers, host, port)).await
+}
+
+async fn lookup_captured(servers: &[SocketAddr], host: &str, port: u16) -> Result<Vec<SocketAddr>> {
     let lookup = |kind| async move {
         let mut request = basic_query();
         request.queries.push(Query::query(domain_name(host)?, kind));

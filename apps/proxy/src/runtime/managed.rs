@@ -32,6 +32,7 @@ use super::{
 pub struct Binding {
     pub name: String,
     pub geo_cache: PathBuf,
+    pub proxy: Option<reqwest::Proxy>,
     pub traffic_cache: PathBuf,
     pub certificate_dir: PathBuf,
     pub adapter: Arc<dyn Panel>,
@@ -188,7 +189,11 @@ async fn sync(
                     node.report_min_bytes,
                 );
                 let (router, geo_change) = geodata
-                    .prepare(node.routing.take(), &binding.geo_cache)
+                    .prepare(
+                        node.routing.take(),
+                        &binding.geo_cache,
+                        binding.proxy.clone(),
+                    )
                     .await?;
                 apply(binding, shared, accounts, last_sync, running, node, router).await?;
                 if let Some(change) = geo_change {

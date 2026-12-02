@@ -19,7 +19,7 @@ config_files:
   personal: "./config.yaml"  # “personal”为可自定义的配置实例名
 
 system_proxy:
-  enabled: true  # 可选，Windows 当前用户代理
+  enabled: false  # Windows 上可设为 true，启用当前用户代理
   config: personal  # 引用 config_files 下的实例名
   inbound: local_http  # 引用该实例中的 HTTP 入站名
 

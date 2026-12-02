@@ -1,5 +1,6 @@
 mod anytls;
 mod connections;
+mod control_egress;
 mod datagrams;
 mod geodata;
 mod http;
@@ -37,6 +38,7 @@ pub struct Prepared {
     panels: Vec<managed::Binding>,
     system_proxy: Option<SocketAddr>,
     tun: Option<tun::Selected>,
+    control_egress: Option<control_egress::ControlEgress>,
 }
 
 pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
@@ -69,6 +71,14 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
             .context("limits.idle_timeout")?,
         shutdown: CancellationToken::new(),
     });
+    let protect_control = [&config.tun, &config.system_proxy]
+        .into_iter()
+        .flatten()
+        .any(|selection| selection.enabled);
+    let control_egress = protect_control.then(control_egress::ControlEgress::new);
+    let proxy = control_egress
+        .as_ref()
+        .map(control_egress::ControlEgress::proxy);
     let mut panels = Vec::new();
     for (name, remote) in config.remote_configs {
         match remote {
@@ -79,7 +89,8 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                     .read(base)
                     .with_context(|| format!("{field}.token"))?;
                 let panel = Arc::new(
-                    V2Node::new(&binding.url, token).with_context(|| format!("{field}.url"))?,
+                    V2Node::new(&binding.url, token, proxy.clone())
+                        .with_context(|| format!("{field}.url"))?,
                 );
                 let max_staleness =
                     duration(&binding.max_user_staleness, Duration::from_secs(30 * 60))?;
@@ -92,6 +103,7 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                         certificate_dir: managed::certificate_directory(path, &name, &origin),
                         name,
                         geo_cache,
+                        proxy: proxy.clone(),
                         adapter: panel.clone(),
                         id,
                         max_staleness,
@@ -105,7 +117,7 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         let file = base.join(file);
         let cache = geodata::cache_directory(path, "local", &name);
         local.push(
-            local::prepare(&name, &file, &cache)
+            local::prepare(&name, &file, &cache, proxy.clone())
                 .await
                 .with_context(|| format!("config_files.{name} ({})", file.display()))?,
         );
@@ -169,6 +181,7 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         panels,
         system_proxy,
         tun,
+        control_egress,
     })
 }
 
@@ -292,6 +305,9 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     let mut system_proxy = system_proxy::apply(prepared.system_proxy)?;
     let shared = prepared.shared;
     let mut tasks = Vec::new();
+    if let Some(control) = prepared.control_egress {
+        tasks.push(control.start(shared.clone()).await?);
+    }
     for (listener, udp, node) in bound {
         let (_updates, state) = watch::channel(node);
         if let Some(udp) = udp {

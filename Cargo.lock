@@ -1773,6 +1773,7 @@ name = "oxrift"
 version = "0.0.2"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "base64 0.22.1",
  "blake3",
  "bytes",
@@ -1782,6 +1783,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipnet",
+ "libc",
  "log",
  "panel-adapters",
  "proxy-config",

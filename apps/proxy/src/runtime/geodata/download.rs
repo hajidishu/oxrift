@@ -117,8 +117,8 @@ impl Asset {
     }
 }
 
-pub(super) fn client() -> Result<Client> {
-    Ok(Client::builder()
+pub(super) fn client(proxy: Option<reqwest::Proxy>) -> Result<Client> {
+    let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .redirect(Policy::custom(|attempt| {
@@ -129,8 +129,11 @@ pub(super) fn client() -> Result<Client> {
             } else {
                 attempt.follow()
             }
-        }))
-        .build()?)
+        }));
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    Ok(builder.build()?)
 }
 
 fn supported(url: &Url) -> bool {

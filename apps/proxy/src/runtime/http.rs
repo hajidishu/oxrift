@@ -25,6 +25,7 @@ pub(super) async fn serve(
     shared: &Shared,
     peer: SocketAddr,
     cancellation: &CancellationToken,
+    authorization: Option<&http::HeaderValue>,
 ) -> Result<()> {
     let (tunnels, mut tunnel) = mpsc::channel(1);
     let upstreams = cancellation.child_token();
@@ -37,7 +38,26 @@ pub(super) async fn serve(
     let session = server
         .serve_connection(
             TokioIo::new(stream),
-            service_fn(|request| async {
+            service_fn(|request: Request<Incoming>| async {
+                if let Some(expected) = authorization
+                    && !request
+                        .headers()
+                        .get(header::PROXY_AUTHORIZATION)
+                        .is_some_and(|value| {
+                            aws_lc_rs::constant_time::verify_slices_are_equal(
+                                value.as_bytes(),
+                                expected.as_bytes(),
+                            )
+                            .is_ok()
+                        })
+                {
+                    let mut denied = response(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
+                    denied.headers_mut().insert(
+                        header::PROXY_AUTHENTICATE,
+                        http::HeaderValue::from_static(r#"Basic realm="Oxrift""#),
+                    );
+                    return Ok(denied);
+                }
                 Ok::<_, std::convert::Infallible>(
                     forward(request, node, shared, peer, &tunnels, &upstreams).await,
                 )
