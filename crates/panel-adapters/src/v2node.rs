@@ -1,3 +1,4 @@
+mod mkcp;
 mod routing;
 
 use std::{
@@ -85,6 +86,8 @@ impl V2Node {
                 ("routing_format", "oxrift-v1"),
                 ("dns_format", "oxrift-v1"),
                 ("geodata_format", "oxrift-v2"),
+                ("mkcp_format", "oxrift-v1"),
+                ("tuic_format", "oxrift-v1"),
             ]);
         }
         if let Some(tag) = etag {
@@ -310,6 +313,7 @@ struct NodeResponse {
     obfs: Option<String>,
     obfs_password: Option<String>,
     congestion_control: Option<String>,
+    oxrift_tuic: Option<proxy_config::Congestion>,
     zero_rtt_handshake: Option<bool>,
     #[serde(default)]
     padding_scheme: Value,
@@ -410,6 +414,10 @@ fn decode_anytls_padding(value: Value) -> Result<Option<String>> {
 
 impl NodeResponse {
     fn decode(self) -> Result<Node> {
+        ensure!(
+            self.protocol == "tuic" || self.oxrift_tuic.is_none(),
+            "oxrift_tuic requires TUIC"
+        );
         let protocol = match self.protocol.as_str() {
             "trojan" => NodeProtocol::Trojan,
             "vmess" => NodeProtocol::Vmess,
@@ -476,6 +484,11 @@ impl NodeResponse {
                     Some("new_reno" | "reno" | "newreno") => proxy_config::Congestion::NewReno,
                     Some(_) => bail!("unsupported managed TUIC congestion control"),
                 };
+                let congestion_control = match self.oxrift_tuic {
+                    Some(brutal @ proxy_config::Congestion::Brutal { .. }) => brutal,
+                    Some(_) => bail!("oxrift_tuic requires a brutal_mbps object"),
+                    None => congestion_control,
+                };
                 NodeProtocol::Tuic(proxy_config::TuicInbound {
                     congestion_control,
                     zero_rtt_handshake: self.zero_rtt_handshake.unwrap_or_default(),
@@ -540,6 +553,7 @@ impl NodeResponse {
             "udp" | "quic" if quic => Transport::Raw,
             "quic" => Transport::Quic,
             "tcp" | "raw" | "" => Transport::Raw,
+            "kcp" | "mkcp" => Transport::Mkcp(mkcp::decode(&self.network_settings)?),
             "ws" | "websocket" => Transport::Ws {
                 path: path(),
                 host: None,
@@ -618,6 +632,19 @@ impl NodeResponse {
             !matches!(transport, Transport::Quic) || matches!(security, NodeSecurity::Tls(_)),
             "managed QUIC transport requires TLS"
         );
+        if matches!(transport, Transport::Mkcp(_)) {
+            ensure!(
+                matches!(
+                    protocol,
+                    NodeProtocol::Vless { .. } | NodeProtocol::Vmess | NodeProtocol::Trojan
+                ),
+                "managed mKCP requires VLESS, VMess or Trojan"
+            );
+            ensure!(
+                !matches!(security, NodeSecurity::Reality { .. }),
+                "managed mKCP supports plain UDP or TLS"
+            );
+        }
         ensure!(
             !matches!(protocol, NodeProtocol::Anytls { .. })
                 || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::Tls(_)),

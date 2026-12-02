@@ -38,13 +38,15 @@ remote_configs:
 
 [Hysteria2](../inbounds/hysteria2.md) 从面板读取 TLS、Salamander 和上下行带宽。面板的 `up_mbps` 是服务端发送带宽，`down_mbps` 是服务端接收带宽。两项均为 `0` 时，shuv2b 会通知服务端忽略客户端带宽申报，使用 BBR。
 
-[TUIC](../inbounds/tuic.md) 从面板读取 TLS、拥塞控制和早期数据选项。面板节点的拥塞控制默认是 `cubic`。Hysteria2 的密码和 TUIC 的 UUID、密码由面板用户凭据决定。两个协议都需要放行节点的 UDP 端口。
+[TUIC](../inbounds/tuic.md) 从面板读取 TLS、拥塞控制和早期数据选项。面板节点的拥塞控制默认是 `cubic`。支持下发 Brutal 的面板可单独设定服务端的目标发送速率，对应客户端下载带宽，客户端仍使用订阅中的拥塞控制。改动对新建 QUIC 连接生效。Hysteria2 的密码和 TUIC 的 UUID、密码由面板用户凭据决定。两个协议都需要放行节点的 UDP 端口。
 
 [Mieru](../inbounds/mieru.md) 从面板读取 TCP 或 UDP、MTU 和用户提示设置。客户端使用面板数字用户 ID 作为用户名，用户 UUID 作为密码。面板节点使用单个监听端口和默认流量模式。
 
 [AnyTLS](../inbounds/anytls.md) 从面板读取 TLS 证书、私钥和填充方案。订阅中的用户 UUID 用作密码。放行节点的 TCP 端口即可承载 TCP 和 UDP 流量。
 
 [VMess](../inbounds/vmess.md) 使用面板用户的 UUID，通过 VMess AEAD 认证。[Trojan](../inbounds/trojan.md) 使用订阅中的用户 UUID 作为密码。
+
+支持下发 [mKCP](../transports/mkcp.md) 的面板可为 VLESS、VMess 和 Trojan 节点选择 `modern` 或 `legacy`。放行节点的 UDP 端口，并为客户端选择对应模式。修改模式、种子或包头后，需要重新建立 mKCP 连接。
 
 [Shadowsocks](../inbounds/shadowsocks.md) 支持经典 AEAD（`aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`）和 AEAD-2022 AES。经典 AEAD 使用订阅中的用户 UUID 作为密码，AEAD-2022 AES 使用节点密钥和用户密钥。两种模式都按用户统计流量，在同一端口监听 TCP 和 UDP。
 
