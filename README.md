@@ -31,8 +31,9 @@ curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift
 
 ## 手动运行
 
-可以从 [GitHub Releases](https://github.com/hajidishu/oxrift/releases) 下载适合系统的压缩包，也可以在仓库根目录用 Rust 1.92 或更新版本编译。
+从 v0.0.2 起，可以在 [GitHub Releases](https://github.com/hajidishu/oxrift/releases) 直接下载对应系统的可执行文件。Linux 下载后要赋予执行权限，例如 `chmod +x oxrift-linux-amd64`。Windows 使用 `oxrift-windows-amd64.exe`。项目和第三方许可证可在发布页单独下载。
 
+也可以在仓库根目录用 Rust 1.92 或更新版本编译。
 
 ```sh
 cargo build --release --locked -p oxrift
@@ -57,7 +58,7 @@ inbounds:
     listen: "127.0.0.1:1080"
 ```
 
-在配置文件所在目录运行 `oxrift run --config oxrift.yaml`。如果是从源码编译，仓库根目录下的可执行文件路径如下。
+在配置文件所在目录运行程序。例如在 Linux x86_64 上运行 `./oxrift-linux-amd64 run --config oxrift.yaml`，在 Windows PowerShell 中运行 `.\oxrift-windows-amd64.exe run --config oxrift.yaml`。如果是从源码编译，仓库根目录下的可执行文件路径如下。
 
 ```sh
 ./target/release/oxrift run --config oxrift.yaml

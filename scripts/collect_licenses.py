@@ -3,7 +3,6 @@
 import argparse
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
 from urllib.request import urlopen
@@ -29,14 +28,13 @@ UPSTREAM_NOTICES = {
 }
 
 
-def fetch_notices(destination, upstream, filenames):
-    destination.mkdir(parents=True, exist_ok=True)
+def fetch_notices(upstream, filenames):
     for filename in filenames:
         with urlopen(f"{RAW_GITHUB}/{upstream}/{filename}", timeout=30) as source:
-            (destination / filename).write_bytes(source.read())
+            yield filename, source.read()
 
 
-def collect_package(package, destination):
+def package_notices(package):
     source = Path(package["manifest_path"]).parent
     notices = {
         path for path in source.rglob("*") if path.is_file() and NOTICE_NAME.match(path.name)
@@ -45,18 +43,24 @@ def collect_package(package, destination):
         notices.add(source / package["license_file"])
 
     name, version = package["name"], package["version"]
-    folder = destination / f"{name}-{version}"
     if not notices:
         upstream = UPSTREAM_NOTICES.get((name, version))
         if upstream is None:
             raise ValueError(f"License text missing from {name} {version}")
-        fetch_notices(folder, *upstream)
+        yield from fetch_notices(*upstream)
         return
 
     for notice in sorted(notices):
-        copy = folder / notice.relative_to(source)
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(notice, copy)
+        yield notice.relative_to(source).as_posix(), notice.read_bytes()
+
+
+def write_notices(output, name, version, license_name, source, notices):
+    header = f"\n{'=' * 72}\n{name} {version}\nDeclared license: {license_name}\nSource: {source}\n"
+    output.write(header.encode("utf-8"))
+    for filename, content in notices:
+        output.write(f"\n--- {filename} ---\n\n".encode("utf-8"))
+        output.write(content)
+        output.write(b"\n")
 
 
 def main():
@@ -72,20 +76,20 @@ def main():
     ]))
     resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
     packages = sorted(metadata["packages"], key=lambda pkg: (pkg["name"], pkg["version"]))
-    index = ["Package\tVersion\tDeclared license\tSource"]
-    for package in packages:
-        if package["source"] is None or package["id"] not in resolved:
-            continue
-        collect_package(package, args.destination)
-        source = f"https://crates.io/crates/{package['name']}/{package['version']}"
-        license_name = package["license"] or package["license_file"]
-        index.append(f"{package['name']}\t{package['version']}\t{license_name}\t{source}")
+    with args.destination.open("wb") as output:
+        output.write(f"Oxrift third-party licenses ({args.target})\n".encode("utf-8"))
+        for package in packages:
+            if package["source"] is None or package["id"] not in resolved:
+                continue
+            name, version = package["name"], package["version"]
+            source = f"https://crates.io/crates/{name}/{version}"
+            license_name = package["license"] or package["license_file"]
+            write_notices(output, name, version, license_name, source, package_notices(package))
 
-    rust_upstream = f"rust-lang/rust/{args.rust_version}"
-    fetch_notices(args.destination / "rust", rust_upstream, ("LICENSE-APACHE", "LICENSE-MIT", "COPYRIGHT"))
-    rust_source = f"https://github.com/rust-lang/rust/tree/{args.rust_version}"
-    index.append(f"Rust standard library\t{args.rust_version}\tMIT OR Apache-2.0\t{rust_source}")
-    (args.destination / "index.tsv").write_text("\n".join(index) + "\n", encoding="utf-8")
+        rust_upstream = f"rust-lang/rust/{args.rust_version}"
+        rust_source = f"https://github.com/rust-lang/rust/tree/{args.rust_version}"
+        rust_notices = fetch_notices(rust_upstream, ("LICENSE-APACHE", "LICENSE-MIT", "COPYRIGHT"))
+        write_notices(output, "Rust standard library", args.rust_version, "MIT OR Apache-2.0", rust_source, rust_notices)
 
 
 if __name__ == "__main__":

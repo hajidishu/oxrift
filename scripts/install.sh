@@ -70,12 +70,12 @@ write_config() {
 [[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail '需要运行 systemd 的 Linux 系统。'
 
 case $(uname -m) in
-    x86_64) archive=oxrift-linux-amd64.tar.gz ;;
-    aarch64) archive=oxrift-linux-arm64.tar.gz ;;
+    x86_64) asset=oxrift-linux-amd64 ;;
+    aarch64) asset=oxrift-linux-arm64 ;;
     *) fail '支持 x86_64 和 aarch64。' ;;
 esac
 
-for command in curl tar sha256sum systemctl useradd runuser flock; do
+for command in curl sha256sum systemctl useradd runuser flock; do
     command -v "$command" >/dev/null || fail "缺少命令 $command。"
 done
 
@@ -101,14 +101,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
-curl -fsSL --retry 3 "$release_url/$archive" -o "$work_dir/$archive"
 curl -fsSL --retry 3 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
-expected=$(awk -v archive="$archive" '$2 == archive { print $1 }' "$work_dir/SHA256SUMS")
-[[ $expected =~ ^[0-9a-f]{64}$ ]] || fail "找不到 $archive 的 SHA-256。"
-(cd "$work_dir" && printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --status) \
-    || fail '安装包的 SHA-256 校验失败。'
-tar --no-same-owner -xzf "$work_dir/$archive" -C "$work_dir" oxrift
-[[ $("$work_dir/oxrift" --version) == "oxrift ${version#v}" ]] || fail '无法运行当前版本的二进制文件。'
+expected=$(awk -v asset="$asset" '$2 == asset { print $1 }' "$work_dir/SHA256SUMS")
+if [[ -z $expected && $version == v0.0.1 ]]; then
+    command -v tar >/dev/null || fail '安装旧版压缩包需要 tar。'
+    asset+=.tar.gz
+    expected=$(awk -v asset="$asset" '$2 == asset { print $1 }' "$work_dir/SHA256SUMS")
+fi
+[[ $expected =~ ^[0-9a-f]{64}$ ]] || fail "找不到 $asset 的 SHA-256。"
+download="$work_dir/$asset"
+curl -fsSL --retry 3 "$release_url/$asset" -o "$download"
+(cd "$work_dir" && printf '%s  %s\n' "$expected" "$asset" | sha256sum --check --status) \
+    || fail '下载文件的 SHA-256 校验失败。'
+if [[ $asset == *.tar.gz ]]; then
+    tar --no-same-owner -xzf "$download" -C "$work_dir" oxrift
+    download="$work_dir/oxrift"
+else
+    chmod u+x "$download"
+fi
+[[ $("$download" --version) == "oxrift ${version#v}" ]] || fail '无法运行当前版本的二进制文件。'
 
 config_dir=/etc/oxrift
 config="$config_dir/oxrift.yaml"
@@ -149,7 +160,7 @@ fi
 
 install -d "${binary%/*}"
 staged_binary=$(mktemp "${binary}.XXXXXXXX")
-install -m 0755 "$work_dir/oxrift" "$staged_binary"
+install -m 0755 "$download" "$staged_binary"
 runuser -u oxrift -- "$staged_binary" check --config "$config_to_check"
 if [[ -n $staged_config ]]; then
     mv -fT -- "$staged_config" "$config"
