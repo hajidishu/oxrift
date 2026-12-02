@@ -27,6 +27,7 @@ tun:
   enabled: false  # 是否启用 TUN
   config: personal  # 引用 config_files 下的实例名
   inbound: local_tun  # 引用该实例中的 TUN 入站名
+  # wintun_dll: "./drivers/wintun.dll"  # 可选，Windows 的 DLL 文件路径
 
 remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名

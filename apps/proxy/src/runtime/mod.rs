@@ -71,10 +71,14 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
             .context("limits.idle_timeout")?,
         shutdown: CancellationToken::new(),
     });
-    let protect_control = [&config.tun, &config.system_proxy]
-        .into_iter()
-        .flatten()
-        .any(|selection| selection.enabled);
+    let protect_control = config
+        .tun
+        .as_ref()
+        .is_some_and(|selection| selection.enabled)
+        || config
+            .system_proxy
+            .as_ref()
+            .is_some_and(|selection| selection.enabled);
     let control_egress = protect_control.then(control_egress::ControlEgress::new);
     let proxy = control_egress
         .as_ref()
@@ -143,7 +147,12 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         .system_proxy
         .filter(|selection| selection.enabled)
         .map(|selection| {
-            let (source, inbound) = selected_source(&local, &selection).context("system_proxy")?;
+            let (source, inbound) = selected_source(
+                &local,
+                selection.config.as_deref(),
+                selection.inbound.as_deref(),
+            )
+            .context("system_proxy")?;
             let (address, node) = source
                 .listeners
                 .iter()
@@ -160,7 +169,12 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         .tun
         .filter(|selection| selection.enabled)
         .map(|selection| {
-            let (source, inbound) = selected_source(&local, &selection).context("tun")?;
+            let (source, inbound) = selected_source(
+                &local,
+                selection.config.as_deref(),
+                selection.inbound.as_deref(),
+            )
+            .context("tun")?;
             let (_, settings) = source
                 .tunnels
                 .iter()
@@ -172,6 +186,7 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                 Arc::clone(&source.router),
                 source.fake_ip.clone(),
                 &pools,
+                selection.wintun_dll.map(|dll| base.join(dll)),
             )
         })
         .transpose()?;
@@ -187,13 +202,11 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
 
 fn selected_source<'a>(
     local: &'a [local::Prepared],
-    selection: &'a proxy_config::LocalIngress,
+    config: Option<&str>,
+    inbound: Option<&'a str>,
 ) -> Result<(&'a local::Prepared, &'a str)> {
-    let config = selection.config.as_deref().context("config is required")?;
-    let inbound = selection
-        .inbound
-        .as_deref()
-        .context("inbound is required")?;
+    let config = config.context("config is required")?;
+    let inbound = inbound.context("inbound is required")?;
     let source = local
         .iter()
         .find(|source| source.name == config)

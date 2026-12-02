@@ -19,23 +19,30 @@ pub fn load(path: &Path) -> Result<Config> {
         "unsupported schema_version in {}",
         path.display()
     );
-    for (name, selection) in [("system_proxy", &config.system_proxy), ("tun", &config.tun)] {
-        if let Some(selection) = selection.as_ref().filter(|selection| selection.enabled) {
-            let source = selection
-                .config
-                .as_deref()
-                .with_context(|| format!("{name}.config is required"))?;
+    if let Some(selection) = &config.system_proxy
+        && selection.enabled
+    {
+        validate_selection(
+            &config,
+            "system_proxy",
+            selection.config.as_deref(),
+            selection.inbound.as_deref(),
+        )?;
+    }
+    if let Some(selection) = &config.tun {
+        if let Some(dll) = &selection.wintun_dll {
             ensure!(
-                config.config_files.contains_key(source),
-                "{name}.config references unknown instance {source:?}"
+                !dll.as_os_str().is_empty(),
+                "tun.wintun_dll requires a file path"
             );
-            ensure!(
-                selection
-                    .inbound
-                    .as_deref()
-                    .is_some_and(|name| !name.is_empty()),
-                "{name}.inbound is required"
-            );
+        }
+        if selection.enabled {
+            validate_selection(
+                &config,
+                "tun",
+                selection.config.as_deref(),
+                selection.inbound.as_deref(),
+            )?;
         }
     }
     for (name, remote) in &config.remote_configs {
@@ -57,6 +64,24 @@ pub fn load(path: &Path) -> Result<Config> {
         }
     }
     Ok(config)
+}
+
+fn validate_selection(
+    config: &Config,
+    field: &str,
+    source: Option<&str>,
+    inbound: Option<&str>,
+) -> Result<()> {
+    let source = source.with_context(|| format!("{field}.config is required"))?;
+    ensure!(
+        config.config_files.contains_key(source),
+        "{field}.config references unknown instance {source:?}"
+    );
+    ensure!(
+        inbound.is_some_and(|name| !name.is_empty()),
+        "{field}.inbound is required"
+    );
+    Ok(())
 }
 
 pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {

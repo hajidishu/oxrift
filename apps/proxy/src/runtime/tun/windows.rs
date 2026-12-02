@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::{self, Path},
     ptr::null_mut,
 };
 
@@ -19,18 +20,27 @@ use windows_sys::Win32::{
     Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_INET},
 };
 
-pub(super) fn open(settings: &Tun) -> Result<AsyncDevice> {
-    let executable = std::env::current_exe()?;
-    let dll = executable.with_file_name("wintun.dll");
+pub(super) fn open(settings: &Tun, configured_dll: Option<&Path>) -> Result<AsyncDevice> {
+    let dll = match configured_dll {
+        Some(path) => path::absolute(path).context("resolve tun.wintun_dll")?,
+        None => std::env::current_exe()?.with_file_name("wintun.dll"),
+    };
+    let metadata = dll
+        .metadata()
+        .with_context(|| format!("read Wintun DLL {}", dll.display()))?;
     ensure!(
-        dll.is_file(),
-        "place the signed Wintun wintun.dll next to oxrift.exe"
+        metadata.is_file(),
+        "Wintun DLL path is not a file: {}",
+        dll.display()
     );
-    let path = dll.to_str().context("Wintun path is not Unicode")?;
-    Ok(super::builder(settings)
+    let path = dll
+        .to_str()
+        .with_context(|| format!("Wintun DLL path is not Unicode: {}", dll.display()))?;
+    super::builder(settings)
         .wintun_file(path.to_owned())
         .reuse_dev(false)
-        .build_async()?)
+        .build_async()
+        .with_context(|| format!("initialize Wintun with {}", dll.display()))
 }
 
 pub(super) struct Routes {

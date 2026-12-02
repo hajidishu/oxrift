@@ -18,7 +18,7 @@ pub struct Config {
     #[serde(default, deserialize_with = "unique_map")]
     pub config_files: BTreeMap<String, PathBuf>,
     pub system_proxy: Option<LocalIngress>,
-    pub tun: Option<LocalIngress>,
+    pub tun: Option<TunSelection>,
     #[serde(default, deserialize_with = "unique_map")]
     pub remote_configs: BTreeMap<String, RemoteConfig>,
     #[serde(default)]
@@ -34,6 +34,16 @@ pub struct LocalIngress {
     pub enabled: bool,
     pub config: Option<String>,
     pub inbound: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TunSelection {
+    #[serde(default)]
+    pub enabled: bool,
+    pub config: Option<String>,
+    pub inbound: Option<String>,
+    pub wintun_dll: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

@@ -11,7 +11,7 @@ use windows as platform;
 #[cfg(any(windows, target_os = "linux"))]
 mod forward;
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
 use proxy_config::Tun;
@@ -30,6 +30,8 @@ pub(super) struct Selected {
     fake: Option<Arc<dns::FakeIp>>,
     #[cfg(any(windows, target_os = "linux"))]
     other_pools: Vec<ipnet::IpNet>,
+    #[cfg(windows)]
+    wintun_dll: Option<PathBuf>,
 }
 
 impl Selected {
@@ -39,7 +41,10 @@ impl Selected {
         router: Arc<Router>,
         fake: Option<Arc<dns::FakeIp>>,
         pools: &[(&str, ipnet::IpNet)],
+        wintun_dll: Option<PathBuf>,
     ) -> Result<Self> {
+        #[cfg(not(windows))]
+        let _ = wintun_dll;
         #[cfg(any(windows, target_os = "linux"))]
         {
             let active = fake.as_ref().map_or_else(Vec::new, |fake| fake.ranges());
@@ -75,6 +80,8 @@ impl Selected {
                 router,
                 fake,
                 other_pools,
+                #[cfg(windows)]
+                wintun_dll,
             })
         }
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -107,9 +114,12 @@ impl Selected {
                 }
                 platform::validate_networks(&networks)?;
             }
+            #[cfg(windows)]
+            let device = platform::open(&self.settings, self.wintun_dll.as_deref());
+            #[cfg(target_os = "linux")]
+            let device = platform::open(&self.settings);
             let device = Arc::new(
-                platform::open(&self.settings)
-                    .with_context(|| format!("open TUN device {}", self.settings.device))?,
+                device.with_context(|| format!("open TUN device {}", self.settings.device))?,
             );
             let mtu = usize::from(self.settings.mtu);
             let addresses = self
