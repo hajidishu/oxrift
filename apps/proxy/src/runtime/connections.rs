@@ -11,7 +11,7 @@ use proxy_core::{
     protocol::{
         Destination,
         datagram::{DatagramLink, read_length_prefixed},
-        mux, shadowsocks, socks5, trojan, vless, vmess,
+        mux, shadowsocks, snell, socks5, trojan, vless, vmess,
     },
     relay::{self, BufferBudget},
     routing::Router,
@@ -43,6 +43,7 @@ pub struct NodeState {
     pub(super) quic: Option<super::quic::Inbound>,
     pub(super) quic_transport: Option<quinn::ServerConfig>,
     pub(super) vmess: Option<vmess::Server>,
+    pub(super) snell: Option<snell::Server>,
     pub(super) mieru: Option<super::mieru::Inbound>,
     pub(super) trojan: Option<trojan::Passwords>,
     pub(super) anytls: Option<super::anytls::InboundConfig>,
@@ -81,6 +82,7 @@ impl NodeState {
             trojan: None,
             mieru: None,
             vmess: None,
+            snell: None,
             users,
             router,
             shadowsocks: None,
@@ -104,6 +106,48 @@ pub async fn connection(
 ) -> Result<()> {
     ensure!(node.fresh(), "panel user data is stale");
     match node.protocol {
+        Protocol::Snell => {
+            let server = node
+                .snell
+                .as_ref()
+                .context("Snell listener is not configured")?;
+            let (mut stream, command) = timeout(shared.handshake, server.accept(stream)).await??;
+            authenticated();
+            match command {
+                snell::Request::Connect(destination) => {
+                    let mut target = match timeout(
+                        shared.connect,
+                        node.router.connect(&node.name, peer, &destination),
+                    )
+                    .await
+                    {
+                        Ok(Ok(target)) => target,
+                        error => {
+                            snell::respond(&mut stream, false).await?;
+                            return error
+                                .context("Snell outbound connection timeout")?
+                                .map(|_| ());
+                        }
+                    };
+                    snell::respond(&mut stream, true).await?;
+                    tokio::select! {
+                        result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+                        _ = cancellation.cancelled() => {}
+                    }
+                }
+                snell::Request::Udp => {
+                    snell::respond(&mut stream, true).await?;
+                    let account = Arc::new(
+                        node.users
+                            .connect_exact(proxy_core::users::synthetic_uid(1), peer.ip())?,
+                    );
+                    tokio::select! {
+                        result = super::stream_udp::forward(stream, super::stream_udp::Framing::Snell, None, &node, &shared, peer, &account) => result?,
+                        _ = cancellation.cancelled() => {}
+                    }
+                }
+            }
+        }
         Protocol::Socks5 => {
             let request = timeout(shared.handshake, socks5::request(&mut stream)).await??;
             authenticated();

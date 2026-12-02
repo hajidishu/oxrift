@@ -77,6 +77,7 @@ fn prepare_node(
     let mut trojan = None;
     let mut vmess = None;
     let mut mieru = None;
+    let mut snell = None;
     let mut vision = false;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
@@ -94,7 +95,33 @@ fn prepare_node(
         spec.protocol == Protocol::Mieru || spec.mieru.is_none(),
         "mieru settings require the Mieru protocol"
     );
+    ensure!(
+        spec.protocol == Protocol::Snell || spec.snell.is_none(),
+        "snell requires the Snell protocol"
+    );
     match spec.protocol {
+        Protocol::Snell => {
+            ensure!(
+                matches!(spec.transport, Transport::Raw) && matches!(spec.security, Security::None),
+                "Snell uses its native TCP transport and encryption"
+            );
+            ensure!(
+                spec.user_set.is_none(),
+                "Snell authenticates with a single PSK"
+            );
+            let settings = spec.snell.context("snell is required for Snell inbounds")?;
+            snell = Some(proxy_core::protocol::snell::Server::new(
+                settings.psk.read(base)?,
+                settings.version,
+            )?);
+            users.replace(vec![UserSpec {
+                uid: 1,
+                uuid: proxy_core::users::synthetic_uid(1),
+                flow: None,
+                speed_limit: 0,
+                device_limit: 0,
+            }])?;
+        }
         Protocol::Mieru => {
             ensure!(
                 matches!(spec.transport, Transport::Raw) && matches!(spec.security, Security::None),
@@ -289,6 +316,7 @@ fn prepare_node(
     state.anytls = anytls;
     state.trojan = trojan;
     state.vmess = vmess;
+    state.snell = snell;
     state.mieru = mieru;
     state.vless_encryption = vless_encryption;
     if let Some(settings) = &spec.multiplex {

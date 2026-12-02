@@ -51,3 +51,4 @@ routing:
 - [Shadowsocks](shadowsocks.md)
 - [Hysteria2](hysteria2.md)
 - [TUIC](tuic.md)
+- [Snell](snell.md)

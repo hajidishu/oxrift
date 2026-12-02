@@ -13,6 +13,7 @@ use crate::{
 pub enum DatagramLink {
     Direct(UdpSocket),
     Socks5(Box<socks5::Datagrams>),
+    Snell(Box<super::snell::Datagrams>),
     Mieru(Box<mieru::udp::Datagrams>),
     LengthPrefixed { stream: Stream, input: BytesMut },
     Shadowsocks(Box<shadowsocks::UdpClient>),
@@ -34,6 +35,7 @@ impl DatagramLink {
             }
             Self::Mieru(socket) => socket.send(destination, data).await?,
             Self::Socks5(socket) => socket.send(destination, data).await?,
+            Self::Snell(socket) => socket.send(destination, data).await?,
             Self::Shadowsocks(socket) => socket.send(destination, data).await?,
             Self::Quic(socket) => socket.send(destination, data).await?,
             Self::Trojan(socket) => socket.send(destination, data).await?,
@@ -48,7 +50,15 @@ impl DatagramLink {
 
     pub async fn receive_from(&mut self) -> Result<(DatagramBuffer, Option<Destination>)> {
         match self {
-            Self::Direct(socket) => Ok((receive(socket).await?, None)),
+            Self::Direct(socket) => {
+                let packet = receive(socket).await?;
+                let peer = socket.peer_addr()?;
+                let source = Destination {
+                    host: super::address::Host::Ip(peer.ip()),
+                    port: peer.port(),
+                };
+                Ok((packet, Some(source)))
+            }
             Self::LengthPrefixed { stream, input } => {
                 Ok((read_length_prefixed(stream, input).await?, None))
             }
@@ -57,6 +67,10 @@ impl DatagramLink {
                 Ok((packet.into(), Some(source)))
             }
             Self::Socks5(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet, Some(source)))
+            }
+            Self::Snell(socket) => {
                 let (packet, source) = socket.receive().await?;
                 Ok((packet, Some(source)))
             }

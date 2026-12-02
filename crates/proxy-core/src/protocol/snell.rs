@@ -1,0 +1,279 @@
+mod record;
+
+use std::{
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    sync::Arc,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroizing;
+
+use crate::{
+    Stream,
+    dns::NodeResolver,
+    protocol::{Destination, address::Host, datagram::DatagramBuffer},
+};
+
+use record::{MAX_RECORD, RecordStream, Replay};
+
+#[derive(Clone)]
+struct Profile {
+    psk: Arc<Zeroizing<Vec<u8>>>,
+    version: u8,
+    replay: Option<Arc<Replay>>,
+}
+
+impl Profile {
+    fn new(psk: String, version: u8) -> Result<Self> {
+        let psk = Arc::new(Zeroizing::new(psk.into_bytes()));
+        ensure!(!psk.is_empty(), "Snell PSK is empty");
+        ensure!(
+            matches!(version, 1 | 3..=5),
+            "Snell version must be 1, 3, 4 or 5"
+        );
+        Ok(Self {
+            psk,
+            version,
+            replay: None,
+        })
+    }
+}
+
+pub struct Server(Profile);
+
+pub enum Request {
+    Connect(Destination),
+    Udp,
+}
+
+impl Server {
+    pub fn new(psk: String, version: u8) -> Result<Self> {
+        let mut profile = Profile::new(psk, version)?;
+        profile.replay = Some(Arc::new(Replay::default()));
+        Ok(Self(profile))
+    }
+
+    pub async fn accept(&self, stream: Stream) -> Result<(Stream, Request)> {
+        let mut stream = RecordStream::new(stream, self.0.clone());
+        ensure!(
+            stream.read_u8().await? == 1,
+            "invalid Snell request version"
+        );
+        let command = stream.read_u8().await?;
+        let id_length = usize::from(stream.read_u8().await?);
+        let mut id = [0; 255];
+        stream.read_exact(&mut id[..id_length]).await?;
+        let request = match command {
+            1 => {
+                let host = read_host(&mut stream).await?;
+                let port = stream.read_u16().await?;
+                ensure!(port != 0, "Snell target port is zero");
+                Request::Connect(Destination { host, port })
+            }
+            6 if self.0.version >= 3 => Request::Udp,
+            _ => bail!("unsupported Snell command {command}"),
+        };
+        Ok((Box::new(stream), request))
+    }
+}
+
+pub async fn respond(stream: &mut Stream, success: bool) -> Result<()> {
+    if success {
+        stream.write_u8(0).await?;
+    } else {
+        stream.write_all(&[2, 1, 0]).await?;
+    }
+    stream.flush().await?;
+    Ok(())
+}
+
+pub struct Client {
+    server: String,
+    port: u16,
+    profile: Profile,
+    resolver: NodeResolver,
+}
+
+impl Client {
+    pub(crate) fn new(
+        server: String,
+        port: u16,
+        psk: String,
+        version: u8,
+        resolver: NodeResolver,
+    ) -> Result<Self> {
+        ensure!(!server.is_empty() && port != 0, "invalid Snell endpoint");
+        Ok(Self {
+            server,
+            port,
+            profile: Profile::new(psk, version)?,
+            resolver,
+        })
+    }
+
+    async fn dial(&self, request: &[u8]) -> Result<Stream> {
+        let socket = self.resolver.tcp(&self.server, self.port).await?;
+        socket.set_nodelay(true)?;
+        let mut stream = RecordStream::new(socket, self.profile.clone());
+        stream.write_all(request).await?;
+        stream.flush().await?;
+        // Some servers combine the success byte with the first target payload.
+        stream.expect_reply();
+        Ok(Box::new(stream))
+    }
+
+    pub async fn connect(&self, target: &Destination) -> Result<Stream> {
+        let mut request = vec![1, 1, 0];
+        let host = match &target.host {
+            Host::Domain(name) => name.clone(),
+            Host::Ip(ip) => ip.to_string(),
+        };
+        write_host(&host, &mut request)?;
+        request.extend(target.port.to_be_bytes());
+        self.dial(&request).await
+    }
+
+    pub async fn udp(&self) -> Result<Datagrams> {
+        ensure!(self.profile.version >= 3, "Snell v1 supports TCP only");
+        Ok(Datagrams {
+            stream: self.dial(&[1, 6, 0]).await?,
+            buffer: vec![0; MAX_RECORD],
+        })
+    }
+}
+
+pub struct Datagrams {
+    stream: Stream,
+    buffer: Vec<u8>,
+}
+
+impl Datagrams {
+    pub async fn send(&mut self, target: &Destination, data: &[u8]) -> Result<()> {
+        let mut record = Vec::with_capacity(data.len() + 20);
+        record.push(1);
+        match &target.host {
+            Host::Domain(host) => write_host(host, &mut record)?,
+            Host::Ip(ip) => {
+                record.push(0);
+                write_ip(*ip, &mut record);
+            }
+        }
+        record.extend(target.port.to_be_bytes());
+        record.extend_from_slice(data);
+        write_packet(&mut self.stream, &record).await
+    }
+
+    pub async fn receive(&mut self) -> Result<(DatagramBuffer, Destination)> {
+        let size = self.stream.read(&mut self.buffer).await?;
+        ensure!(size != 0, "Snell datagram stream closed");
+        let mut record = &self.buffer[..size];
+        let ip = read_ip(&mut record).await?;
+        let port = record.read_u16().await?;
+        Ok((
+            DatagramBuffer::copy(record),
+            Destination {
+                host: Host::Ip(ip),
+                port,
+            },
+        ))
+    }
+}
+
+pub async fn read_request(
+    reader: &mut (impl AsyncRead + Unpin),
+    buffer: &mut Vec<u8>,
+) -> Result<(Destination, Vec<u8>)> {
+    buffer.resize(MAX_RECORD, 0);
+    let size = reader.read(buffer).await?;
+    ensure!(size != 0, "Snell datagram stream closed");
+    let mut record = &buffer[..size];
+    ensure!(record.read_u8().await? == 1, "invalid Snell UDP command");
+    let length = usize::from(record.read_u8().await?);
+    let host = if length == 0 {
+        Host::Ip(read_ip(&mut record).await?)
+    } else {
+        read_name(&mut record, length).await?
+    };
+    let port = record.read_u16().await?;
+    ensure!(port > 0, "Snell UDP target port is zero");
+    Ok((Destination { host, port }, record.to_vec()))
+}
+
+pub async fn write_reply(
+    writer: &mut (impl AsyncWrite + Unpin),
+    source: &Destination,
+    data: &[u8],
+) -> Result<()> {
+    let Host::Ip(ip) = source.host else {
+        bail!("Snell UDP reply requires a source IP");
+    };
+    let mut record = Vec::with_capacity(data.len() + 19);
+    write_ip(ip, &mut record);
+    record.extend(source.port.to_be_bytes());
+    record.extend_from_slice(data);
+    write_packet(writer, &record).await
+}
+
+async fn write_packet(writer: &mut (impl AsyncWrite + Unpin), record: &[u8]) -> Result<()> {
+    ensure!(
+        record.len() <= MAX_RECORD,
+        "Snell UDP payload exceeds record size"
+    );
+    writer.write_all(record).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+fn write_ip(ip: IpAddr, buffer: &mut Vec<u8>) {
+    match ip {
+        IpAddr::V4(ip) => {
+            buffer.push(4);
+            buffer.extend(ip.octets());
+        }
+        IpAddr::V6(ip) => {
+            buffer.push(6);
+            buffer.extend(ip.octets());
+        }
+    }
+}
+
+async fn read_ip(reader: &mut (impl AsyncRead + Unpin)) -> Result<IpAddr> {
+    match reader.read_u8().await? {
+        4 => {
+            let mut ip = [0; 4];
+            reader.read_exact(&mut ip).await?;
+            Ok(Ipv4Addr::from(ip).into())
+        }
+        6 => {
+            let mut ip = [0; 16];
+            reader.read_exact(&mut ip).await?;
+            Ok(Ipv6Addr::from(ip).into())
+        }
+        _ => bail!("invalid Snell UDP address family"),
+    }
+}
+
+async fn read_host(reader: &mut (impl AsyncRead + Unpin)) -> Result<Host> {
+    let length = usize::from(reader.read_u8().await?);
+    read_name(reader, length).await
+}
+
+async fn read_name(reader: &mut (impl AsyncRead + Unpin), length: usize) -> Result<Host> {
+    ensure!(length > 0, "Snell host is empty");
+    let mut bytes = vec![0; length];
+    reader.read_exact(&mut bytes).await?;
+    let text = String::from_utf8(bytes).context("invalid Snell host encoding")?;
+    Ok(text.parse().map(Host::Ip).unwrap_or(Host::Domain(text)))
+}
+
+fn write_host(host: &str, output: &mut Vec<u8>) -> Result<()> {
+    ensure!(!host.is_empty(), "Snell host is empty");
+    output.push(
+        host.len()
+            .try_into()
+            .context("Snell hostname is too long")?,
+    );
+    output.extend_from_slice(host.as_bytes());
+    Ok(())
+}

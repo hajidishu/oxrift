@@ -11,6 +11,7 @@ rust-version = "1.92"
 aes = "0.9"
 anyhow = "1"
 arc-swap = "1.9"
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc"] }
 aws-lc-rs = "1"
 base64 = "0.22"
 blake2 = "0.10"

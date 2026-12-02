@@ -420,6 +420,7 @@ async fn apply(
         anytls,
         trojan,
         vmess,
+        snell: None,
         mieru,
         users: users.clone(),
         router,

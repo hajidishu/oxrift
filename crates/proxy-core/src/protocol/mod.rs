@@ -6,6 +6,7 @@ pub mod mieru;
 pub mod mux;
 pub mod quic;
 pub mod shadowsocks;
+pub mod snell;
 pub mod socks5;
 pub mod trojan;
 pub mod tuic;

@@ -33,6 +33,7 @@ enum RouteOutbound {
     Direct,
     Reject,
     Socks5(Box<socks5::Client>),
+    Snell(Box<crate::protocol::snell::Client>),
     Mieru(Box<mieru::Client>),
     Vless(Arc<VlessOutbound>),
     Anytls(Box<anytls::Client>),
@@ -312,6 +313,7 @@ impl RouteOutbound {
     async fn connect_tcp(&self, target: &Destination) -> Result<Stream> {
         match self {
             Self::Socks5(client) => client.connect(target).await,
+            Self::Snell(client) => client.connect(target).await,
             Self::Mieru(client) => client.connect(target).await,
             Self::Shadowsocks(client) => client.connect(target).await,
             Self::Quic(client) => client.connect(target).await,
@@ -331,6 +333,7 @@ impl RouteOutbound {
         match self {
             Self::Mieru(client) => Ok(DatagramLink::Mieru(Box::new(client.udp().await?))),
             Self::Socks5(client) => Ok(DatagramLink::Socks5(Box::new(client.udp().await?))),
+            Self::Snell(client) => Ok(DatagramLink::Snell(Box::new(client.udp().await?))),
             Self::Shadowsocks(client) => {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
@@ -390,7 +393,28 @@ impl RouteOutbound {
             config.protocol == Protocol::Mieru || config.mieru.is_none(),
             "mieru settings require the Mieru protocol"
         );
+        ensure!(
+            config.protocol == Protocol::Snell || config.snell.is_none(),
+            "snell requires the Snell protocol"
+        );
         match config.protocol {
+            Protocol::Snell => {
+                ensure!(
+                    matches!(config.transport, Transport::Raw)
+                        && matches!(config.security, Security::None),
+                    "Snell uses its native TCP transport and encryption"
+                );
+                let settings = config
+                    .snell
+                    .context("snell is required for Snell outbounds")?;
+                Ok(Self::Snell(Box::new(crate::protocol::snell::Client::new(
+                    config.server.context("server is required")?,
+                    config.port.context("port is required")?,
+                    settings.psk.read(base)?,
+                    settings.version,
+                    resolver,
+                )?)))
+            }
             Protocol::Direct => Ok(Self::Direct),
             Protocol::Reject => Ok(Self::Reject),
             Protocol::Mieru => {

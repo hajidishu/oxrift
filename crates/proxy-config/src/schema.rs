@@ -90,6 +90,7 @@ pub enum Protocol {
     Tuic,
     Anytls,
     Mieru,
+    Snell,
     Direct,
     Reject,
 }
@@ -107,6 +108,7 @@ pub struct Inbound {
     pub hysteria2: Option<Hysteria2Inbound>,
     pub tuic: Option<TuicInbound>,
     pub anytls: Option<AnyTlsInbound>,
+    pub snell: Option<Snell>,
     pub mieru: Option<MieruInbound>,
     pub multiplex: Option<MultiplexInbound>,
     #[serde(default)]
@@ -149,6 +151,13 @@ pub struct MieruSettings {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Snell {
+    pub psk: SecretValue,
+    pub version: u8,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Outbound {
     /// Display name for graphical clients.
     pub name: Option<String>,
@@ -160,6 +169,7 @@ pub struct Outbound {
     pub hysteria2: Option<Hysteria2Outbound>,
     pub tuic: Option<TuicOutbound>,
     pub mieru: Option<MieruSettings>,
+    pub snell: Option<Snell>,
     pub flow: Option<VlessFlow>,
     pub packet_encoding: Option<VlessPacketEncoding>,
     pub multiplex: Option<MultiplexOutbound>,

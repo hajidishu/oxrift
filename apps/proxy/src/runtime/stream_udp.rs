@@ -7,7 +7,7 @@ use proxy_core::{
         Destination,
         anytls::udp,
         datagram::{DatagramBuffer, DatagramLink},
-        mieru, trojan,
+        mieru, snell, trojan,
     },
     relay::Flow,
     users::Session,
@@ -25,14 +25,20 @@ pub(super) enum Framing {
     Uot(Option<Destination>),
     Trojan,
     Mieru,
+    Snell,
 }
 
 impl Framing {
-    async fn read(&self, reader: &mut (impl AsyncRead + Unpin)) -> Result<(Destination, Vec<u8>)> {
+    async fn read(
+        &self,
+        reader: &mut (impl AsyncRead + Unpin),
+        scratch: &mut Vec<u8>,
+    ) -> Result<(Destination, Vec<u8>)> {
         match self {
             Self::Uot(fixed) => udp::read_packet(reader, fixed.as_ref()).await,
             Self::Trojan => trojan::read_packet(reader).await,
             Self::Mieru => mieru::udp::read_packet(reader).await,
+            Self::Snell => snell::read_request(reader, scratch).await,
         }
     }
 
@@ -48,6 +54,7 @@ impl Framing {
             }
             Self::Trojan => trojan::write_packet(writer, address, data).await,
             Self::Mieru => mieru::udp::write_packet(writer, address, data).await,
+            Self::Snell => snell::write_reply(writer, address, data).await,
         }
     }
 }
@@ -70,9 +77,11 @@ pub(super) async fn forward(
     let (send, mut replies) = mpsc::channel::<(Destination, Packet)>(16);
     let pull = async {
         let mut jobs = JoinSet::new();
+        let mut scratch = Vec::new();
         let mut peers = HashMap::<Destination, mpsc::Sender<Packet>>::new();
         loop {
-            let (target, data) = timeout(shared.idle, framing.read(&mut reader)).await??;
+            let (target, data) =
+                timeout(shared.idle, framing.read(&mut reader, &mut scratch)).await??;
             if let Some(rate) = account.rate() {
                 rate.wait(data.len()).await;
             }
@@ -104,6 +113,7 @@ pub(super) async fn forward(
                 .await?;
             peers.insert(target.clone(), packets);
             let mut prepared = link.take();
+            let requires_source_ip = matches!(framing, Framing::Snell);
             let router = node.router.clone();
             let inbound = node.name.clone();
             let budget = shared.budget.clone();
@@ -125,10 +135,15 @@ pub(super) async fn forward(
                             link.send(&target, &packet.data).await?;
                             account.count(Flow::Upload, packet.data.len());
                         }
-                        data = timeout(idle, link.receive()) => {
-                            let data = data??;
+                        data = timeout(idle, link.receive_from()) => {
+                            let (data, source) = data??;
+                            let mut source = source.unwrap_or_else(|| target.clone());
+                            if requires_source_ip && matches!(source.host, proxy_core::protocol::address::Host::Domain(_)) {
+                                let address = timeout(connect, router.resolver().udp_address(&source)).await??;
+                                source.host = proxy_core::protocol::address::Host::Ip(address.ip());
+                            }
                             let Ok(permit) = budget.try_packet(data.len()) else { continue; };
-                            send.send((target.clone(), Packet { data, _permit: permit })).await?;
+                            send.send((source, Packet { data, _permit: permit })).await?;
                         }
                     }
                 }

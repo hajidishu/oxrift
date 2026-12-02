@@ -13,6 +13,7 @@ const protocols = [
   ['Shadowsocks', 'shadowsocks'],
   ['Hysteria2', 'hysteria2'],
   ['TUIC', 'tuic'],
+  ['Snell', 'snell'],
 ] as const
 
 export default defineConfig({
