@@ -66,4 +66,5 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 ## Git and local testing
 
 - Commit each verified implementation step separately.
+- Publish one standalone release asset named licenses containing the Oxrift license and the deduplicated third-party notices for all release targets. Include it in SHA256SUMS.
 - Keep test scripts, fixtures, test reports, logs, credentials, and generated keys in ignored local paths or outside the worktree. Stage only files intended for publication.

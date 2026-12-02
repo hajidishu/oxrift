@@ -1,4 +1,4 @@
-"""Collect the notices shipped with a release binary's Rust dependencies."""
+"""Collect the Oxrift license and dependency notices for all release binaries."""
 
 import argparse
 import json
@@ -63,24 +63,34 @@ def write_notices(output, name, version, license_name, source, notices):
         output.write(b"\n")
 
 
+def release_packages(targets, repository):
+    packages = {}
+    for target in targets:
+        metadata = json.loads(subprocess.check_output([
+            "cargo", "metadata", "--locked", "--format-version", "1",
+            "--filter-platform", target,
+        ], cwd=repository))
+        resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
+        for package in metadata["packages"]:
+            if package["source"] is not None and package["id"] in resolved:
+                packages[package["id"]] = package
+    return sorted(packages.values(), key=lambda pkg: (pkg["name"], pkg["version"], pkg["source"]))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rust_version")
-    parser.add_argument("target")
     parser.add_argument("destination", type=Path)
+    parser.add_argument("targets", nargs="+")
     args = parser.parse_args()
 
-    metadata = json.loads(subprocess.check_output([
-        "cargo", "metadata", "--locked", "--format-version", "1",
-        "--filter-platform", args.target,
-    ]))
-    resolved = {node["id"] for node in metadata["resolve"]["nodes"]}
-    packages = sorted(metadata["packages"], key=lambda pkg: (pkg["name"], pkg["version"]))
+    repository = Path(__file__).resolve().parents[1]
+    packages = release_packages(args.targets, repository)
     with args.destination.open("wb") as output:
-        output.write(f"Oxrift third-party licenses ({args.target})\n".encode("utf-8"))
+        output.write(b"Oxrift license\n\n")
+        output.write((repository / "LICENSE").read_bytes())
+        output.write(f"\n\nThird-party notices for {', '.join(args.targets)}\n".encode("utf-8"))
         for package in packages:
-            if package["source"] is None or package["id"] not in resolved:
-                continue
             name, version = package["name"], package["version"]
             source = package["source"]
             if source.startswith("git+"):
