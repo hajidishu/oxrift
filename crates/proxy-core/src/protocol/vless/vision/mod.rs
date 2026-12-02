@@ -128,6 +128,31 @@ pub fn wrap(stream: Stream, uuid: Uuid, client: bool, tcp: bool) -> Result<Strea
     }))
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn supports_splice(stream: &dyn Any) -> bool {
+    stream
+        .downcast_ref::<Vision>()
+        .is_some_and(|vision| vision.tcp && (&*vision.stream as &dyn Any).is::<Switchable>())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn splice_socket(
+    stream: &mut dyn Any,
+    reading: bool,
+) -> Option<&mut tokio::net::TcpStream> {
+    let vision = stream.downcast_mut::<Vision>()?;
+    let direct = if reading {
+        vision.response.is_none() && matches!(vision.reading, ReadMode::Direct)
+    } else {
+        matches!(vision.writing, WriteMode::Direct)
+    };
+    if direct {
+        vision.stream.splice_socket(reading)
+    } else {
+        None
+    }
+}
+
 impl AsyncRead for Vision {
     fn poll_read(
         self: Pin<&mut Self>,

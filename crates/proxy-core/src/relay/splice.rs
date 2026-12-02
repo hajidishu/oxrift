@@ -9,9 +9,11 @@ use std::{
 
 use tokio::{io::Interest, net::TcpStream, sync::OwnedSemaphorePermit};
 
-use crate::transport::ProxyIo;
+use crate::{protocol::vless::vision, transport::ProxyIo};
 
 use super::{BufferBudget, CHUNK, Direction, Flow, Prefixed, Queued, drive};
+
+const START_AFTER: usize = 4 * CHUNK;
 
 pub(super) async fn relay(
     inbound: &mut dyn ProxyIo,
@@ -32,6 +34,7 @@ pub(super) async fn relay(
 pub(super) fn eligible(stream: &dyn ProxyIo) -> bool {
     let stream = stream as &dyn Any;
     stream.is::<TcpStream>()
+        || vision::supports_splice(stream)
         || stream
             .downcast_ref::<Prefixed>()
             .is_some_and(|prefix| (&*prefix.stream as &dyn Any).is::<TcpStream>())
@@ -46,11 +49,16 @@ fn socket(stream: &mut dyn ProxyIo, reading: bool) -> Option<&mut TcpStream> {
         }
         return (&mut *prefixed.stream as &mut dyn Any).downcast_mut::<TcpStream>();
     }
-    stream.downcast_mut::<TcpStream>()
+    if stream.is::<TcpStream>() {
+        stream.downcast_mut::<TcpStream>()
+    } else {
+        vision::splice_socket(stream, reading)
+    }
 }
 
 struct Transfer {
     fallback: Direction,
+    buffered_remaining: usize,
     pipe: Option<Pipe>,
     disabled: bool,
 }
@@ -59,6 +67,7 @@ impl Transfer {
     fn new(budget: &BufferBudget) -> Self {
         Self {
             fallback: Direction::new(budget),
+            buffered_remaining: START_AFTER,
             pipe: None,
             disabled: false,
         }
@@ -71,7 +80,11 @@ impl Transfer {
         destination: &mut dyn ProxyIo,
         budget: &BufferBudget,
     ) -> Poll<io::Result<usize>> {
-        if !self.disabled && self.fallback.queued.is_none() && !self.fallback.eof {
+        if !self.disabled
+            && self.buffered_remaining == 0
+            && self.fallback.queued.is_none()
+            && !self.fallback.eof
+        {
             if self.fallback.needs_flush {
                 ready!(Pin::new(&mut *destination).poll_flush(cx))?;
                 self.fallback.needs_flush = false;
@@ -99,7 +112,13 @@ impl Transfer {
                 }
             }
         }
-        self.fallback.poll(cx, source, destination, None)
+        let result = self.fallback.poll(cx, source, destination, None);
+        if self.buffered_remaining != 0
+            && let Poll::Ready(Ok(bytes)) = result
+        {
+            self.buffered_remaining = self.buffered_remaining.saturating_sub(bytes);
+        }
+        result
     }
 }
 
@@ -119,12 +138,10 @@ struct Pipe {
 
 impl Pipe {
     fn new(budget: &BufferBudget) -> Option<Self> {
-        let slot = budget
-            .splice_slots
-            .as_ref()?
-            .clone()
-            .try_acquire_owned()
-            .ok()?;
+        let slots = budget.splice_slots.as_ref()?;
+        if slots.available_permits() == 0 {
+            return None;
+        }
         let mut descriptors = [-1; 2];
         // pipe2 returns two owned descriptors only on success.
         if unsafe { libc::pipe2(descriptors.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0
@@ -136,6 +153,8 @@ impl Pipe {
         unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETPIPE_SZ, CHUNK as libc::c_int) };
         let capacity =
             usize::try_from(unsafe { libc::fcntl(input.as_raw_fd(), libc::F_GETPIPE_SZ) }).ok()?;
+        let units = capacity.div_ceil(CHUNK).max(1) as u32;
+        let slot = slots.clone().try_acquire_many_owned(units).ok()?;
         let permit = budget.try_packet(capacity).ok()?;
         Some(Self {
             input,

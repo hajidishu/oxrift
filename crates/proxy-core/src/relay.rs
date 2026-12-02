@@ -43,7 +43,12 @@ impl BufferBudget {
         #[cfg(target_os = "linux")]
         {
             Self {
-                splice_slots: enabled.then(|| Arc::new(Semaphore::new(512))),
+                splice_slots: enabled.then(|| {
+                    // Keep at least half the shared budget available to buffered relays.
+                    Arc::new(Semaphore::new(
+                        (self.permits.available_permits() / 2).min(512),
+                    ))
+                }),
                 ..self
             }
         }

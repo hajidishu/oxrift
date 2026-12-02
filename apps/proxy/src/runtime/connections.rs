@@ -365,7 +365,7 @@ pub async fn connection(
                         stream = vless::vision::wrap(stream, request.user, false, true)?;
                     }
                     tokio::select! {
-                        result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |flow, count| session.count(flow, count)) => result?,
+                        result = relay::relay_streams(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |flow, count| session.count(flow, count)) => result?,
                         _ = session.cancel().cancelled() => {}
                         _ = cancellation.cancelled() => {}
                     }

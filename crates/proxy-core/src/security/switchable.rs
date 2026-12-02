@@ -203,6 +203,11 @@ pub(crate) trait DirectIo: ProxyIo {
     fn poll_raw_flush(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>;
     fn poll_raw_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>>;
     fn at_record_boundary(&mut self) -> bool;
+
+    #[cfg(target_os = "linux")]
+    fn splice_socket(&mut self, _reading: bool) -> Option<&mut TcpStream> {
+        None
+    }
 }
 
 impl Switchable {
@@ -251,6 +256,14 @@ impl DirectIo for Switchable {
 
     fn at_record_boundary(&mut self) -> bool {
         self.tls.socket().at_boundary()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn splice_socket(&mut self, reading: bool) -> Option<&mut TcpStream> {
+        if reading && !self.read_direct {
+            return None;
+        }
+        Some(&mut self.tls.socket().socket)
     }
 
     fn poll_raw_write(&mut self, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {

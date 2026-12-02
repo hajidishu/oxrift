@@ -63,7 +63,7 @@ remote_configs:
 
 ## TCP 转发
 
-`relay.splice` 适用于两端都是原始 TCP 套接字的 REDIRECT、TPROXY、SOCKS5 和 HTTP CONNECT 转发。零拷贝管道使用转发缓冲预算。资源不足、需要协议处理或限速的会话使用普通缓冲转发。
+`relay.splice` 适用于两端都是原始 TCP 套接字的 REDIRECT、TPROXY、SOCKS5 和 HTTP CONNECT 转发。RAW + TLS/REALITY 的 VLESS Vision 在对应方向完成切换并排空已读取的数据后，也可在原始 TCP 套接字之间使用。每个方向先缓冲转发 32 KiB，再尝试创建管道。零拷贝管道使用转发缓冲预算。资源不足、需要协议处理或限速的会话使用普通缓冲转发。
 
 ## 检查与启动
 
