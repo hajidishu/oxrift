@@ -244,7 +244,8 @@ fn validate_listeners(sources: &[local::Prepared]) -> Result<()> {
         }
         let (tcp, udp) = match listeners::SocketKind::for_node(node) {
             listeners::SocketKind::Tcp => (true, node.shadowsocks.is_some()),
-            listeners::SocketKind::Masque { tcp, udp } => (tcp, udp),
+            listeners::SocketKind::Masque { tcp, udp }
+            | listeners::SocketKind::Tproxy { tcp, udp } => (tcp, udp),
             _ => (false, true),
         };
         for (enabled, network) in [(tcp, "TCP"), (udp, "UDP")] {

@@ -133,11 +133,16 @@ fn prepare_node(
         spec.protocol == Protocol::Masque || spec.masque.is_none(),
         "masque requires the MASQUE protocol"
     );
+    ensure!(
+        spec.protocol == Protocol::Tproxy || spec.tproxy.is_none(),
+        "tproxy settings require the TPROXY protocol"
+    );
+    let mut tproxy = None;
     match spec.protocol {
-        Protocol::Redirect => {
+        Protocol::Redirect | Protocol::Tproxy => {
             ensure!(
                 cfg!(target_os = "linux"),
-                "REDIRECT is only available on Linux"
+                "transparent inbounds are only available on Linux"
             );
             ensure!(
                 address.port() != 0
@@ -147,8 +152,19 @@ fn prepare_node(
                     && spec.server_key.is_none()
                     && matches!(spec.transport, Transport::Raw)
                     && matches!(spec.security, Security::None),
-                "REDIRECT requires a fixed TCP port and raw transport",
+                "transparent inbounds require a fixed port and raw transport",
             );
+            if spec.protocol == Protocol::Tproxy {
+                let settings = spec.tproxy.unwrap_or_default();
+                ensure!(
+                    !settings.network.is_empty()
+                        && settings.network.len() <= 2
+                        && (settings.network.len() == 1
+                            || settings.network[0] != settings.network[1]),
+                    "tproxy.network requires tcp, udp, or both",
+                );
+                tproxy = Some((address, settings));
+            }
         }
         Protocol::Http => ensure!(
             spec.user_set.is_none()
@@ -395,6 +411,7 @@ fn prepare_node(
     };
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
     state.shadowsocks = shadowsocks;
+    state.tproxy = tproxy;
     state.quic = quic;
     state.quic_transport = quic_transport;
     state.anytls = anytls;

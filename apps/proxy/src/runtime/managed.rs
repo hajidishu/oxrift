@@ -419,6 +419,7 @@ async fn apply(
         name: binding.name.clone(),
         label: binding.name.clone(),
         protocol,
+        tproxy: None,
         ingress,
         quic,
         quic_transport,

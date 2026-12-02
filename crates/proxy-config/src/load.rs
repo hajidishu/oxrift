@@ -107,6 +107,7 @@ impl ProxyConfig {
                             && inbound.decryption.is_none()
                             && inbound.hysteria2.is_none()
                             && inbound.tuic.is_none()
+                            && inbound.tproxy.is_none()
                             && inbound.anytls.is_none()
                             && inbound.snell.is_none()
                             && inbound.masque.is_none()

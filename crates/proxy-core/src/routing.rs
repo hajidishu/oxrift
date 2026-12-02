@@ -476,7 +476,7 @@ impl RouteOutbound {
                     resolver,
                 )?)))
             }
-            Protocol::Http | Protocol::Tun | Protocol::Redirect => {
+            Protocol::Http | Protocol::Tun | Protocol::Redirect | Protocol::Tproxy => {
                 bail!("protocol is only supported for inbounds")
             }
             Protocol::Direct => Ok(Self::Direct),

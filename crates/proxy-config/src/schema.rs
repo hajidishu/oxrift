@@ -108,6 +108,7 @@ pub enum SecretValue {
 pub enum Protocol {
     Tun,
     Redirect,
+    Tproxy,
     Http,
     Socks5,
     Vless,
@@ -126,7 +127,7 @@ pub enum Protocol {
 
 impl Protocol {
     pub fn is_transparent(self) -> bool {
-        self == Self::Redirect
+        matches!(self, Self::Redirect | Self::Tproxy)
     }
 }
 
@@ -136,6 +137,7 @@ pub struct Inbound {
     pub protocol: Protocol,
     pub listen: Option<SocketAddr>,
     pub tun: Option<crate::Tun>,
+    pub tproxy: Option<TproxyInbound>,
     pub user_set: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,
@@ -152,6 +154,27 @@ pub struct Inbound {
     pub transport: Transport,
     #[serde(default)]
     pub security: Security,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TproxyInbound {
+    pub network: Vec<TproxyNetwork>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TproxyNetwork {
+    Tcp,
+    Udp,
+}
+
+impl Default for TproxyInbound {
+    fn default() -> Self {
+        Self {
+            network: vec![TproxyNetwork::Tcp, TproxyNetwork::Udp],
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

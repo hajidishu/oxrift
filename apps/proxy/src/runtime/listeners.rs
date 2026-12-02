@@ -17,6 +17,11 @@ pub(super) enum Bound {
     Tcp(TcpListener),
     MieruUdp(UdpSocket),
     Mkcp(UdpSocket),
+    #[cfg(target_os = "linux")]
+    Tproxy {
+        tcp: Option<TcpListener>,
+        udp: Option<UdpSocket>,
+    },
     Quic(quinn::Endpoint),
     Masque {
         tcp: Option<TcpListener>,
@@ -31,11 +36,17 @@ pub(super) enum SocketKind {
     Mkcp,
     Quic,
     Masque { tcp: bool, udp: bool },
+    Tproxy { tcp: bool, udp: bool },
 }
 
 impl SocketKind {
     pub fn for_node(node: &NodeState) -> Self {
-        if let Some(masque) = &node.masque {
+        if let Some((_, config)) = &node.tproxy {
+            Self::Tproxy {
+                tcp: config.network.contains(&proxy_config::TproxyNetwork::Tcp),
+                udp: config.network.contains(&proxy_config::TproxyNetwork::Udp),
+            }
+        } else if let Some(masque) = &node.masque {
             Self::Masque {
                 tcp: masque.http2,
                 udp: masque.http3.is_some(),
@@ -88,6 +99,17 @@ impl Bound {
                     .transpose()?;
                 Self::Masque { tcp, udp }
             }
+            #[cfg(target_os = "linux")]
+            SocketKind::Tproxy { tcp, udp } => Self::Tproxy {
+                tcp: tcp
+                    .then(|| super::transparent::listen_tcp(address, true))
+                    .transpose()?,
+                udp: udp
+                    .then(|| super::transparent::listen_udp(address))
+                    .transpose()?,
+            },
+            #[cfg(not(target_os = "linux"))]
+            SocketKind::Tproxy { .. } => anyhow::bail!("TPROXY requires Linux"),
             SocketKind::Mkcp => Self::Mkcp(UdpSocket::bind(address).await?),
             SocketKind::MieruUdp => Self::MieruUdp(UdpSocket::bind(address).await?),
             SocketKind::Quic => Self::Quic(match &node.quic {
@@ -104,6 +126,8 @@ impl Bound {
             Self::Tcp(_) | Self::MieruUdp(_) | Self::Mkcp(_) => None,
             Self::Quic(endpoint) => Some(endpoint.clone()),
             Self::Masque { udp, .. } => udp.clone(),
+            #[cfg(target_os = "linux")]
+            Self::Tproxy { .. } => None,
         }
     }
 
@@ -131,6 +155,31 @@ impl Bound {
                                 cancellation.clone(),
                             )
                             .await;
+                        }
+                    },
+                );
+            }
+            #[cfg(target_os = "linux")]
+            Self::Tproxy { tcp, udp } => {
+                let node = state.borrow().clone();
+                tokio::join!(
+                    async {
+                        if let Some(socket) = tcp {
+                            serve_tcp(socket, state, Arc::clone(&shared), cancellation.clone())
+                                .await;
+                        }
+                    },
+                    async {
+                        if let Some(socket) = udp
+                            && let Err(error) = super::transparent::serve_udp(
+                                socket,
+                                node,
+                                Arc::clone(&shared),
+                                cancellation.clone(),
+                            )
+                            .await
+                        {
+                            log::warn!("TPROXY UDP listener stopped: {error:#}");
                         }
                     },
                 );

@@ -59,6 +59,7 @@ export default defineConfig({
           { text: 'HTTP', link: '/inbounds/http' },
           { text: 'TUN', link: '/inbounds/tun' },
           { text: 'REDIRECT', link: '/inbounds/redirect' },
+          { text: 'TPROXY', link: '/inbounds/tproxy' },
           ...protocols.map(([text, name]) => ({ text, link: `/inbounds/${name}` })),
         ],
       },

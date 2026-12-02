@@ -16,7 +16,7 @@ inbounds:
 
 示例只接管网页 TCP 流量。把 `lan0` 换成实际的局域网接口名。Oxrift 的出站套接字使用 `0x40000000` 标记，出口规则应放行这类流量。
 
-```nft
+```text
 table inet oxrift_redirect {
     chain lan {
         type nat hook prerouting priority dstnat; policy accept;

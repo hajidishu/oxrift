@@ -39,6 +39,7 @@ pub struct NodeState {
     pub name: String,
     pub label: String,
     pub protocol: Protocol,
+    pub(super) tproxy: Option<(SocketAddr, proxy_config::TproxyInbound)>,
     pub ingress: Option<Ingress>,
     pub(super) quic: Option<super::quic::Inbound>,
     pub(super) quic_transport: Option<quinn::ServerConfig>,
@@ -76,6 +77,7 @@ impl NodeState {
             label: name.clone(),
             name,
             protocol,
+            tproxy: None,
             ingress,
             quic: None,
             quic_transport: None,
@@ -120,7 +122,7 @@ pub async fn connection(
             super::snell::serve(&node, &shared, stream, peer, &cancellation, authenticated).await?;
         }
         #[cfg(target_os = "linux")]
-        Protocol::Redirect => {
+        Protocol::Redirect | Protocol::Tproxy => {
             authenticated();
             Box::pin(super::transparent::tcp(
                 &node,
