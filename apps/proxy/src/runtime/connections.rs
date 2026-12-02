@@ -44,6 +44,7 @@ pub struct NodeState {
     pub(super) quic_transport: Option<quinn::ServerConfig>,
     pub(super) vmess: Option<vmess::Server>,
     pub(super) snell: Option<snell::Server>,
+    pub(super) masque: Option<proxy_core::protocol::masque::Server>,
     pub(super) mieru: Option<super::mieru::Inbound>,
     pub(super) trojan: Option<trojan::Passwords>,
     pub(super) anytls: Option<super::anytls::InboundConfig>,
@@ -83,6 +84,7 @@ impl NodeState {
             mieru: None,
             vmess: None,
             snell: None,
+            masque: None,
             users,
             router,
             shadowsocks: None,
@@ -106,6 +108,14 @@ pub async fn connection(
 ) -> Result<()> {
     ensure!(node.fresh(), "panel user data is stale");
     match node.protocol {
+        Protocol::Masque => {
+            let server = node
+                .masque
+                .as_ref()
+                .context("MASQUE listener is not configured")?;
+            let forward = super::masque::forward(&node, &shared, cancellation);
+            server.h2(stream, forward, authenticated).await?;
+        }
         Protocol::Snell => {
             let server = node
                 .snell

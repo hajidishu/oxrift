@@ -78,6 +78,7 @@ fn prepare_node(
     let mut vmess = None;
     let mut mieru = None;
     let mut snell = None;
+    let mut masque = None;
     let mut vision = false;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
@@ -99,7 +100,30 @@ fn prepare_node(
         spec.protocol == Protocol::Snell || spec.snell.is_none(),
         "snell requires the Snell protocol"
     );
+    ensure!(
+        spec.protocol == Protocol::Masque || spec.masque.is_none(),
+        "masque requires the MASQUE protocol"
+    );
     match spec.protocol {
+        Protocol::Masque => {
+            ensure!(
+                matches!(spec.transport, Transport::Raw),
+                "MASQUE selects HTTP/2 or HTTP/3 through TLS ALPN"
+            );
+            ensure!(
+                spec.user_set.is_none(),
+                "MASQUE uses username and password authentication"
+            );
+            let settings = spec
+                .masque
+                .clone()
+                .context("masque is required for MASQUE inbounds")?;
+            masque = Some(proxy_core::protocol::masque::Server::new(
+                settings,
+                &spec.security,
+                base,
+            )?);
+        }
         Protocol::Snell => {
             ensure!(
                 matches!(spec.transport, Transport::Raw) && matches!(spec.security, Security::None),
@@ -300,7 +324,14 @@ fn prepare_node(
     } else {
         None
     };
-    let ingress = if quic.is_none() && (quic_transport.is_none() || xhttp_h3) {
+    let ingress = if let Some(server) = &masque {
+        if server.http2 {
+            let security = proxy_core::protocol::masque::only_alpn(&spec.security, "h2");
+            Some(Ingress::new(Transport::Raw, &security, base)?)
+        } else {
+            None
+        }
+    } else if quic.is_none() && (quic_transport.is_none() || xhttp_h3) {
         let mut ingress = Ingress::new(spec.transport, &spec.security, base)?;
         if vision && vless_encryption.is_none() {
             ingress.enable_vision()?;
@@ -317,6 +348,7 @@ fn prepare_node(
     state.trojan = trojan;
     state.vmess = vmess;
     state.snell = snell;
+    state.masque = masque;
     state.mieru = mieru;
     state.vless_encryption = vless_encryption;
     if let Some(settings) = &spec.multiplex {

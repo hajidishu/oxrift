@@ -34,6 +34,7 @@ enum RouteOutbound {
     Reject,
     Socks5(Box<socks5::Client>),
     Snell(Box<crate::protocol::snell::Client>),
+    Masque(Box<crate::protocol::masque::Client>),
     Mieru(Box<mieru::Client>),
     Vless(Arc<VlessOutbound>),
     Anytls(Box<anytls::Client>),
@@ -314,6 +315,7 @@ impl RouteOutbound {
         match self {
             Self::Socks5(client) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
+            Self::Masque(client) => client.connect(target).await,
             Self::Mieru(client) => client.connect(target).await,
             Self::Shadowsocks(client) => client.connect(target).await,
             Self::Quic(client) => client.connect(target).await,
@@ -334,6 +336,7 @@ impl RouteOutbound {
             Self::Mieru(client) => Ok(DatagramLink::Mieru(Box::new(client.udp().await?))),
             Self::Socks5(client) => Ok(DatagramLink::Socks5(Box::new(client.udp().await?))),
             Self::Snell(client) => Ok(DatagramLink::Snell(Box::new(client.udp().await?))),
+            Self::Masque(client) => Ok(DatagramLink::Masque(Box::new(client.udp(target).await?))),
             Self::Shadowsocks(client) => {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
@@ -397,7 +400,30 @@ impl RouteOutbound {
             config.protocol == Protocol::Snell || config.snell.is_none(),
             "snell requires the Snell protocol"
         );
+        ensure!(
+            config.protocol == Protocol::Masque || config.masque.is_none(),
+            "masque requires the MASQUE protocol"
+        );
         match config.protocol {
+            Protocol::Masque => {
+                ensure!(
+                    matches!(config.transport, Transport::Raw),
+                    "MASQUE selects HTTP/2 or HTTP/3 through TLS ALPN"
+                );
+                let settings = config
+                    .masque
+                    .context("masque is required for MASQUE outbounds")?;
+                Ok(Self::Masque(Box::new(
+                    crate::protocol::masque::Client::new(
+                        config.server.context("server is required")?,
+                        config.port.context("port is required")?,
+                        settings,
+                        &config.security,
+                        base,
+                        resolver,
+                    )?,
+                )))
+            }
             Protocol::Snell => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)

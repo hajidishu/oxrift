@@ -56,3 +56,4 @@ user_sets:
 - [Hysteria2](hysteria2.md)
 - [TUIC](tuic.md)
 - [Snell](snell.md)
+- [MASQUE](masque.md)

@@ -421,6 +421,7 @@ async fn apply(
         trojan,
         vmess,
         snell: None,
+        masque: None,
         mieru,
         users: users.clone(),
         router,

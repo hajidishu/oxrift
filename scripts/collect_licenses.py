@@ -82,7 +82,12 @@ def main():
             if package["source"] is None or package["id"] not in resolved:
                 continue
             name, version = package["name"], package["version"]
-            source = f"https://crates.io/crates/{name}/{version}"
+            source = package["source"]
+            if source.startswith("git+"):
+                url, _, revision = source[4:].partition("#")
+                source = f"{url.split('?', 1)[0]}#{revision}"
+            else:
+                source = f"https://crates.io/crates/{name}/{version}"
             license_name = package["license"] or package["license_file"]
             write_notices(output, name, version, license_name, source, package_notices(package))
 

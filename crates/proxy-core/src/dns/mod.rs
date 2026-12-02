@@ -134,6 +134,35 @@ impl Resolver {
     }
 }
 
+pub(crate) async fn resolve_tunnel(
+    domain: &str,
+    port: u16,
+    servers: &[SocketAddr],
+    dial: &dyn ProxyDial,
+) -> Result<Vec<SocketAddr>> {
+    let first = servers
+        .first()
+        .context("MASQUE DNS has no reachable resolver")?;
+    let upstream = upstream::Endpoint::bootstrap(&format!("udp://{first}"))?;
+    let name = domain_name(domain)?;
+    let options = upstream::Connectors::default();
+    let lookup = |kind| {
+        let name = name.clone();
+        let upstream = &upstream;
+        let options = &options;
+        async move {
+            tokio::time::timeout(
+                QUERY_TIMEOUT,
+                upstream.lookup(servers, name, kind, options, Some(dial)),
+            )
+            .await?
+            .map(|answer| answer.addresses)
+        }
+    };
+    let (v4, v6) = tokio::join!(lookup(RecordType::A), lookup(RecordType::AAAA));
+    combine(v4, v6, port)
+}
+
 impl NodeResolver {
     pub(crate) fn configured(&self) -> bool {
         self.0.is_some()

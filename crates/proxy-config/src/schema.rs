@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, net::SocketAddr, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+};
 
 use serde::Deserialize;
 
@@ -91,6 +95,7 @@ pub enum Protocol {
     Anytls,
     Mieru,
     Snell,
+    Masque,
     Direct,
     Reject,
 }
@@ -109,6 +114,7 @@ pub struct Inbound {
     pub tuic: Option<TuicInbound>,
     pub anytls: Option<AnyTlsInbound>,
     pub snell: Option<Snell>,
+    pub masque: Option<MasqueInbound>,
     pub mieru: Option<MieruInbound>,
     pub multiplex: Option<MultiplexInbound>,
     #[serde(default)]
@@ -158,6 +164,26 @@ pub struct Snell {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct MasqueInbound {
+    pub path: Option<String>,
+    pub username: String,
+    pub password: SecretValue,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MasqueOutbound {
+    pub path: Option<String>,
+    pub host: Option<String>,
+    pub username: Option<String>,
+    pub password: Option<SecretValue>,
+    pub remote_nameserver: Option<Vec<IpAddr>>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Outbound {
     /// Display name for graphical clients.
     pub name: Option<String>,
@@ -170,6 +196,7 @@ pub struct Outbound {
     pub tuic: Option<TuicOutbound>,
     pub mieru: Option<MieruSettings>,
     pub snell: Option<Snell>,
+    pub masque: Option<MasqueOutbound>,
     pub flow: Option<VlessFlow>,
     pub packet_encoding: Option<VlessPacketEncoding>,
     pub multiplex: Option<MultiplexOutbound>,

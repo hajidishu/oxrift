@@ -23,8 +23,9 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 futures-util = { version = "0.3", features = ["sink"] }
 fst = "0.4"
 h2 = "0.4"
-h3 = "0.0.8"
-h3-quinn = "0.0.10"
+# First upstream commit adding the CONNECT-IP extended CONNECT protocol.
+h3 = { git = "https://github.com/hyperium/h3.git", rev = "0e54a16df76102809ad99b03663b559dfc203917" }
+h3-quinn = { git = "https://github.com/hyperium/h3.git", rev = "0e54a16df76102809ad99b03663b559dfc203917" }
 hickory-proto = { version = "0.26.3", default-features = false, features = ["std"] }
 http = "1"
 log = "0.4"
@@ -47,6 +48,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "aws_l
 rustls-pemfile = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp", "async"] }
 sha2 = "0.11"
 shake = "0.1"
 shadowsocks = { version = "=1.25.0", default-features = false, features = ["aead-cipher", "aead-cipher-2022", "security-replay-attack-detect"] }

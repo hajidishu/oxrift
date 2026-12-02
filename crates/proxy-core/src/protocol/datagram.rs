@@ -14,6 +14,7 @@ pub enum DatagramLink {
     Direct(UdpSocket),
     Socks5(Box<socks5::Datagrams>),
     Snell(Box<super::snell::Datagrams>),
+    Masque(Box<super::masque::Datagrams>),
     Mieru(Box<mieru::udp::Datagrams>),
     LengthPrefixed { stream: Stream, input: BytesMut },
     Shadowsocks(Box<shadowsocks::UdpClient>),
@@ -36,6 +37,7 @@ impl DatagramLink {
             Self::Mieru(socket) => socket.send(destination, data).await?,
             Self::Socks5(socket) => socket.send(destination, data).await?,
             Self::Snell(socket) => socket.send(destination, data).await?,
+            Self::Masque(socket) => socket.send(data).await?,
             Self::Shadowsocks(socket) => socket.send(destination, data).await?,
             Self::Quic(socket) => socket.send(destination, data).await?,
             Self::Trojan(socket) => socket.send(destination, data).await?,
@@ -71,6 +73,10 @@ impl DatagramLink {
                 Ok((packet, Some(source)))
             }
             Self::Snell(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet, Some(source)))
+            }
+            Self::Masque(socket) => {
                 let (packet, source) = socket.receive().await?;
                 Ok((packet, Some(source)))
             }

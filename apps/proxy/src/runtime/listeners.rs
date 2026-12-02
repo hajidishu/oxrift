@@ -18,6 +18,10 @@ pub(super) enum Bound {
     MieruUdp(UdpSocket),
     Mkcp(UdpSocket),
     Quic(quinn::Endpoint),
+    Masque {
+        tcp: Option<TcpListener>,
+        udp: Option<quinn::Endpoint>,
+    },
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -26,11 +30,17 @@ pub(super) enum SocketKind {
     MieruUdp,
     Mkcp,
     Quic,
+    Masque { tcp: bool, udp: bool },
 }
 
 impl SocketKind {
     pub fn for_node(node: &NodeState) -> Self {
-        if node
+        if let Some(masque) = &node.masque {
+            Self::Masque {
+                tcp: masque.http2,
+                udp: masque.http3.is_some(),
+            }
+        } else if node
             .ingress
             .as_ref()
             .is_some_and(proxy_core::transport::Ingress::uses_mkcp)
@@ -54,6 +64,26 @@ impl Bound {
     pub async fn bind(address: SocketAddr, node: &NodeState) -> Result<Self> {
         Ok(match SocketKind::for_node(node) {
             SocketKind::Tcp => Self::Tcp(TcpListener::bind(address).await?),
+            SocketKind::Masque { tcp, .. } => {
+                let server = node.masque.as_ref().expect("MASQUE listener");
+                let tcp = if tcp {
+                    Some(TcpListener::bind(address).await?)
+                } else {
+                    None
+                };
+                let address = match &tcp {
+                    Some(tcp) => tcp.local_addr()?,
+                    None => address,
+                };
+                let udp = server
+                    .http3
+                    .as_ref()
+                    .map(|config| {
+                        proxy_core::protocol::quic::bind(address, Some(config.clone()), None)
+                    })
+                    .transpose()?;
+                Self::Masque { tcp, udp }
+            }
             SocketKind::Mkcp => Self::Mkcp(UdpSocket::bind(address).await?),
             SocketKind::MieruUdp => Self::MieruUdp(UdpSocket::bind(address).await?),
             SocketKind::Quic => Self::Quic(match &node.quic {
@@ -69,6 +99,7 @@ impl Bound {
         match self {
             Self::Tcp(_) | Self::MieruUdp(_) | Self::Mkcp(_) => None,
             Self::Quic(endpoint) => Some(endpoint.clone()),
+            Self::Masque { udp, .. } => udp.clone(),
         }
     }
 
@@ -79,6 +110,27 @@ impl Bound {
         cancellation: CancellationToken,
     ) {
         match self {
+            Self::Masque { tcp, udp } => {
+                tokio::join!(
+                    async {
+                        if let Some(tcp) = tcp {
+                            serve_tcp(tcp, state.clone(), shared.clone(), cancellation.clone())
+                                .await;
+                        }
+                    },
+                    async {
+                        if let Some(udp) = udp {
+                            super::masque::serve_h3(
+                                udp,
+                                state.clone(),
+                                shared.clone(),
+                                cancellation.clone(),
+                            )
+                            .await;
+                        }
+                    },
+                );
+            }
             Self::Tcp(listener) => serve_tcp(listener, state, shared, cancellation).await,
             Self::Mkcp(socket) => super::mkcp::serve(socket, state, shared, cancellation).await,
             Self::MieruUdp(socket) => {

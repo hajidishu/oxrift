@@ -2,6 +2,7 @@ pub mod address;
 pub mod anytls;
 pub mod datagram;
 pub mod hysteria2;
+pub mod masque;
 pub mod mieru;
 pub mod mux;
 pub mod quic;

@@ -14,6 +14,7 @@ const protocols = [
   ['Hysteria2', 'hysteria2'],
   ['TUIC', 'tuic'],
   ['Snell', 'snell'],
+  ['MASQUE', 'masque'],
 ] as const
 
 export default defineConfig({

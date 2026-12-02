@@ -102,6 +102,11 @@ fn uses_local_resources(outbound: &Outbound) -> bool {
         public_key,
         obfs_password,
         mkcp_seed,
+        outbound.snell.as_ref().map(|settings| &settings.psk),
+        outbound
+            .masque
+            .as_ref()
+            .and_then(|settings| settings.password.as_ref()),
     ]
     .into_iter()
     .any(|secret| matches!(secret, Some(SecretValue::Reference(_))))

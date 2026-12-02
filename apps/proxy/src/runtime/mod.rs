@@ -5,6 +5,7 @@ mod geodata;
 mod listeners;
 mod local;
 mod managed;
+mod masque;
 mod mieru;
 mod mkcp;
 mod multiplex;
@@ -117,8 +118,11 @@ fn validate_listeners(sources: &[local::Prepared]) -> Result<()> {
         if address.port() == 0 {
             continue;
         }
-        let tcp = listeners::SocketKind::for_node(node) == listeners::SocketKind::Tcp;
-        let udp = !tcp || node.shadowsocks.is_some();
+        let (tcp, udp) = match listeners::SocketKind::for_node(node) {
+            listeners::SocketKind::Tcp => (true, node.shadowsocks.is_some()),
+            listeners::SocketKind::Masque { tcp, udp } => (tcp, udp),
+            _ => (false, true),
+        };
         for (enabled, network) in [(tcp, "TCP"), (udp, "UDP")] {
             if !enabled {
                 continue;
