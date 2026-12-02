@@ -378,6 +378,8 @@ pub async fn connection(
                 node.router.connect(&node.name, peer, &destination),
             )
             .await??;
+            // Established relays only need their session and the chosen sockets.
+            drop(node);
             tokio::select! {
                 result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.as_ref().and_then(|session| session.rate()), |flow, count| {
                     if let Some(session) = &session { session.count(flow, count); }
