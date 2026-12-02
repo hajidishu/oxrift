@@ -2,7 +2,12 @@ mod classic;
 mod server_udp;
 mod udp_socket;
 
-use std::{collections::HashMap, future::poll_fn, net::SocketAddr, sync::Arc};
+use std::{
+    collections::HashMap,
+    future::poll_fn,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 pub use server_udp::{ServerDatagram, UdpReply, UdpServer};
 
@@ -168,10 +173,16 @@ impl Server {
         })
     }
 
-    pub async fn accept(&self, stream: Stream) -> Result<(Stream, Destination, Option<Uuid>)> {
+    pub async fn accept(
+        &self,
+        stream: Stream,
+        source: IpAddr,
+    ) -> Result<(Stream, Destination, Option<Uuid>)> {
         match &self.authentication {
             Authentication::Classic(accounts) => {
-                let (stream, address, user) = accounts.accept(self.context.clone(), stream).await?;
+                let (stream, address, user) = accounts
+                    .accept(self.context.clone(), stream, source)
+                    .await?;
                 Ok((stream, from_address(address), Some(user)))
             }
             Authentication::Native(server) => {

@@ -368,7 +368,7 @@ pub async fn connection(
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Shadowsocks listener was not configured"))?;
             let (mut stream, destination, uid) =
-                timeout(shared.handshake, server.accept(stream)).await??;
+                timeout(shared.handshake, server.accept(stream, peer.ip())).await??;
             let session = uid
                 .map(|id| node.users.connect_exact(id, peer.ip()))
                 .transpose()?;

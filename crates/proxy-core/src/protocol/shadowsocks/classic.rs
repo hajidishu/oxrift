@@ -1,14 +1,14 @@
 use std::{
     hash::{BuildHasher, RandomState},
     io,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     num::NonZeroUsize,
     pin::Pin,
     sync::{LazyLock, Mutex},
     task::{Context, Poll},
 };
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use lru::LruCache;
 use shadowsocks::{
     context::SharedContext,
@@ -30,6 +30,8 @@ use crate::{Stream, protocol::datagram::with_receive_buffer};
 const KEY_BYTES: usize = 32;
 const ENCRYPTED_LENGTH: usize = 2 + 16;
 const PREFIX_BYTES: usize = KEY_BYTES + ENCRYPTED_LENGTH;
+const TCP_SOURCE_CACHE: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
+const TCP_KEYS_PER_SOURCE: usize = 16;
 const UDP_PEER_CACHE: NonZeroUsize = NonZeroUsize::new(4096).unwrap();
 const TCP_SCAN_BATCH: usize = 64;
 const UDP_SCAN_BATCH: usize = 16;
@@ -43,7 +45,30 @@ static REPLY_IDS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 pub(super) struct Accounts {
     pub(super) method: CipherKind,
     entries: Box<[Account]>,
+    tcp_sources: Mutex<LruCache<IpAddr, RecentKeys>>,
     udp_peers: Mutex<LruCache<SocketAddr, usize>>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RecentKeys {
+    indices: [usize; TCP_KEYS_PER_SOURCE],
+    len: usize,
+}
+
+impl RecentKeys {
+    fn indices(&self) -> &[usize] {
+        &self.indices[..self.len]
+    }
+
+    fn remember(&mut self, index: usize) {
+        let position = self.indices().iter().position(|&current| current == index);
+        let end = position.unwrap_or_else(|| {
+            self.len = (self.len + 1).min(TCP_KEYS_PER_SOURCE);
+            self.len - 1
+        });
+        self.indices.copy_within(..end, 1);
+        self.indices[0] = index;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -76,6 +101,7 @@ impl Accounts {
         Ok(Self {
             method,
             entries,
+            tcp_sources: Mutex::new(LruCache::new(TCP_SOURCE_CACHE)),
             udp_peers: Mutex::new(LruCache::new(UDP_PEER_CACHE)),
         })
     }
@@ -84,29 +110,15 @@ impl Accounts {
         &self,
         context: SharedContext,
         mut stream: Stream,
+        source: IpAddr,
     ) -> Result<(Stream, Address, Uuid)> {
         let salt_len = self.method.salt_len();
         let prefix_len = salt_len + ENCRYPTED_LENGTH;
         let mut prefix = [0; PREFIX_BYTES];
         stream.read_exact(&mut prefix[..prefix_len]).await?;
         let (salt, encrypted_length) = prefix[..prefix_len].split_at(salt_len);
-        let account = {
-            let _slot = SCANS.acquire().await?;
-            let mut found = None;
-            for batch in self.entries.chunks(TCP_SCAN_BATCH) {
-                found = batch.iter().find(|account| {
-                    let mut length = [0; ENCRYPTED_LENGTH];
-                    length.copy_from_slice(encrypted_length);
-                    Cipher::new(self.method, account.key(self.method), salt)
-                        .decrypt_packet(&mut length)
-                });
-                if found.is_some() {
-                    break;
-                }
-                yield_now().await;
-            }
-            found.context("invalid Shadowsocks credentials")?
-        };
+        let account_index = self.find_tcp_key(source, salt, encrypted_length).await?;
+        let account = &self.entries[account_index];
         // Replay the wire prefix to the standard reader so it validates the
         // complete request and continues with the correct AEAD nonce.
         let stream = FirstRecord {
@@ -118,7 +130,48 @@ impl Accounts {
         let mut stream =
             ProxyServerStream::from_stream(context, stream, self.method, account.key(self.method));
         let address = stream.handshake().await?;
+        self.tcp_sources
+            .lock()
+            .expect("Shadowsocks TCP key cache poisoned")
+            .get_or_insert_mut(source, RecentKeys::default)
+            .remember(account_index);
         Ok((Box::new(stream), address, account.id))
+    }
+
+    async fn find_tcp_key(
+        &self,
+        source: IpAddr,
+        salt: &[u8],
+        encrypted_length: &[u8],
+    ) -> Result<usize> {
+        let recent = self
+            .tcp_sources
+            .lock()
+            .expect("Shadowsocks TCP key cache poisoned")
+            .get(&source)
+            .copied()
+            .unwrap_or_default();
+        let matches_length = |&index: &usize| {
+            let mut length = [0; ENCRYPTED_LENGTH];
+            length.copy_from_slice(encrypted_length);
+            Cipher::new(self.method, self.entries[index].key(self.method), salt)
+                .decrypt_packet(&mut length)
+        };
+        if let Some(index) = recent.indices().iter().copied().find(matches_length) {
+            return Ok(index);
+        }
+        let _slot = SCANS.acquire().await?;
+        for start in (0..self.entries.len()).step_by(TCP_SCAN_BATCH) {
+            let end = (start + TCP_SCAN_BATCH).min(self.entries.len());
+            if let Some(index) = (start..end)
+                .filter(|index| !recent.indices().contains(index))
+                .find(matches_length)
+            {
+                return Ok(index);
+            }
+            yield_now().await;
+        }
+        anyhow::bail!("invalid Shadowsocks credentials")
     }
 
     pub(super) async fn authenticate_udp(
