@@ -15,6 +15,9 @@ limits:
   idle_timeout: "5m"
   relay_buffer_budget: "128MiB"
 
+relay:
+  splice: false  # Linux 原始 TCP 零拷贝转发
+
 config_files:
   personal: "./config.yaml"  # “personal”为可自定义的配置实例名
 
@@ -47,6 +50,7 @@ remote_configs:
 | `limits.connect_timeout` | 出站连接超时，默认 `"5s"`。 |
 | `limits.idle_timeout` | 连接空闲回收时间，默认 `"5m"`。 |
 | `limits.relay_buffer_budget` | 进程转发缓冲总预算，默认 `"128MiB"`。 |
+| `relay.splice` | 默认 `false`。设为 `true` 时，Linux 上符合条件的原始 TCP 连接使用 `splice()`。适用范围见 [TCP 转发](#tcp-转发)。 |
 | `config_files` | 可选。键为自定义实例名，值为[本地代理配置文件](configuration-example.md#configyaml)的路径。 |
 | `system_proxy` | 可选，默认关闭。见 [系统代理](system-proxy.md)。 |
 | `tun` | 可选，默认关闭。见 [TUN 入站](inbounds/tun.md)。 |
@@ -56,6 +60,10 @@ remote_configs:
 `config_files` 和 `remote_configs` 可以分别填写，也可以同时使用。两项均省略或为空时，Oxrift 记录一条 WARN 并继续运行。每张表内的名称须唯一。
 
 相对路径从声明它的 YAML 文件所在目录算起。
+
+## TCP 转发
+
+`relay.splice` 适用于两端都是原始 TCP 套接字的 REDIRECT、TPROXY、SOCKS5 和 HTTP CONNECT 转发。零拷贝管道使用转发缓冲预算。资源不足、需要协议处理或限速的会话使用普通缓冲转发。
 
 ## 检查与启动
 

@@ -66,7 +66,7 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
     let shared = Arc::new(Shared {
         permits: Arc::new(Semaphore::new(max_connections)),
         handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
-        budget: BufferBudget::new(budget),
+        budget: BufferBudget::new(budget).with_splice(config.relay.splice),
         handshake: duration(&limits.handshake_timeout, Duration::from_secs(5))
             .context("limits.handshake_timeout")?,
         connect: duration(&limits.connect_timeout, Duration::from_secs(5))

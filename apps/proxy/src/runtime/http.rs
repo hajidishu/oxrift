@@ -69,10 +69,39 @@ pub(super) async fn serve(
         result = session => result?,
     }
     if let Ok((upgrade, mut remote)) = tunnel.try_recv() {
-        let mut local = TokioIo::new(upgrade.await?);
+        let upgrade = upgrade.await?;
+        let forward = async {
+            if shared.budget.splice_enabled() {
+                let parts = upgrade
+                    .downcast::<TokioIo<Stream>>()
+                    .map_err(|_| anyhow::anyhow!("unexpected HTTP proxy upgrade transport"))?;
+                let mut local = relay::with_prefix(parts.io.into_inner(), parts.read_buf);
+                relay::relay_streams(
+                    &mut *local,
+                    &mut *remote,
+                    &shared.budget,
+                    shared.idle,
+                    None,
+                    |_, _| {},
+                )
+                .await?;
+            } else {
+                let mut local = TokioIo::new(upgrade);
+                relay::relay(
+                    &mut local,
+                    &mut *remote,
+                    &shared.budget,
+                    shared.idle,
+                    None,
+                    |_, _| {},
+                )
+                .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
         tokio::select! {
             _ = cancellation.cancelled() => {},
-            result = relay::relay(&mut local, &mut *remote, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+            result = forward => result?,
         }
     }
     Ok(())

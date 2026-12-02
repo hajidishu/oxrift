@@ -17,6 +17,9 @@ limits:
   idle_timeout: "5m"  # 连接空闲回收时间
   relay_buffer_budget: "128MiB"  # 转发缓冲总预算
 
+relay:
+  splice: false  # Linux 原始 TCP 零拷贝转发
+
 config_files:
   personal: "./config.yaml"  # “personal”为可自定义的实例名
   # office: "./office.yaml"  # “office”为另一份配置的可自定义实例名

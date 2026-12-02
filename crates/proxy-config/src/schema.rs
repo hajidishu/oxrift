@@ -24,6 +24,8 @@ pub struct Config {
     #[serde(default)]
     pub limits: Limits,
     #[serde(default)]
+    pub relay: Relay,
+    #[serde(default)]
     pub logging: Logging,
 }
 
@@ -78,6 +80,12 @@ pub struct Limits {
     pub connect_timeout: Option<String>,
     pub idle_timeout: Option<String>,
     pub relay_buffer_budget: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Relay {
+    pub splice: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

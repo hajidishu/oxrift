@@ -165,7 +165,7 @@ pub async fn connection(
             };
             socks5::respond(&mut stream, 0).await?;
             tokio::select! {
-                result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+                result = relay::relay_streams(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
                 _ = cancellation.cancelled() => {}
             }
         }

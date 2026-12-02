@@ -97,7 +97,7 @@ pub(super) async fn tcp(
     .await??;
     tokio::select! {
         _ = cancellation.cancelled() => {},
-        result = relay::relay(&mut *stream, &mut *remote, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+        result = relay::relay_streams(&mut *stream, &mut *remote, &shared.budget, shared.idle, None, |_, _| {}) => result?,
     }
     Ok(())
 }

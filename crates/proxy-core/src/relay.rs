@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+mod splice;
+
 use std::{
     future::{Future, poll_fn},
     io,
@@ -7,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use bytes::{Buf, Bytes};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -14,22 +18,58 @@ use tokio::{
 };
 use tokio_util::sync::PollSemaphore;
 
+use crate::{Stream, transport::ProxyIo};
+
 const CHUNK: usize = 8 * 1024;
 const POLLS_PER_DIRECTION: usize = 8;
 
 #[derive(Clone)]
-pub struct BufferBudget(Arc<Semaphore>);
+pub struct BufferBudget {
+    permits: Arc<Semaphore>,
+    #[cfg(target_os = "linux")]
+    splice_slots: Option<Arc<Semaphore>>,
+}
 
 impl BufferBudget {
     pub fn new(bytes: usize) -> Self {
-        Self(Arc::new(Semaphore::new((bytes / CHUNK).max(2))))
+        Self {
+            permits: Arc::new(Semaphore::new((bytes / CHUNK).max(2))),
+            #[cfg(target_os = "linux")]
+            splice_slots: None,
+        }
+    }
+
+    pub fn with_splice(self, enabled: bool) -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self {
+                splice_slots: enabled.then(|| Arc::new(Semaphore::new(512))),
+                ..self
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = enabled;
+            self
+        }
+    }
+
+    pub fn splice_enabled(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.splice_slots.is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
     }
 
     pub fn try_packet(
         &self,
         bytes: usize,
     ) -> Result<OwnedSemaphorePermit, tokio::sync::TryAcquireError> {
-        self.0
+        self.permits
             .clone()
             .try_acquire_many_owned(bytes.div_ceil(CHUNK).max(1) as u32)
     }
@@ -73,7 +113,7 @@ pub async fn relay<A, B>(
     budget: &BufferBudget,
     idle: Duration,
     rate: Option<&RateLimit>,
-    mut count: impl FnMut(Flow, usize),
+    count: impl FnMut(Flow, usize),
 ) -> io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin + ?Sized,
@@ -81,29 +121,103 @@ where
 {
     let mut upload = Direction::new(budget);
     let mut download = Direction::new(budget);
+    drive(idle, count, |cx, flow| match flow {
+        Flow::Upload => upload.poll(cx, inbound, outbound, rate),
+        Flow::Download => download.poll(cx, outbound, inbound, rate),
+    })
+    .await
+}
+
+pub async fn relay_streams(
+    inbound: &mut dyn ProxyIo,
+    outbound: &mut dyn ProxyIo,
+    budget: &BufferBudget,
+    idle: Duration,
+    rate: Option<&RateLimit>,
+    count: impl FnMut(Flow, usize),
+) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if budget.splice_enabled()
+        && rate.is_none()
+        && splice::eligible(inbound)
+        && splice::eligible(outbound)
+    {
+        return splice::relay(inbound, outbound, budget, idle, count).await;
+    }
+    relay(inbound, outbound, budget, idle, rate, count).await
+}
+
+pub fn with_prefix(stream: Stream, prefix: Bytes) -> Stream {
+    if prefix.is_empty() {
+        stream
+    } else {
+        Box::new(Prefixed { stream, prefix })
+    }
+}
+
+struct Prefixed {
+    stream: Stream,
+    prefix: Bytes,
+}
+
+impl AsyncRead for Prefixed {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if !self.prefix.is_empty() {
+            let bytes = self.prefix.len().min(buffer.remaining());
+            buffer.put_slice(&self.prefix[..bytes]);
+            self.prefix.advance(bytes);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut *self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Prefixed {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.stream).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.stream).poll_shutdown(cx)
+    }
+}
+
+async fn drive(
+    idle: Duration,
+    mut count: impl FnMut(Flow, usize),
+    mut poll_direction: impl FnMut(&mut Context<'_>, Flow) -> Poll<io::Result<usize>>,
+) -> io::Result<()> {
+    let mut closed = [false; 2];
     let mut deadline = Instant::now() + idle;
     let mut idle_timer = Box::pin(sleep_until(deadline));
     poll_fn(|cx| {
-        let mut runnable = [!upload.closed, !download.closed];
+        let mut runnable = closed.map(|closed| !closed);
         let mut transferred = [0; 2];
         let mut error = None;
         // Alternate directions and yield after at most 64 KiB per direction.
         for _ in 0..POLLS_PER_DIRECTION {
-            let results = [
-                if runnable[0] {
-                    upload.poll(cx, &mut *inbound, &mut *outbound, rate)
-                } else {
-                    Poll::Pending
-                },
-                if runnable[1] {
-                    download.poll(cx, &mut *outbound, &mut *inbound, rate)
-                } else {
-                    Poll::Pending
-                },
-            ];
-            for (direction, result) in results.into_iter().enumerate() {
-                match result {
-                    Poll::Ready(Ok(size)) if size > 0 => transferred[direction] += size,
+            for (direction, flow) in [Flow::Upload, Flow::Download].into_iter().enumerate() {
+                if !runnable[direction] {
+                    continue;
+                }
+                match poll_direction(cx, flow) {
+                    Poll::Ready(Ok(0)) => {
+                        closed[direction] = true;
+                        runnable[direction] = false;
+                    }
+                    Poll::Ready(Ok(size)) => transferred[direction] += size,
                     Poll::Ready(Err(failed)) => {
                         error.get_or_insert(failed);
                         runnable[direction] = false;
@@ -123,7 +237,7 @@ where
         if let Some(error) = error {
             return Poll::Ready(Err(error));
         }
-        if upload.closed && download.closed {
+        if closed == [true; 2] {
             return Poll::Ready(Ok(()));
         }
         if transferred != [0; 2] {
@@ -153,7 +267,6 @@ struct Direction {
     rate_timer: Option<Pin<Box<Sleep>>>,
     needs_flush: bool,
     eof: bool,
-    closed: bool,
 }
 
 struct Queued {
@@ -166,12 +279,11 @@ struct Queued {
 impl Direction {
     fn new(budget: &BufferBudget) -> Self {
         Self {
-            permits: PollSemaphore::new(Arc::clone(&budget.0)),
+            permits: PollSemaphore::new(Arc::clone(&budget.permits)),
             queued: None,
             rate_timer: None,
             needs_flush: false,
             eof: false,
-            closed: false,
         }
     }
 
@@ -182,9 +294,6 @@ impl Direction {
         writer: &mut (impl AsyncWrite + Unpin + ?Sized),
         rate: Option<&RateLimit>,
     ) -> Poll<io::Result<usize>> {
-        if self.closed {
-            return Poll::Ready(Ok(0));
-        }
         if self.queued.is_some() {
             return self.poll_queued(cx, writer);
         }
@@ -235,7 +344,6 @@ impl Direction {
             self.eof = true;
         }
         ready!(Pin::new(writer).poll_shutdown(cx))?;
-        self.closed = true;
         Poll::Ready(Ok(0))
     }
 
