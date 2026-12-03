@@ -8,7 +8,10 @@ inbounds:
     listen: "127.0.0.1:7890"
 ```
 
-`protocol` 填写 `http`。`listen` 填写回环 IP 和端口，例如 `127.0.0.1:7890`。此入站使用 TCP，无需填写认证、传输和安全字段。
+| 字段 | 说明 |
+| --- | --- |
+| `protocol` | 填 `http`，使用本地无认证 TCP 入口。 |
+| `listen` | 必填，填写回环 IP 和 TCP 端口，例如 `127.0.0.1:7890`。 |
 
 应用可访问普通 HTTP 网站，也可通过 CONNECT 连接 HTTPS 网站。Oxrift 根据请求的域名或 IP 选择出站。可以在应用内填写此地址，也可以通过 [系统代理](../system-proxy.md) 启用。
 

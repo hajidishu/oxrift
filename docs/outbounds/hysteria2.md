@@ -14,6 +14,9 @@ outbounds:
       bandwidth:
         up_mbps: 30
         down_mbps: 100
+      # obfs: { type: salamander, password: "replace-with-your-obfs-password" }
+      # ports: [443, "20000-20010"]  # 启用端口跳跃时可省略顶层 port
+      # hop_interval: "30s"
 ```
 
 | 字段 | 说明 |

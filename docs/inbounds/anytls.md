@@ -13,15 +13,26 @@ inbounds:
       certificate_file: "./certs/edge.crt"
       private_key:
         file: "./certs/edge.key"
+    # anytls:
+    #   padding_scheme: |-  # 可选，只有需要定制填充时才配置
+    #     stop=3
+    #     0=30-30
+    #     1=100-400
+    #     2=400-500
 
 user_sets:
   edge_users:  # “edge_users”为可自定义的用户集合名
     alice:  # “alice”为可自定义的用户名
       password: "replace-with-a-long-password"
+      # speed_limit: "100Mbps"  # 可选，用户速率上限
+      # device_limit: 2  # 可选，同时在线的来源 IP 数上限
 ```
 
 | 字段 | 说明 |
 | --- | --- |
+| `protocol` | 填 `anytls`。 |
+| `listen` | 必填，节点监听的 TCP 地址和端口。 |
+| `security` | 必填，设置为 [TLS 入站](../security/tls.md#入站)。 |
 | `user_set` | 必填。引用本地用户集合。 |
 | `user_sets.<集合>.<用户>.password` | 必填。填写用户密码。同一集合中每个账号使用不同密码。 |
 | `anytls.padding_scheme` | 可选。使用 YAML 多行字符串填写 [AnyTLS 填充方案](https://github.com/anytls/anytls-go/blob/main/docs/protocol.md#cmdupdatepaddingscheme)。省略时使用协议默认方案。 |

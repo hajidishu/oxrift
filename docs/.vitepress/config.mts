@@ -38,9 +38,9 @@ export default defineConfig({
         text: '开始使用',
         items: [
           { text: 'Linux 一键安装', link: installGuide },
-          { text: '全局配置', link: '/configuration' },
+          { text: '配置参考', link: '/configuration' },
           { text: '系统代理', link: '/system-proxy' },
-          { text: '完整配置示例', link: '/configuration-example' },
+          { text: '推荐配置示例', link: '/configuration-example' },
           { text: 'V2Node 面板接入', link: '/panels/v2node' },
         ],
       },
@@ -90,14 +90,12 @@ export default defineConfig({
         ],
       },
       {
-        text: '安全与多路复用',
+        text: '安全',
         collapsed: true,
         items: [
           { text: '安全设置', link: '/security/README' },
           { text: 'TLS', link: '/security/tls' },
           { text: 'REALITY', link: '/security/reality' },
-          { text: '多路复用', link: '/multiplex' },
-          { text: 'UDP over TCP', link: '/udp-over-tcp' },
         ],
       },
       {

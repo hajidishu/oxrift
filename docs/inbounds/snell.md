@@ -9,11 +9,14 @@ inbounds:
     listen: "0.0.0.0:44046"
     snell:
       version: 4
+      # mode: unshaped  # 改用 version: 6 时必填
       psk: "replace-with-your-snell-psk"
 ```
 
 | 字段 | 说明 |
 | --- | --- |
+| `protocol` | 填 `snell`。 |
+| `listen` | 必填，节点监听的 TCP 地址和端口。 |
 | `snell.version` | 必填。填 `1` 到 `6`，与客户端一致。v1 和 v2 只转发 TCP。 |
 | `snell.psk` | 必填。与客户端相同的预共享密钥。 |
 | `snell.mode` | v6 必填，填 `unshaped`。v6 的 PSK 长度为 12 至 255 字节。其他版本省略。 |

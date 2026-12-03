@@ -10,7 +10,12 @@ inbounds:
     listen: "0.0.0.0:7892"
 ```
 
-`listen` 必须填写固定端口。IPv6 可另建入站，填写例如 `"[::]:7892"`。启动 Oxrift 后，用 Linux 的 `nftables` 规则把选中的连接重定向到监听端口。
+| 字段 | 说明 |
+| --- | --- |
+| `protocol` | 填 `redirect`，接收 Linux 防火墙重定向的 TCP。 |
+| `listen` | 必填，填写监听地址和固定端口。IPv6 可另建入站，例如 `"[::]:7892"`。 |
+
+启动 Oxrift 后，用 Linux 的 `nftables` 规则把选中的连接重定向到监听端口。
 
 ## Linux 防火墙示例
 

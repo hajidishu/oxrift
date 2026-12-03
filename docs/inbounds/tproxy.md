@@ -12,7 +12,11 @@ inbounds:
       network: [tcp, udp]
 ```
 
-`listen` 必须填写固定端口。IPv6 可另建入站，例如 `"[::]:7893"`。`tproxy.network` 默认启用 TCP 和 UDP，可只填 `[tcp]` 或 `[udp]`。
+| 字段 | 说明 |
+| --- | --- |
+| `protocol` | 填 `tproxy`，接收 Linux 透明代理流量。 |
+| `listen` | 必填，填写监听地址和固定端口。IPv6 可另建入站，例如 `"[::]:7893"`。 |
+| `tproxy.network` | 默认启用 TCP 和 UDP，也可只填 `[tcp]` 或 `[udp]`。 |
 
 ## Linux 策略路由
 

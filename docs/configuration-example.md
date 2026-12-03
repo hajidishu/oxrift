@@ -1,176 +1,189 @@
-# 完整配置示例
+# 推荐配置示例
 
-把以下两个文件放在同一目录。行内标注「可自定义」的是你可以取名的键。改名时，引用该名称的地方也要一起更新。其余字段按各专题的写法填写。
+服务端和客户端各有一组 `oxrift.yaml` 与 `config.yaml`。每组的两个文件放在同一目录。标有「替换」的是部署时需要填写的值，标有「可自定义」的名称改动后要同步更新引用。字段详情见[配置参考](configuration.md)。
 
-## `oxrift.yaml`
+## 服务端
+
+这套配置部署一个 VLESS + TCP + TLS 节点。客户端通过一个 TCP 端口代理 TCP 和 UDP。准备好指向服务器的域名、受信任的 PEM 证书链和私钥，并放行节点的 TCP 端口。每位用户使用独立生成的 UUID。
+
+### 服务端 oxrift.yaml
 
 ```yaml
-schema_version: 2  # 配置格式版本
+schema_version: 2
 
 logging:
-  level: info  # 日志级别
-
-limits:
-  max_connections: 65536  # 进程并发连接上限
-  handshake_timeout: "5s"  # 入站握手超时
-  connect_timeout: "5s"  # 出站连接超时
-  idle_timeout: "5m"  # 连接空闲回收时间
-  relay_buffer_budget: "128MiB"  # 转发缓冲总预算
-
-relay:
-  splice: false  # Linux 原始 TCP 零拷贝转发
+  level: info  # 可调整日志级别
 
 config_files:
-  personal: "./config.yaml"  # “personal”为可自定义的实例名
-  # office: "./office.yaml"  # “office”为另一份配置的可自定义实例名
-
-system_proxy:
-  enabled: false  # 可选。Windows 上改为 true 后启用系统代理
-  config: personal  # 引用 config_files 下的实例名
-  inbound: local_http  # 引用下方的 HTTP 入站
-
-tun:
-  enabled: false  # 可选。设为 true 时启用下面选中的 TUN 入站
-  config: personal  # 引用 config_files 下的实例名
-  inbound: local_tun  # 引用下方的 TUN 入站
-  # wintun_dll: "./drivers/wintun.dll"  # 可选，Windows 的 DLL 文件路径
-
-remote_configs:
-  airport_a:  # “airport_a”为可自定义的面板连接名
-    interface: v2node  # 接口标识，使用 V2Node 接口时填写 v2node
-    url: "https://panel-a.example.net"  # 面板基址
-    token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
-    node_ids: [12, 13]  # 填写该面板分配的节点 ID
-    max_user_staleness: "30m"  # 用户同步中断后旧名单的可用时长
-
-  airport_b:  # “airport_b”为可自定义的面板连接名
-    interface: v2node
-    url: "https://panel-b.example.net"
-    token: AIRPORT_B_NODE_TOKEN  # 替换为此面板的实际密钥
-    node_ids: [12]  # 不同面板可以使用相同的节点 ID
+  server: "./config.yaml"  # “server”为可自定义的实例名，路径可修改
 ```
 
-只加载本地配置时省略 `remote_configs`，只连接面板时省略 `config_files`。两项都省略时，进程记录一条 WARN 并继续运行。见[全局字段](configuration.md)和 [V2Node 接口](panels/v2node.md)。
+### 服务端 config.yaml
 
-## `config.yaml`
+```yaml
+inbounds:
+  vless_edge:  # “vless_edge”为可自定义的入站名
+    protocol: vless
+    listen: "0.0.0.0:443"  # 可修改监听地址或端口，客户端和防火墙需同步
+    user_set: edge_users  # 引用下方的用户集合
+    transport: { type: raw }
+    security:
+      type: tls
+      certificate_file: "./certs/fullchain.pem"  # 替换为节点域名的 PEM 证书链路径
+      private_key: { file: "./certs/privkey.pem" }  # 替换为对应私钥路径
 
-该文件名可以自定，修改时同步更新 `config_files` 中的路径。示例同时监听本地 HTTP、SOCKS5 和一个 VLESS 节点。
+user_sets:
+  edge_users:  # “edge_users”为可自定义的用户集合名
+    alice:  # “alice”为可自定义的用户名，可以继续添加用户
+      uuid: "4b39503a-89ba-4e56-912b-99a97345983a"  # 替换为你生成的 UUID
+      # speed_limit: "100Mbps"  # 可选，按用户限制转发速率
+      # device_limit: 2  # 可选，限制同时在线的来源 IP 数
+
+outbounds:
+  direct: { protocol: direct }  # “direct”为可自定义的直连出站名
+  block: { protocol: reject }  # “block”为可自定义的拒绝出站名
+
+routing:
+  resolve_destination: true  # 对域名也检查目标 IP，避免访问服务端内网
+  rules:
+    - match:
+        ip_cidrs:  # 可补充服务器的其他内部网段
+          - "0.0.0.0/8"
+          - "10.0.0.0/8"
+          - "100.64.0.0/10"
+          - "127.0.0.0/8"
+          - "169.254.0.0/16"
+          - "172.16.0.0/12"
+          - "192.168.0.0/16"
+          - "198.18.0.0/15"
+          - "224.0.0.0/4"
+          - "240.0.0.0/4"
+          - "::/128"
+          - "::1/128"
+          - "::ffff:0:0/96"
+          - "fc00::/7"
+          - "fe80::/10"
+          - "ff00::/8"
+      outbound: block
+    - match:
+        ip_cidrs: ["0.0.0.0/0", "::/0"]
+      outbound: direct  # 直连检查通过的目标地址
+  default_outbound: block  # DNS 失败或无可用地址时拒绝
+```
+
+服务器如有使用公网网段的内部服务，可把相应网段加进第一条拒绝规则。服务器可用 `uuidgen` 生成 UUID，免 root 进程可改用 `10443` 等非特权端口。用 [V2Node](panels/v2node.md) 托管时，在主配置中填写 `remote_configs`，监听和用户凭据由面板提供。
+
+## 客户端
+
+下面的客户端与上面的 VLESS 节点配对。它用 TUN 接管系统流量，同时保留本机 HTTP 和 SOCKS5 入口。已知境外域名走代理，已知国内域名和中国大陆 IP 走直连，其余走代理。分流按连接目标判断，同一个软件访问不同服务时可以走不同出站。
+
+### 客户端 oxrift.yaml
+
+```yaml
+schema_version: 2
+
+logging:
+  level: info  # 可调整日志级别
+
+config_files:
+  client: "./config.yaml"  # “client”为可自定义的实例名，路径可修改
+
+tun:
+  enabled: true  # 使用仅 HTTP/SOCKS5 方案时改为 false，并关闭 config.yaml 的 fake_ip.enabled
+  config: client  # 引用 config_files 内的实例
+  inbound: local_tun  # 引用下方的 TUN 入站
+  # wintun_dll: "./drivers/wintun.dll"  # 可选，指定 Windows DLL 路径
+```
+
+### 客户端 config.yaml
 
 ```yaml
 inbounds:
   local_tun:  # “local_tun”为可自定义的入站名
     protocol: tun
     tun:
-      device: Oxrift  # 可自定义的虚拟网卡名称
-      addresses: ["172.30.255.1/30", "fd7a:9d2c:1f00::1/126"]
-      auto_route: true  # 启用 TUN 后自动接管系统路由
-      dns_mode: native  # 使用 TUN 提供的 DNS
-
+      device: Oxrift  # 可自定义的网卡名
+      addresses: ["172.30.255.1/30", "fd7a:9d2c:1f00::1/126"]  # 与已有网段冲突时替换
+      auto_route: true
+      dns_mode: hijack  # 将 TUN 捕获的普通 DNS 查询交给 Oxrift
   local_http:  # “local_http”为可自定义的入站名
     protocol: http
-    listen: "127.0.0.1:7890"  # 浏览器或系统代理连接的地址
-
+    listen: "127.0.0.1:7890"  # 可修改本机 HTTP 代理端口
   local_socks:  # “local_socks”为可自定义的入站名
     protocol: socks5
-    listen: "127.0.0.1:1080"  # 本地应用连接的地址
-
-  personal_vless:  # “personal_vless”为可自定义的入站名
-    protocol: vless
-    listen: "0.0.0.0:30443"  # VLESS 节点监听地址
-    user_set: personal_users  # 引用 user_sets 下的同名集合
-    transport: { type: raw }  # TCP 传输
-    security:
-      type: tls
-      certificate_file: "./certs/edge.crt"  # PEM 证书链
-      private_key: { file: "./certs/edge.key" }  # PEM 私钥
-
-user_sets:
-  personal_users:  # “personal_users”为可自定义的用户集合名
-    alice:  # “alice”为可自定义的用户名
-      uuid: "4b39503a-89ba-4e56-912b-99a97345983a"  # 替换为用户的 UUID
-      speed_limit: "100Mbps"  # 可选，用户限速
-      device_limit: 2  # 可选，同时在线的不同来源 IP 数上限
+    listen: "127.0.0.1:1080"  # 可修改本机 SOCKS5 代理端口
 
 outbounds:
-  proxy:  # “proxy”为可自定义的出站键，供路由和 DNS 引用
-    name: "香港 01 🇭🇰"  # 可选，图形客户端显示名称
+  proxy:  # “proxy”为可自定义的出站名，供 DNS 和路由引用
+    name: "我的代理节点"  # 可自定义的显示名称
     protocol: vless
-    server: "upstream.example.net"  # 远程代理节点
-    port: 443
-    uuid: "5b39503a-89ba-4e56-912b-99a97345983a"  # 替换为远程节点分配的 UUID
-    packet_encoding: xudp  # UDP 使用 XUDP
+    server: "proxy.example.net"  # 替换为 VLESS 节点的实际域名或 IP
+    port: 443  # 与服务端监听端口一致
+    uuid: "4b39503a-89ba-4e56-912b-99a97345983a"  # 替换为服务端为你分配的 UUID
+    packet_encoding: xudp  # 服务端需支持 XUDP
     transport: { type: raw }
     security:
       type: tls
-      server_name: "upstream.example.net"  # TLS 校验名和 SNI
-      fingerprint: chrome
-
-  direct: { protocol: direct }  # 键名“direct”可自定义，协议值 direct 表示直连
-  block: { protocol: reject }  # “block”为可自定义的出站名，reject 表示拒绝
-
-dns:
-  nameserver:
-    os: system  # “os”为可自定义的上游名，改名时同步更新引用
-    public: "https://dns.google/dns-query"  # “public”为可自定义的上游名
-    backup: "https://cloudflare-dns.com/dns-query"  # “backup”为可自定义的上游名
-  default_nameserver: public  # 引用上面定义的 public
-  fallback_nameserver: backup  # 默认应答命中条件时用 backup 重查
-  fallback_filter:
-    ip_cidrs: ["127.0.0.0/8", "::1/128"]  # 命中任一地址范围就重查
-  proxy_server_nameserver: os  # 用 os 解析远程代理节点的域名
-  bootstrap_nameserver: ["udp://8.8.8.8:53"]  # 解析 DNS 上游自身的域名
-  hosts:
-    build.office.example.org: ["192.0.2.10"]  # 键填写要覆盖解析结果的完整域名
-  rules:
-    - domain_suffixes: ["office.example.org"]
-      nameserver: os  # 命中时使用上面定义的 os
-  cache:
-    max_entries: 4096  # 本实例的 DNS 缓存条数上限
-  fake_ip:
-    enabled: false  # 打开后通过 TUN 为域名分配临时 IP
-    ipv4_range: "198.18.0.0/16"
-    ipv6_range: "fd7a:9d2c:2f00::/96"
-    exclude: { domain_suffixes: ["office.example.org"] }  # 返回真实地址的域名
+      server_name: "proxy.example.net"  # 替换为 TLS 证书覆盖的域名
+  direct: { protocol: direct }  # “direct”为可自定义的直连出站名
 
 geodata:
-  refresh_interval: "24h"  # 远程文件刷新间隔
   geosite:
-    url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+    # 改用本地文件时，将 url 一行替换为 file: "./geosite.dat"
   geoip:
-    url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
+    url: "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+    # 改用本地文件时，将 url 一行替换为 file: "./geoip.dat"
 
-# rule_providers:
-#   work_sites:  # “work_sites”为可自定义的规则集名称
-#     file: "./rules/work-sites.yaml"
-#     format: native_yaml
+dns:
+  default_nameserver: overseas
+  direct_nameserver: [alidns, dnspod]
+  proxy_server_nameserver: [alidns, dnspod]  # 解析节点域名时直连 DNS
+  bootstrap_nameserver: ["udp://223.5.5.5:53", "udp://119.29.29.29:53"]
+  nameserver:
+    local: system  # “local”为可自定义的系统 DNS 名
+    alidns: "https://dns.alidns.com/dns-query"  # “alidns”为可自定义的上游名
+    dnspod: "https://doh.pub/dns-query"  # “dnspod”为可自定义的上游名
+    overseas:  # “overseas”为可自定义的上游名
+      address: "https://1.1.1.1/dns-query"
+      via: proxy  # 引用 outbounds 下的代理出站
+  rules:
+    - domain_suffixes: ["local", "lan", "home.arpa"]
+      nameserver: local
+    - geosite: ["geolocation-!cn"]
+      nameserver: overseas
+    - geosite: ["cn"]
+      nameserver: [alidns, dnspod]
+  fake_ip:
+    enabled: true  # 关闭 TUN 时也改为 false
+    ipv4_range: "198.18.0.0/16"  # 与已有网段冲突时替换
+    ipv6_range: "fd7a:9d2c:2f00::/96"  # 与已有网段冲突时替换
+    exclude:
+      domain_suffixes: ["local", "lan", "home.arpa"]  # 可添加需要真实 IP 的内网域名
 
 routing:
-  resolve_destination: true  # 需要目标 IP 才解析域名，默认 false
-  rules:  # 从上往下匹配，首条命中生效
-    - match:
-        geosite: ["category-ads-all"]  # 分类名由数据库提供
-      outbound: block  # 引用 outbounds 下的 block
-    - match:
-        inbounds: [personal_vless]  # 引用 inbounds 下的 personal_vless
+  resolve_destination: true  # 只在目标 IP 规则需要时解析域名
+  rules:
+    - match: { domain_suffixes: ["local", "lan", "home.arpa"] }
       outbound: direct
-    - match:
-        or:
-          - geosite: ["cn"]  # 中国站点域名
-          - geoip: ["cn", "private"]  # 中国大陆或私有 IP，支持域名解析结果
+    - match: { geosite: ["geolocation-!cn"] }  # 包括 Google、YouTube 等境外服务
+      outbound: proxy
+    - match: { geosite: ["cn"] }
       outbound: direct
-  default_outbound: proxy  # 剩余流量使用 outbounds 下的 proxy
+    - match: { geoip: ["private", "cn"] }  # 内网地址和中国大陆地址
+      outbound: direct
+  default_outbound: proxy
 ```
 
-每份本地配置只引用本文件定义的入站、出站、用户集合和 DNS 上游。各面板也独立使用自己下发的配置。不同来源可以使用同名的出站或 DNS 上游，监听端口仍需避开实际冲突。
+- Windows 启用 TUN 需要管理员权限和匹配架构的 `wintun.dll`。Linux 需要 TUN 网卡管理权限、`iproute2` 和 `systemd-resolved`。可按 [TUN 入站](inbounds/tun.md)切换为手动代理入口。
+- Geo 数据在首次启动时下载。如果本机无法访问下载源，先从 [MetaCubeX 数据发布页](https://github.com/MetaCubeX/meta-rules-dat/releases)取得两份 `.dat`，再把 `url` 换成示例里的 `file`。
+- 本地 HTTP/SOCKS5 软件可分别连接 `127.0.0.1:7890` 或 `127.0.0.1:1080`。希望由 Oxrift 处理 SOCKS5 的目标域名时，应用选择在代理端解析域名，例如 curl 使用 `socks5h://127.0.0.1:1080`。
 
-`protocol: direct`、`interface: v2node`、DNS 地址 `system` 等值由各字段定义。域名、UUID、端口和路径填写实际值，Geo 分类名从所用数据库里选取。
+## 检查与启动
 
-| 代理配置字段 | 配置文档 |
-| --- | --- |
-| `inbounds`、`user_sets` | [入站通用字段](inbounds/README.md) · [用户集合](inbounds/README.md#用户集合) |
-| `outbounds` | [出站通用字段及各协议](outbounds/README.md) |
-| `transport`、`security` | [传输配置](transports/README.md) · [安全设置](security/README.md) |
-| `dns` | [DNS 上游与解析规则](dns.md) |
-| `geodata` | [GeoSite 和 GeoIP 数据源](geodata.md) |
-| `rule_providers` | [DNS 和路由共用的域名集合](rule-providers.md) |
-| `routing` | [路由规则与默认出站](routing.md) |
+在保存文件的目录运行以下命令。`check` 会校验配置和证书文件等依赖。实际监听端口、TUN 权限和节点连通性在启动及连接时检查。
+
+```sh
+oxrift check --config oxrift.yaml
+oxrift run --config oxrift.yaml
+```

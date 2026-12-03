@@ -32,17 +32,27 @@ user_sets:
 | 字段 | 说明 |
 | --- | --- |
 | `protocol` | 必填。选择下方[支持的协议](#协议)，协议页列出专属字段。 |
-| `listen` | 必填。监听地址和端口，例如 `"127.0.0.1:1080"` 或 `"[::1]:1080"`。进程内的所有监听地址统一检查冲突。 |
+| `listen` | 套接字入站必填，TUN 使用 `tun` 块。监听地址和端口，例如 `"127.0.0.1:1080"` 或 `"[::1]:1080"`。进程内的所有监听地址统一检查冲突。 |
 | `user_set` | 引用本文件的[用户集合](#用户集合)，是否必填由协议决定。 |
 | `transport` | 可选，默认 RAW (TCP)。见[传输方式及字段](../transports/README.md)。使用内建传输的协议按协议页填写。 |
 | `security` | 可选。示例使用 [TLS 入站](../security/tls.md#入站)，可用类型见[安全设置](../security/README.md)。 |
-| `multiplex` | 可选。在普通 VLESS 或 VMess 入站接受 [sing-mux](../multiplex.md#服务端)。 |
+| `multiplex` | 可选。在 [VLESS](vless.md#多路复用) 或 [VMess](vmess.md#多路复用) 入站接受 sing-mux。 |
+| `udp_over_tcp` | 可选。见 [SOCKS5](socks5.md#udp-over-tcp)、[VLESS](vless.md#udp-over-tcp)、[VMess](vmess.md#udp-over-tcp)、[Shadowsocks](shadowsocks.md#udp-over-tcp) 或 [NaïveProxy](naive.md#udp-over-tcp)。 |
 
 ## 用户集合
 
 `user_sets` 与 `inbounds` 同级。集合名和集合内的用户名可自定。改集合名时同步更新 `user_set` 引用。
 
-凭据字段由协议决定。用户可选填 `speed_limit` 和 `device_limit`，分别是带单位的速率上限和同时在线的不同来源 IP 数上限。入站使用本文件的[路由](../routing.md)，省略路由时默认直连。
+| 用户字段 | 说明 |
+| --- | --- |
+| `uuid` | VLESS、VMess 和 TUIC 的用户 UUID。 |
+| `password` | Trojan、AnyTLS、Hysteria2、TUIC、NaïveProxy 和 Mieru 的用户密码。 |
+| `key` | Shadowsocks AEAD-2022 AES 多用户的 Base64 用户密钥。 |
+| `flow` | 仅 VLESS 用户可填，`xtls-rprx-vision` 表示启用 Vision。 |
+| `speed_limit` | 可选，带单位的速率上限，例如 `"100Mbps"`。 |
+| `device_limit` | 可选，同时在线的不同来源 IP 数上限。 |
+
+入站使用本文件的[路由](../routing.md)，省略路由时默认直连。
 
 ## 协议
 

@@ -52,7 +52,7 @@ remote_configs:
 
 [Shadowsocks](../inbounds/shadowsocks.md) 支持经典 AEAD（`aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`）和 AEAD-2022 AES。经典 AEAD 使用订阅中的用户 UUID 作为密码，AEAD-2022 AES 使用节点密钥和用户密钥。两种模式都按用户统计流量，在同一端口监听 TCP 和 UDP。
 
-普通 VLESS 和 VMess 节点可通过面板下发的 `oxrift_multiplex` 接受 [sing-mux](../multiplex.md#v2node-托管节点)。
+支持多路复用的面板通过 `oxrift_multiplex` 为普通 VLESS 和 VMess 节点开启 sing-mux，字段见 [VLESS 入站](../inbounds/vless.md#多路复用)和 [VMess 入站](../inbounds/vmess.md#多路复用)。省略时关闭。新子流使用当前节点路由，已转发的子流沿用建立时选定的出站。
 
 VLESS Encryption 在面板的节点设置中启用。加密模式、票据有效期、服务端填充和私钥随节点配置下发。客户端使用面板订阅中的配对参数。
 

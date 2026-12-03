@@ -10,6 +10,7 @@ outbounds:
     password: "replace-with-a-long-password"
     mieru:
       network: tcp
+      # mtu: 1400  # 改用 network: udp 后可调整
 ```
 
 | 字段 | 说明 |

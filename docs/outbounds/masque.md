@@ -16,6 +16,10 @@ outbounds:
       username: "alice"
       password: "replace-with-your-masque-password"
       remote_nameserver: ["1.1.1.1", "2606:4700:4700::1111"]
+      # path: "/.well-known/masque/ip/{target}/{ipproto}/"
+      # host: "proxy.example.net"
+      # headers:
+      #   X-Proxy-Label: "edge"  # HTTP 请求头键名按服务端要求填写
 ```
 
 | 字段 | 说明 |

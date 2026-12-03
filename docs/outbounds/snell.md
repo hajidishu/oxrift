@@ -10,6 +10,7 @@ outbounds:
     port: 44046
     snell:
       version: 4
+      # mode: unshaped  # 改用 version: 6 时必填
       psk: "replace-with-your-snell-psk"
 ```
 

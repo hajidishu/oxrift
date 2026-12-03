@@ -20,6 +20,8 @@ inbounds:
 
 | 字段 | 说明 |
 | --- | --- |
+| `protocol` | 填 `masque`。 |
+| `listen` | 必填，节点监听地址和端口，使用 ALPN 选择 TCP 或 UDP。 |
 | `security` | 必填。使用 [TLS](../security/tls.md) 提供证书和私钥。 |
 | `security.alpn` | `h2` 使用 TCP，`h3` 使用 UDP。两者都填时监听同一个端口号。省略时只启用 `h3`。按需放行这两种流量。 |
 | `masque.username`、`masque.password` | 必填。客户端使用同一组 HTTP Basic 凭据。用户名不能含有 `:`。 |

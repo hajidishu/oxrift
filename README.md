@@ -70,6 +70,6 @@ inbounds:
 ## 配置文档
 
 - [在线文档](https://hajidishu.github.io/oxrift/)
-- [全局配置](docs/configuration.md) · [完整 YAML 示例](docs/configuration-example.md)
-- [V2Node 面板接入](docs/panels/v2node.md) · [多路复用](docs/multiplex.md)
+- [配置参考](docs/configuration.md) · [服务端与客户端示例](docs/configuration-example.md)
+- [V2Node 面板接入](docs/panels/v2node.md) · [VLESS](docs/inbounds/vless.md) · [VMess](docs/inbounds/vmess.md)
 - [待办功能](docs/TODO.md)
