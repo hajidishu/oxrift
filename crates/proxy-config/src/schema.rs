@@ -135,6 +135,10 @@ pub enum Protocol {
 }
 
 impl Protocol {
+    pub fn supports_udp_over_tcp(self) -> bool {
+        matches!(self, Self::Socks5 | Self::Shadowsocks)
+    }
+
     pub fn is_transparent(self) -> bool {
         matches!(self, Self::Redirect | Self::Tproxy)
     }
@@ -160,6 +164,8 @@ pub struct Inbound {
     pub naive: Option<NaiveInbound>,
     pub mieru: Option<MieruInbound>,
     pub multiplex: Option<MultiplexInbound>,
+    #[serde(default)]
+    pub udp_over_tcp: bool,
     #[serde(default)]
     pub transport: Transport,
     #[serde(default)]
@@ -277,6 +283,7 @@ pub struct Outbound {
     pub flow: Option<VlessFlow>,
     pub packet_encoding: Option<VlessPacketEncoding>,
     pub multiplex: Option<MultiplexOutbound>,
+    pub udp_over_tcp: Option<crate::UdpOverTcp>,
     pub username: Option<String>,
     pub cipher: Option<String>,
     pub password: Option<SecretValue>,

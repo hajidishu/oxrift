@@ -1,5 +1,7 @@
 use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::{
     Stream,
     protocol::{
@@ -25,9 +27,34 @@ pub struct Forward<'a> {
     pub router: &'a Arc<Router>,
     pub permits: &'a Arc<Semaphore>,
     pub budget: &'a BufferBudget,
+    pub handshake: Duration,
     pub connect: Duration,
     pub idle: Duration,
     pub peer: SocketAddr,
+}
+
+impl Forward<'_> {
+    pub async fn uot(
+        self,
+        mut stream: Stream,
+        version: uot::Version,
+        account: Option<Arc<Session>>,
+        stop: &CancellationToken,
+    ) -> Result<()> {
+        let user_stop = account.as_deref().map(|session| session.cancel().clone());
+        let relay = async {
+            let fixed = timeout(self.handshake, uot::read_request(&mut *stream, version)).await??;
+            forward(stream, Framing::Uot(fixed), None, self, account).await
+        };
+        tokio::select! {
+            result = relay => result,
+            _ = stop.cancelled() => Ok(()),
+            _ = async {
+                if let Some(token) = user_stop { token.cancelled().await; }
+                else { std::future::pending::<()>().await; }
+            } => Ok(()),
+        }
+    }
 }
 
 pub enum Framing {

@@ -435,6 +435,7 @@ fn prepare_node(
         None
     };
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
+    state.udp_over_tcp = spec.udp_over_tcp;
     state.shadowsocks = shadowsocks;
     state.tproxy = tproxy;
     state.quic = quic;

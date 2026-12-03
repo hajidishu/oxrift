@@ -1,0 +1,28 @@
+# UDP over TCP
+
+当客户端只能通过 TCP 连到代理节点时，可以把 UDP 报文放进代理的 TCP 连接。节点收到后再按实际目标转发 UDP。连接丢包时，TCP 重传会增加后续报文的延迟。
+
+## 出站
+
+以下示例为 Shadowsocks 节点开启 UoT，使用默认的 v2。上游入站也需要支持这个版本。
+
+```yaml
+outbounds:
+  office:  # “office”为可自定义的出站名
+    protocol: shadowsocks
+    server: proxy.example.net
+    port: 8388
+    cipher: chacha20-ietf-poly1305
+    password: "replace-with-your-shadowsocks-password"
+    udp_over_tcp: true
+```
+
+连接使用 v1 的节点时，将 `udp_over_tcp: true` 改为 `udp_over_tcp: { version: 1 }`。出站省略该字段时使用该协议原有的 UDP 方式。Oxrift 的 v2 出站为每个目标创建一条 UDP 流，地址只在流开头发送一次。
+
+## 入站
+
+在 [Shadowsocks](inbounds/shadowsocks.md) 或 [SOCKS5](inbounds/socks5.md) 入站加上 `udp_over_tcp: true`。同一个监听端口会接受 v1、v2 固定目标和 v2 多目标请求，也继续接受普通 TCP 和原生 UDP 请求。路由规则匹配每个 UDP 报文的真实目标。
+
+[AnyTLS](inbounds/anytls.md) 已内置 UoT v2，直接使用 AnyTLS 配置即可。
+
+启用 UoT 后，Mihomo 的 Shadowsocks 出站默认用 v1，sing-box 默认用 v2。对接 Oxrift 入站时两个版本都可用。 [Mihomo Shadowsocks](https://wiki.metacubex.one/en/config/proxies/ss/#udp-over-tcp-version) · [sing-box UoT](https://sing-box.sagernet.org/configuration/shared/udp-over-tcp/)

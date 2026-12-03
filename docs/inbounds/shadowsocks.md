@@ -21,3 +21,5 @@ inbounds:
 节点使用协议自带的 TCP 与 UDP 传输及加密。[Shadowsocks AEAD-2022 规范](https://shadowsocks.org/doc/sip022.html)
 
 经典 AEAD 多用户节点由 [V2Node](../panels/v2node.md) 托管，用户密码随订阅下发。
+
+填写 `udp_over_tcp: true` 可启用 [UDP over TCP](../udp-over-tcp.md)。

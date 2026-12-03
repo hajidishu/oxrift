@@ -11,7 +11,7 @@ use proxy_core::{
     protocol::{
         Destination,
         datagram::{DatagramLink, read_length_prefixed},
-        mux, shadowsocks, snell, socks5, trojan, vless, vmess,
+        mux, shadowsocks, snell, socks5, trojan, uot, vless, vmess,
     },
     relay::{self, BufferBudget},
     routing::Router,
@@ -57,6 +57,7 @@ pub struct NodeState {
     pub vless_flow: Option<VlessFlow>,
     pub(super) multiplex: super::multiplex::Policy,
     pub(super) xudp: Arc<super::xudp::Registry>,
+    pub(super) udp_over_tcp: bool,
     pub staleness: Option<(Arc<Mutex<Instant>>, Duration)>,
 }
 
@@ -96,6 +97,7 @@ impl NodeState {
             vless_flow: None,
             multiplex: Default::default(),
             xudp: Default::default(),
+            udp_over_tcp: false,
             staleness: None,
         }
     }
@@ -157,6 +159,16 @@ pub async fn connection(
                         .await;
                 }
             };
+            if let Some(version) = uot::version(&destination) {
+                if !node.udp_over_tcp {
+                    socks5::respond(&mut stream, 2).await?;
+                    anyhow::bail!("UDP over TCP is disabled on this listener");
+                }
+                socks5::respond(&mut stream, 0).await?;
+                return super::stream_udp::context(&node, &shared, peer)
+                    .uot(stream, version, None, &cancellation)
+                    .await;
+            }
             let connection = timeout(
                 shared.connect,
                 node.router.connect(&node.name, peer, &destination),
@@ -420,6 +432,15 @@ pub async fn connection(
                 .map(|id| node.users.connect_exact(id, peer.ip()))
                 .transpose()?;
             authenticated();
+            if let Some(version) = uot::version(&destination) {
+                ensure!(
+                    node.udp_over_tcp,
+                    "UDP over TCP is disabled on this listener"
+                );
+                return super::stream_udp::context(&node, &shared, peer)
+                    .uot(stream, version, session.map(Arc::new), &cancellation)
+                    .await;
+            }
             let mut target = timeout(
                 shared.connect,
                 node.router.connect(&node.name, peer, &destination),

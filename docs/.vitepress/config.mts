@@ -97,6 +97,7 @@ export default defineConfig({
           { text: 'TLS', link: '/security/tls' },
           { text: 'REALITY', link: '/security/reality' },
           { text: '多路复用', link: '/multiplex' },
+          { text: 'UDP over TCP', link: '/udp-over-tcp' },
         ],
       },
       {

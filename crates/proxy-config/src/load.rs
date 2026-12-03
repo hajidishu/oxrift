@@ -95,6 +95,10 @@ pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {
 impl ProxyConfig {
     fn validate(&self) -> Result<()> {
         for (name, inbound) in &self.inbounds {
+            ensure!(
+                !inbound.udp_over_tcp || inbound.protocol.supports_udp_over_tcp(),
+                "inbounds.{name}.udp_over_tcp is unsupported for this protocol"
+            );
             match (inbound.protocol, &inbound.tun, inbound.listen) {
                 (crate::Protocol::Tun, Some(tun), None) => {
                     tun.validate()

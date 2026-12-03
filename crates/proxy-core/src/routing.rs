@@ -32,7 +32,7 @@ pub struct Router {
 enum RouteOutbound {
     Direct,
     Reject,
-    Socks5(Box<socks5::Client>),
+    Socks5(Box<socks5::Client>, Option<uot::Version>),
     Snell(Box<crate::protocol::snell::Client>),
     Masque(Box<crate::protocol::masque::Client>),
     Naive(Box<crate::protocol::naive::Client>),
@@ -41,7 +41,7 @@ enum RouteOutbound {
     Anytls(Box<anytls::Client>),
     Trojan(Box<TrojanOutbound>),
     Vmess(Arc<VmessOutbound>),
-    Shadowsocks(Box<shadowsocks::Client>),
+    Shadowsocks(Box<shadowsocks::Client>, Option<uot::Version>),
     Quic(Box<quic::Client>),
 }
 
@@ -348,12 +348,12 @@ impl Router {
 impl RouteOutbound {
     async fn connect_tcp(&self, target: &Destination) -> Result<Stream> {
         match self {
-            Self::Socks5(client) => client.connect(target).await,
+            Self::Socks5(client, _) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
             Self::Masque(client) => client.connect(target).await,
             Self::Naive(client) => client.connect(target).await,
             Self::Mieru(client) => client.connect(target).await,
-            Self::Shadowsocks(client) => client.connect(target).await,
+            Self::Shadowsocks(client, _) => client.connect(target).await,
             Self::Quic(client) => client.connect(target).await,
             Self::Vless(outbound) => outbound.tcp(target).await,
             Self::Anytls(client) => client.connect(target).await,
@@ -369,11 +369,17 @@ impl RouteOutbound {
         association: Option<u64>,
     ) -> Result<DatagramLink> {
         match self {
+            Self::Socks5(_, Some(version)) | Self::Shadowsocks(_, Some(version)) => {
+                let stream = self.connect_tcp(&uot::service(*version)).await?;
+                Ok(DatagramLink::Uot(Box::new(
+                    uot::Datagrams::open(stream, *version, target).await?,
+                )))
+            }
             Self::Mieru(client) => Ok(DatagramLink::Mieru(Box::new(client.udp().await?))),
-            Self::Socks5(client) => Ok(DatagramLink::Socks5(Box::new(client.udp().await?))),
+            Self::Socks5(client, None) => Ok(DatagramLink::Socks5(Box::new(client.udp().await?))),
             Self::Snell(client) => Ok(DatagramLink::Snell(Box::new(client.udp().await?))),
             Self::Masque(client) => Ok(DatagramLink::Masque(Box::new(client.udp(target).await?))),
-            Self::Shadowsocks(client) => {
+            Self::Shadowsocks(client, None) => {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
             Self::Quic(client) => Ok(DatagramLink::Quic(Box::new(client.udp().await?))),
@@ -396,6 +402,13 @@ impl RouteOutbound {
 
     fn new(config: Outbound, base: &Path, resolver: NodeResolver) -> Result<Self> {
         proxy_config::validate_layers(&config.transport, &config.security)?;
+        ensure!(
+            config.udp_over_tcp.is_none() || config.protocol.supports_udp_over_tcp(),
+            "udp_over_tcp is unsupported for this protocol"
+        );
+        let uot = config
+            .udp_over_tcp
+            .and_then(proxy_config::UdpOverTcp::version);
         ensure!(
             matches!(config.protocol, Protocol::Vless | Protocol::Vmess)
                 || config.multiplex.is_none(),
@@ -524,12 +537,10 @@ impl RouteOutbound {
                     (None, None) => None,
                     _ => bail!("SOCKS5 username and password must be configured together"),
                 };
-                Ok(Self::Socks5(Box::new(socks5::Client::new(
-                    server,
-                    port,
-                    credentials,
-                    resolver,
-                )?)))
+                Ok(Self::Socks5(
+                    Box::new(socks5::Client::new(server, port, credentials, resolver)?),
+                    uot,
+                ))
             }
             Protocol::Shadowsocks => {
                 ensure!(
@@ -544,9 +555,12 @@ impl RouteOutbound {
                     .password
                     .context("password is required")?
                     .read(base)?;
-                Ok(Self::Shadowsocks(Box::new(shadowsocks::Client::new(
-                    &server, port, &cipher, password, resolver,
-                )?)))
+                Ok(Self::Shadowsocks(
+                    Box::new(shadowsocks::Client::new(
+                        &server, port, &cipher, password, resolver,
+                    )?),
+                    uot,
+                ))
             }
             Protocol::Hysteria2 | Protocol::Tuic => {
                 Ok(Self::Quic(Box::new(quic_outbound(config, base, resolver)?)))

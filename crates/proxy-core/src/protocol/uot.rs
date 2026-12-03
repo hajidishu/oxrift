@@ -41,6 +41,14 @@ pub fn version(destination: &Destination) -> Option<Version> {
     }
 }
 
+pub(crate) fn validate_stream_target(destination: &Destination) -> Result<()> {
+    ensure!(
+        destination.port != 0 || version(destination).is_some(),
+        "target port is zero"
+    );
+    Ok(())
+}
+
 pub(crate) fn write_fixed_request(destination: &Destination, output: &mut Vec<u8>) -> Result<()> {
     validate_address(destination)?;
     output.push(1);
@@ -152,6 +160,20 @@ impl Datagrams {
             reader: Reader::default(),
             addressed: version == Version::V1,
         }
+    }
+
+    pub(crate) async fn open(
+        mut stream: Stream,
+        version: Version,
+        target: &Destination,
+    ) -> Result<Self> {
+        if version == Version::V2 {
+            let mut request = Vec::new();
+            write_fixed_request(target, &mut request)?;
+            stream.write_all(&request).await?;
+            stream.flush().await?;
+        }
+        Ok(Self::new(stream, version))
     }
 
     pub(crate) async fn send(&mut self, destination: &Destination, data: &[u8]) -> Result<()> {

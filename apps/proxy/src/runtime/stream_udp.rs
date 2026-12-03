@@ -41,6 +41,7 @@ pub(super) fn context<'a>(
         router: &node.router,
         permits: &shared.permits,
         budget: &shared.budget,
+        handshake: shared.handshake,
         connect: shared.connect,
         idle: shared.idle,
         peer,

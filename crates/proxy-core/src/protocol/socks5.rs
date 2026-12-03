@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use anyhow::{Result, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{Destination, address::Host};
+use super::{Destination, address::Host, uot};
 
 pub enum Request {
     Connect(Destination),
@@ -36,7 +36,11 @@ pub async fn read_command(
     let mut header = [0; 3];
     stream.read_exact(&mut header).await?;
     match header {
-        [5, 1, 0] => Ok(Request::Connect(Destination::read_socks(stream).await?)),
+        [5, 1, 0] => {
+            let target = Destination::read_socks_endpoint(stream).await?;
+            uot::validate_stream_target(&target)?;
+            Ok(Request::Connect(target))
+        }
         [5, 3, 0] => {
             Destination::read_socks_endpoint(stream).await?;
             Ok(Request::Associate)
