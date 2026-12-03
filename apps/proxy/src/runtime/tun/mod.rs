@@ -50,8 +50,8 @@ impl Selected {
             let active = fake.as_ref().map_or_else(Vec::new, |fake| fake.ranges());
             if !active.is_empty() {
                 anyhow::ensure!(
-                    settings.auto_route && settings.dns_mode == proxy_config::TunDnsMode::Native,
-                    "dns.fake_ip requires a selected TUN with auto_route and dns_mode: native"
+                    settings.auto_route && settings.dns_mode != proxy_config::TunDnsMode::Disabled,
+                    "dns.fake_ip requires a selected TUN with auto_route and dns_mode: native or hijack"
                 );
                 for pool in &active {
                     anyhow::ensure!(
@@ -100,8 +100,8 @@ impl Selected {
         #[cfg(any(windows, target_os = "linux"))]
         {
             use anyhow::Context;
-            let native = self.settings.dns_mode == proxy_config::TunDnsMode::Native;
-            let system = native
+            let configure_dns = self.settings.dns_mode != proxy_config::TunDnsMode::Disabled;
+            let system = configure_dns
                 .then(|| {
                     dns::system::Guard::set(platform::system_dns()?)
                         .context("record original system DNS")
@@ -148,13 +148,13 @@ impl Selected {
                 self.name,
                 self.settings.device
             );
-            let native_dns = native
+            let native_dns = configure_dns
                 .then(|| {
                     platform::NativeDns::enable(Arc::clone(&device), &self.settings)
                         .context("configure system DNS for TUN")
                 })
                 .transpose()?;
-            let service = native.then(|| {
+            let service = configure_dns.then(|| {
                 Arc::new(dns::Service::new(
                     self.router.resolver().clone(),
                     self.fake.clone(),

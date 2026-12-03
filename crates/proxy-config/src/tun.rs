@@ -25,6 +25,7 @@ pub enum TunDnsMode {
     #[default]
     Disabled,
     Native,
+    Hijack,
 }
 
 fn default_mtu() -> u16 {

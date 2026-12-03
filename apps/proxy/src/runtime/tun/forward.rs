@@ -122,35 +122,40 @@ impl Forward {
         mtu: usize,
         permit: OwnedSemaphorePermit,
     ) -> Result<Self> {
+        let settings = &tun.selection.settings;
         let dns = tun
             .service
             .as_ref()
-            .filter(|_| target.port() == 53 && tun.dns_addresses.contains(&target.ip()))
+            .filter(|_| {
+                target.port() == 53
+                    && (settings.dns_mode == proxy_config::TunDnsMode::Hijack
+                        || tun.dns_addresses.contains(&target.ip()))
+            })
             .cloned();
-        anyhow::ensure!(
-            dns.is_some()
-                || !tun
-                    .selection
-                    .settings
+        let mapping = if dns.is_some() {
+            None
+        } else {
+            anyhow::ensure!(
+                !settings
                     .addresses
                     .iter()
                     .any(|net| net.contains(&target.ip())),
-            "target lies inside the TUN interface subnet"
-        );
-        anyhow::ensure!(
-            !tun.selection
-                .other_pools
-                .iter()
-                .any(|pool| pool.contains(&target.ip())),
-            "Fake-IP belongs to a different configuration",
-        );
-        let mapping = tun
-            .selection
-            .fake
-            .as_ref()
-            .map(|fake| fake.resolve(target.ip()))
-            .transpose()?
-            .flatten();
+                "target lies inside the TUN interface subnet"
+            );
+            anyhow::ensure!(
+                !tun.selection
+                    .other_pools
+                    .iter()
+                    .any(|pool| pool.contains(&target.ip())),
+                "Fake-IP belongs to a different configuration",
+            );
+            tun.selection
+                .fake
+                .as_ref()
+                .map(|fake| fake.resolve(target.ip()))
+                .transpose()?
+                .flatten()
+        };
         Ok(Self {
             router: Arc::clone(&tun.selection.router),
             inbound: tun.selection.name.clone(),

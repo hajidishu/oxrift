@@ -107,7 +107,9 @@ dns:
 
 ## TUN DNS 和 Fake-IP
 
-[TUN 入站](inbounds/tun.md)使用 `dns_mode: native` 时，系统可以把 UDP 和 TCP DNS 查询交给该实例。Oxrift 按 `hosts`、`rules` 和 `default_nameserver` 回答。`system` 使用启用 TUN 前记录的上游。
+[TUN 入站](inbounds/tun.md)使用 `dns_mode: native` 时，系统将 TUN 地址用作 DNS。`dns_mode: hijack` 还会接管进入该 TUN、发往任意目标地址的 UDP 和 TCP 53 端口查询。例如，应用向 `8.8.8.8:53` 查询时，Oxrift 通过当前配置的内置 DNS 解析，并以 `8.8.8.8:53` 为来源返回结果。配置了相应地址族的 TUN 可以处理 IPv4 和 IPv6 查询。
+
+Oxrift 按 `hosts`、`rules` 和 `default_nameserver` 回答。`system` 使用启用 TUN 前记录的上游。劫持只处理进入 TUN 的明文 DNS。路由排除的流量会绕过 TUN。应用自行发送的 DoH、DoT 或 DoQ 仍按普通流量分流。
 
 开启 Fake-IP 后，应用查询时获得一个临时地址。它连接临时地址时，Oxrift 找回域名，再应用路由规则。比如 `domain_suffixes: ["example.org"]` 可以匹配通过 Fake-IP 接入的 `www.example.org`。
 
@@ -128,7 +130,7 @@ dns:
 
 | 字段 | 说明 |
 | --- | --- |
-| `enabled` | 默认 `false`。启用时所选 TUN 需配置 `auto_route: true` 和 `dns_mode: native`。 |
+| `enabled` | 默认 `false`。启用时所选 TUN 需配置 `auto_route: true`，并将 `dns_mode` 设为 `native` 或 `hijack`。 |
 | `ipv4_range` | A 查询的临时地址池，选用 `198.18.0.0/15` 内的空闲网段。 |
 | `ipv6_range` | AAAA 查询的临时地址池，选用 `fd00::/8` 内的空闲网段。 |
 | `ttl` | 应用缓存临时地址的时长，默认 `"60s"`。可填 1 到 600 秒。 |

@@ -25,7 +25,7 @@ inbounds:
       addresses: ["172.30.255.1/30", "fd7a:9d2c:1f00::1/126"]
       mtu: 1500
       auto_route: true
-      dns_mode: native
+      dns_mode: hijack
       route_exclude: ["192.168.1.0/24"]
 ```
 
@@ -42,7 +42,7 @@ inbounds:
 | `tun.mtu` | 默认 `1500`，范围 `1280` 到 `9000`。 |
 | `tun.auto_route` | 默认 `false`，此时由用户配置路由。填 `true` 时自动设置已配置地址族的路由。 |
 | `tun.route_exclude` | 可选，自动路由要绕过的 CIDR，走原系统路由。 |
-| `tun.dns_mode` | 默认 `disabled`。填 `native` 时让系统使用 TUN 的 DNS，需要 `auto_route: true`。见 [TUN DNS 和 Fake-IP](../dns.md#tun-dns-和-fake-ip)。 |
+| `tun.dns_mode` | 默认 `disabled`。填 `native` 时让系统使用 TUN 的 DNS。填 `hijack` 时还会接管进入 TUN 的 UDP 和 TCP 53 端口查询。两种模式均需 `auto_route: true`。见 [TUN DNS 和 Fake-IP](../dns.md#tun-dns-和-fake-ip)。 |
 
 TUN 进入 [路由](../routing.md) 时可以用该入站名匹配。例如 `match: { inbounds: [local_tun], network: udp }`。原来的具体系统路由（如直连局域网网段）优先于自动接管的默认路由。在 Oxrift 路由中选直连时，连接仍经过 Oxrift，再由原有出口拨号。
 
