@@ -35,7 +35,7 @@ enum RouteOutbound {
     Socks5(Box<socks5::Client>, Option<uot::Version>),
     Snell(Box<crate::protocol::snell::Client>),
     Masque(Box<crate::protocol::masque::Client>),
-    Naive(Box<crate::protocol::naive::Client>),
+    Naive(Box<crate::protocol::naive::Client>, Option<uot::Version>),
     Mieru(Box<mieru::Client>),
     Vless(Arc<VlessOutbound>),
     Anytls(Box<anytls::Client>),
@@ -351,7 +351,7 @@ impl RouteOutbound {
             Self::Socks5(client, _) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
             Self::Masque(client) => client.connect(target).await,
-            Self::Naive(client) => client.connect(target).await,
+            Self::Naive(client, _) => client.connect(target).await,
             Self::Mieru(client) => client.connect(target).await,
             Self::Shadowsocks(client, _) => client.connect(target).await,
             Self::Quic(client) => client.connect(target).await,
@@ -369,7 +369,9 @@ impl RouteOutbound {
         association: Option<u64>,
     ) -> Result<DatagramLink> {
         match self {
-            Self::Socks5(_, Some(version)) | Self::Shadowsocks(_, Some(version)) => {
+            Self::Socks5(_, Some(version))
+            | Self::Shadowsocks(_, Some(version))
+            | Self::Naive(_, Some(version)) => {
                 let stream = self.connect_tcp(&uot::service(*version)).await?;
                 Ok(DatagramLink::Uot(Box::new(
                     uot::Datagrams::open(stream, *version, target).await?,
@@ -395,7 +397,7 @@ impl RouteOutbound {
                 uot::Version::V2,
             )))),
             Self::Vless(outbound) => outbound.udp(target, association).await,
-            Self::Naive(_) => bail!("Naive only supports TCP"),
+            Self::Naive(_, None) => bail!("Naive UDP requires udp_over_tcp"),
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
         }
     }
@@ -455,9 +457,10 @@ impl RouteOutbound {
             "masque requires the MASQUE protocol"
         );
         match config.protocol {
-            Protocol::Naive => Ok(Self::Naive(Box::new(crate::protocol::naive::Client::new(
-                config, base, resolver,
-            )?))),
+            Protocol::Naive => Ok(Self::Naive(
+                Box::new(crate::protocol::naive::Client::new(config, base, resolver)?),
+                uot,
+            )),
             Protocol::Masque => {
                 ensure!(
                     matches!(config.transport, Transport::Raw),

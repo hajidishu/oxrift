@@ -136,7 +136,7 @@ pub enum Protocol {
 
 impl Protocol {
     pub fn supports_udp_over_tcp(self) -> bool {
-        matches!(self, Self::Socks5 | Self::Shadowsocks)
+        matches!(self, Self::Socks5 | Self::Shadowsocks | Self::Naive)
     }
 
     pub fn is_transparent(self) -> bool {

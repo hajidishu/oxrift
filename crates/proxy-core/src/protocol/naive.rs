@@ -15,7 +15,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use http::{HeaderValue, Request, header::PROXY_AUTHORIZATION, uri::Authority};
 use proxy_config::Security;
 
-use super::{Destination, address::Host};
+use super::{Destination, address::Host, uot};
 
 pub(crate) use client::Client;
 pub use server::{Forward, Server};
@@ -44,8 +44,7 @@ fn destination(request: &Request<()>) -> Result<Destination> {
         .context("missing CONNECT authority")?;
     let port = authority
         .port_u16()
-        .filter(|port| *port != 0)
-        .context("CONNECT authority needs a nonzero port")?;
+        .context("CONNECT authority needs a port")?;
     let host = authority.host();
     ensure!(
         !authority.as_str().contains('@'),
@@ -59,7 +58,9 @@ fn destination(request: &Request<()>) -> Result<Destination> {
         Err(_) if unbracketed.is_none() && !host.is_empty() => Host::Domain(host.to_owned()),
         Err(_) => anyhow::bail!("invalid CONNECT host"),
     };
-    Ok(Destination { host, port })
+    let target = Destination { host, port };
+    uot::validate_stream_target(&target)?;
+    Ok(target)
 }
 
 fn credential(username: &str, password: &str) -> Result<()> {

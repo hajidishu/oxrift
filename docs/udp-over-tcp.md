@@ -21,7 +21,7 @@ outbounds:
 
 ## 入站
 
-在 [Shadowsocks](inbounds/shadowsocks.md) 或 [SOCKS5](inbounds/socks5.md) 入站加上 `udp_over_tcp: true`。同一个监听端口会接受 v1、v2 固定目标和 v2 多目标请求，也继续接受普通 TCP 和原生 UDP 请求。路由规则匹配每个 UDP 报文的真实目标。
+在 [Shadowsocks](inbounds/shadowsocks.md)、[SOCKS5](inbounds/socks5.md) 或 [NaïveProxy](inbounds/naive.md) 入站加上 `udp_over_tcp: true`。同一个监听端口会接受 v1、v2 固定目标和 v2 多目标请求，也继续接受普通 TCP 和原生 UDP 请求。路由规则匹配每个 UDP 报文的真实目标。NaïveProxy 在 H2 使用 TCP，在 H3 使用 QUIC 可靠流。
 
 [AnyTLS](inbounds/anytls.md) 已内置 UoT v2，直接使用 AnyTLS 配置即可。
 

@@ -15,6 +15,7 @@ inbounds:
     protocol: naive
     listen: "0.0.0.0:443"
     user_set: naive_users
+    udp_over_tcp: true  # 可选，接受支持 UoT 的客户端
     security:
       type: tls
       certificate_file: "./certs/fullchain.pem"
@@ -28,10 +29,11 @@ inbounds:
 | --- | --- |
 | `listen` | 必填。监听地址和端口。 |
 | `user_set` | 必填。引用 `user_sets` 中的一组用户，组内的键是登录用户名，不能含有冒号。每位用户填写 `password`，可选填 `speed_limit` 和 `device_limit`。 |
+| `udp_over_tcp` | 可选。默认关闭。填写 `true` 接受 [UDP over TCP](../udp-over-tcp.md) v1 和 v2，例如 sing-box 客户端发出的请求。 |
 | `security` | 必填。填写 [TLS](../security/tls.md) 证书和私钥。 |
 | `security.alpn` | 默认 `[h2]`，监听 TCP。填 `[h3]` 时监听 UDP。两者都填时使用同一个端口号。 |
 | `naive.homepage` | 可选。可以填 UTF-8 HTML 文件，或包含 `index.html` 的静态目录。路径相对于代理配置文件。省略时显示内置首页。 |
 
 静态目录可提供 HTML、CSS、JS、图片和字体。启动时载入文件，首页最多 64 KiB，其他单文件最多 1 MiB，目录总内容最多 4 MiB。
 
-NaïveProxy 官方客户端使用 `https://用户:密码@域名:端口` 连接 H2，使用 `quic://用户:密码@域名:端口` 连接 H3。每条 CONNECT 流都按入站所属配置的[路由](../routing.md)转发。H2 和 H3 隧道均承载 TCP。
+NaïveProxy 官方客户端使用 `https://用户:密码@域名:端口` 连接 H2，使用 `quic://用户:密码@域名:端口` 连接 H3。每条 CONNECT 流都按入站所属配置的[路由](../routing.md)转发。H2 和 H3 均可承载 TCP 代理流。

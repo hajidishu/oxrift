@@ -48,6 +48,7 @@ pub(super) fn local(
 pub(super) fn forward(node: &NodeState, shared: &Shared, stop: CancellationToken) -> Forward {
     Forward {
         inbound: node.name.clone(),
+        udp_over_tcp: node.udp_over_tcp,
         router: node.router.clone(),
         users: node.users.clone(),
         permits: shared.permits.clone(),

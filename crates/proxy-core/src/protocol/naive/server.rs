@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use crate::{
     Stream,
-    protocol::quic,
-    relay::{self, BufferBudget},
+    protocol::{quic, uot},
+    relay::{self, BufferBudget, stream_udp},
     routing::Router,
     security::tls,
     transport::http2,
@@ -39,6 +39,7 @@ pub struct Server {
 #[derive(Clone)]
 pub struct Forward {
     pub inbound: String,
+    pub udp_over_tcp: bool,
     pub router: Arc<Router>,
     pub users: Arc<Users>,
     pub permits: Arc<Semaphore>,
@@ -49,8 +50,13 @@ pub struct Forward {
     pub stop: CancellationToken,
 }
 
+enum Target {
+    Tcp(Stream),
+    Uot(uot::Version),
+}
+
 struct Tunnel {
-    target: Stream,
+    target: Target,
     session: Session,
     padding: bool,
     _permit: OwnedSemaphorePermit,
@@ -164,7 +170,7 @@ impl Server {
                         let _ = async {
                             stream.send_response(reply.headers).await?;
                             if let Some(tunnel) = reply.tunnel {
-                                tunnel.forward(http3::accepted(stream), &forward).await?;
+                                tunnel.forward(http3::accepted(stream), &forward, peer).await?;
                             } else {
                                 if !reply.body.is_empty() {
                                     timeout(forward.handshake, stream.send_data(reply.body)).await??;
@@ -194,7 +200,7 @@ impl Server {
         let output = output.send_response(reply.headers, end_stream)?;
         let mut stream = http2::accepted_stream(input, output);
         if let Some(tunnel) = reply.tunnel {
-            tunnel.forward(stream, &forward).await?;
+            tunnel.forward(stream, &forward, peer).await?;
         } else if !reply.body.is_empty() {
             use tokio::io::AsyncWriteExt;
             timeout(forward.handshake, async {
@@ -239,13 +245,8 @@ impl Server {
         let Ok(destination) = destination(&request) else {
             return Reply::empty(StatusCode::BAD_REQUEST);
         };
-        // These are the service names used by the optional sing-box UDP-over-TCP extension.
-        if let crate::protocol::address::Host::Domain(host) = &destination.host
-            && matches!(
-                host.trim_end_matches('.').to_ascii_lowercase().as_str(),
-                "sp.udp-over-tcp.arpa" | "sp.v2.udp-over-tcp.arpa"
-            )
-        {
+        let udp = uot::version(&destination);
+        if udp.is_some() && !forward.udp_over_tcp {
             return Reply::empty(StatusCode::NOT_IMPLEMENTED);
         }
         let Ok(permit) = forward.permits.clone().try_acquire_owned() else {
@@ -254,15 +255,19 @@ impl Server {
         let Ok(session) = forward.users.connect_exact(id, peer.ip()) else {
             return Reply::empty(StatusCode::FORBIDDEN);
         };
-        let target = match timeout(
-            forward.connect,
-            forward.router.connect(&forward.inbound, peer, &destination),
-        )
-        .await
-        {
-            Ok(Ok(target)) => target,
-            Ok(Err(_)) => return Reply::empty(StatusCode::BAD_GATEWAY),
-            Err(_) => return Reply::empty(StatusCode::GATEWAY_TIMEOUT),
+        let target = if let Some(version) = udp {
+            Target::Uot(version)
+        } else {
+            match timeout(
+                forward.connect,
+                forward.router.connect(&forward.inbound, peer, &destination),
+            )
+            .await
+            {
+                Ok(Ok(target)) => Target::Tcp(target),
+                Ok(Err(_)) => return Reply::empty(StatusCode::BAD_GATEWAY),
+                Err(_) => return Reply::empty(StatusCode::GATEWAY_TIMEOUT),
+            }
         };
         let padding = request
             .headers()
@@ -316,25 +321,44 @@ impl Reply {
 }
 
 impl Tunnel {
-    async fn forward(self, stream: Stream, forward: &Forward) -> Result<()> {
+    async fn forward(self, stream: Stream, forward: &Forward, peer: SocketAddr) -> Result<()> {
         let Self {
-            mut target,
+            target,
             session,
             padding: enabled,
             _permit,
         } = self;
         let mut stream = padding::wrap(stream, enabled);
-        tokio::select! {
-            _ = session.cancel().cancelled() => {}
-            result = relay::relay_streams(
-                &mut *stream,
-                &mut *target,
-                &forward.budget,
-                forward.idle,
-                session.rate(),
-                |flow, size| session.count(flow, size),
-            ) => result?,
+        match target {
+            Target::Uot(version) => {
+                let context = stream_udp::Forward {
+                    inbound: &forward.inbound,
+                    router: &forward.router,
+                    permits: &forward.permits,
+                    budget: &forward.budget,
+                    handshake: forward.handshake,
+                    connect: forward.connect,
+                    idle: forward.idle,
+                    peer,
+                };
+                context
+                    .uot(stream, version, Some(Arc::new(session)), &forward.stop)
+                    .await
+            }
+            Target::Tcp(mut target) => {
+                tokio::select! {
+                    _ = session.cancel().cancelled() => {}
+                    result = relay::relay_streams(
+                        &mut *stream,
+                        &mut *target,
+                        &forward.budget,
+                        forward.idle,
+                        session.rate(),
+                        |flow, size| session.count(flow, size),
+                    ) => result?,
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 }
