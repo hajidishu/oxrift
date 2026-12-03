@@ -230,8 +230,10 @@ impl quic::SendStreamUnframed<Bytes> for Send {
         let future = self
             .stopped
             .get_or_insert_with(|| Box::pin(self.stream.stopped()));
+        let result = ready!(future.as_mut().poll(cx));
+        self.stopped = None;
         Poll::Ready(
-            ready!(future.as_mut().poll(cx))
+            result
                 .map(|reason| reason.map(quinn::VarInt::into_inner))
                 .map_err(|err| match err {
                     quinn::StoppedError::ConnectionLost(err) => lost(err),
@@ -246,13 +248,16 @@ fn send(
     cx: &mut Context<'_>,
     data: &mut impl Buf,
 ) -> Poll<Result<usize, StreamErrorIncoming>> {
+    if !data.has_remaining() {
+        return Poll::Ready(Ok(0));
+    }
     let written =
         ready!(Pin::new(stream).poll_write(cx, data.chunk())).map_err(|err| match err {
             quinn::WriteError::Stopped(code) => terminated(code),
             quinn::WriteError::ConnectionLost(err) => lost(err),
             err => unknown(err),
         })?;
-    if written == 0 && data.has_remaining() {
+    if written == 0 {
         return Poll::Ready(Err(unknown(std::io::Error::from(
             std::io::ErrorKind::WriteZero,
         ))));
