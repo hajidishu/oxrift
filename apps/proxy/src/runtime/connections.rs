@@ -46,6 +46,7 @@ pub struct NodeState {
     pub(super) vmess: Option<vmess::Server>,
     pub(super) snell: Option<snell::Server>,
     pub(super) masque: Option<proxy_core::protocol::masque::Server>,
+    pub(super) naive: Option<Arc<proxy_core::protocol::naive::Server>>,
     pub(super) mieru: Option<super::mieru::Inbound>,
     pub(super) trojan: Option<trojan::Passwords>,
     pub(super) anytls: Option<super::anytls::InboundConfig>,
@@ -87,6 +88,7 @@ impl NodeState {
             vmess: None,
             snell: None,
             masque: None,
+            naive: None,
             users,
             router,
             shadowsocks: None,
@@ -110,6 +112,14 @@ pub async fn connection(
 ) -> Result<()> {
     ensure!(node.fresh(), "panel user data is stale");
     match node.protocol {
+        Protocol::Naive => {
+            let server = node
+                .naive
+                .as_ref()
+                .context("Naive listener is not configured")?;
+            let forward = super::naive::forward(&node, &shared, cancellation);
+            server.h2(stream, forward, peer, authenticated).await?;
+        }
         Protocol::Masque => {
             let server = node
                 .masque

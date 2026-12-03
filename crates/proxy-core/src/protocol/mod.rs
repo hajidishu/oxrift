@@ -5,6 +5,7 @@ pub mod hysteria2;
 pub mod masque;
 pub mod mieru;
 pub mod mux;
+pub mod naive;
 pub mod quic;
 pub mod shadowsocks;
 pub mod snell;

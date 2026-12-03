@@ -61,3 +61,4 @@ user_sets:
 - [TUIC](tuic.md)
 - [Snell](snell.md)
 - [MASQUE](masque.md)
+- [NaïveProxy](naive.md)

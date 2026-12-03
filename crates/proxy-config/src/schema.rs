@@ -129,6 +129,7 @@ pub enum Protocol {
     Mieru,
     Snell,
     Masque,
+    Naive,
     Direct,
     Reject,
 }
@@ -156,6 +157,7 @@ pub struct Inbound {
     pub anytls: Option<AnyTlsInbound>,
     pub snell: Option<Snell>,
     pub masque: Option<MasqueInbound>,
+    pub naive: Option<NaiveInbound>,
     pub mieru: Option<MieruInbound>,
     pub multiplex: Option<MultiplexInbound>,
     #[serde(default)]
@@ -229,6 +231,12 @@ pub struct Snell {
 #[serde(rename_all = "snake_case")]
 pub enum SnellMode {
     Unshaped,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NaiveInbound {
+    pub homepage: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

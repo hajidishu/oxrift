@@ -53,3 +53,4 @@ routing:
 - [TUIC](tuic.md)
 - [Snell](snell.md)
 - [MASQUE](masque.md)
+- [NaïveProxy](naive.md)

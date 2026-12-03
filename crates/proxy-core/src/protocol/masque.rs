@@ -210,7 +210,7 @@ impl Client {
         }
         let carrier = if versions.http3 {
             let (mut config, name) = quic::client_config(
-                &only_alpn(security, "h3"),
+                &tls::with_alpn(security, "h3"),
                 &server,
                 base,
                 false,
@@ -219,7 +219,7 @@ impl Client {
             config.transport_config(Arc::new(quic_transport(true)));
             ClientCarrier::H3 { config, name }
         } else {
-            let security = only_alpn(security, "h2");
+            let security = tls::with_alpn(security, "h2");
             let (connector, name) = tls::connector(&security, &Transport::Raw, &server, base)?;
             ClientCarrier::H2 {
                 connector: connector.context("MASQUE TLS connector is required")?,
@@ -428,14 +428,6 @@ fn authorization(username: &str, password: &str) -> Result<HeaderValue> {
     .parse()?;
     value.set_sensitive(true);
     Ok(value)
-}
-
-pub fn only_alpn(security: &Security, name: &str) -> Security {
-    let mut security = security.clone();
-    if let Security::Tls { alpn, .. } = &mut security {
-        *alpn = vec![name.to_owned()];
-    }
-    security
 }
 
 fn quic_transport(client: bool) -> quinn::TransportConfig {

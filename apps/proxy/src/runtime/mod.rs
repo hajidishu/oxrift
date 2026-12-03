@@ -4,6 +4,7 @@ mod control_egress;
 mod datagrams;
 mod geodata;
 mod http;
+mod http3;
 mod listeners;
 mod local;
 mod managed;
@@ -11,6 +12,7 @@ mod masque;
 mod mieru;
 mod mkcp;
 mod multiplex;
+mod naive;
 mod passwords;
 mod quic;
 mod quic_transport;
@@ -244,7 +246,7 @@ fn validate_listeners(sources: &[local::Prepared]) -> Result<()> {
         }
         let (tcp, udp) = match listeners::SocketKind::for_node(node) {
             listeners::SocketKind::Tcp => (true, node.shadowsocks.is_some()),
-            listeners::SocketKind::Masque { tcp, udp }
+            listeners::SocketKind::HttpProxy { tcp, udp }
             | listeners::SocketKind::Tproxy { tcp, udp } => (tcp, udp),
             _ => (false, true),
         };

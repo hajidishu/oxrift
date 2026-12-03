@@ -169,6 +169,11 @@ impl Nameserver {
                     "QUIC DNS requires a UDP outbound; Snell v1 and v2 support TCP only"
                 );
             }
+            ensure!(
+                outbound.protocol != Protocol::Naive
+                    || !matches!(&upstream, Upstream::Network(endpoint) if endpoint.needs_udp()),
+                "this DNS nameserver needs a UDP outbound; Naive supports TCP only"
+            );
             (outbound.protocol != Protocol::Direct).then_some(via)
         } else {
             None

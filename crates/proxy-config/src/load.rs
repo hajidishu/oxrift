@@ -111,6 +111,7 @@ impl ProxyConfig {
                             && inbound.anytls.is_none()
                             && inbound.snell.is_none()
                             && inbound.masque.is_none()
+                            && inbound.naive.is_none()
                             && inbound.mieru.is_none()
                             && inbound.multiplex.is_none()
                             && matches!(inbound.transport, Transport::Raw)

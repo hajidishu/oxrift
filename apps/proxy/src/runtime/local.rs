@@ -8,7 +8,7 @@ use proxy_core::{
     users::{UserSpec, Users},
 };
 
-use super::{anytls, connections::NodeState, geodata, mieru, parse_speed, passwords, quic};
+use super::{anytls, connections::NodeState, geodata, mieru, naive, parse_speed, passwords, quic};
 
 pub(super) struct Prepared {
     pub name: String,
@@ -108,6 +108,7 @@ fn prepare_node(
     let mut mieru = None;
     let mut snell = None;
     let mut masque = None;
+    let mut naive = None;
     let mut vision = false;
     ensure!(
         spec.protocol == Protocol::Hysteria2 || spec.hysteria2.is_none(),
@@ -136,6 +137,10 @@ fn prepare_node(
     ensure!(
         spec.protocol == Protocol::Tproxy || spec.tproxy.is_none(),
         "tproxy settings require the TPROXY protocol"
+    );
+    ensure!(
+        spec.protocol == Protocol::Naive || spec.naive.is_none(),
+        "naive settings require the Naive protocol"
     );
     let mut tproxy = None;
     match spec.protocol {
@@ -173,6 +178,24 @@ fn prepare_node(
                 && matches!(spec.security, Security::None),
             "HTTP requires a no-auth loopback TCP listener"
         ),
+        Protocol::Naive => {
+            ensure!(
+                matches!(spec.transport, Transport::Raw),
+                "Naive selects HTTP/2 or HTTP/3 through TLS ALPN"
+            );
+            let group = spec
+                .user_set
+                .as_deref()
+                .and_then(|name| groups.get(name).map(|set| &set.0))
+                .context("Naive user_set is required")?;
+            naive = Some(naive::local(
+                spec.naive.clone(),
+                &spec.security,
+                group,
+                &users,
+                base,
+            )?);
+        }
         Protocol::Masque => {
             ensure!(
                 matches!(spec.transport, Transport::Raw),
@@ -393,9 +416,11 @@ fn prepare_node(
     } else {
         None
     };
-    let ingress = if let Some(server) = &masque {
-        if server.http2 {
-            let security = proxy_core::protocol::masque::only_alpn(&spec.security, "h2");
+    let ingress = if masque.is_some() || naive.is_some() {
+        if naive.as_ref().is_some_and(|server| server.http2)
+            || masque.as_ref().is_some_and(|server| server.http2)
+        {
+            let security = proxy_core::security::with_alpn(&spec.security, "h2");
             Some(Ingress::new(Transport::Raw, &security, base)?)
         } else {
             None
@@ -419,6 +444,7 @@ fn prepare_node(
     state.vmess = vmess;
     state.snell = snell;
     state.masque = masque;
+    state.naive = naive;
     state.mieru = mieru;
     state.vless_encryption = vless_encryption;
     if let Some(settings) = &spec.multiplex {

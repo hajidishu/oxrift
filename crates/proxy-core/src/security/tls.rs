@@ -27,12 +27,26 @@ impl Connector {
         name: ServerName<'static>,
         stream: impl ProxyIo + 'static,
     ) -> Result<Stream> {
+        self.connect_with_alpn(name, stream, None).await
+    }
+
+    pub async fn connect_with_alpn(
+        &self,
+        name: ServerName<'static>,
+        stream: impl ProxyIo + 'static,
+        required: Option<&[u8]>,
+    ) -> Result<Stream> {
         match self {
-            Self::Rustls(connector) => Ok(Box::new(connector.connect(name, stream).await?)),
+            Self::Rustls(connector) => {
+                let stream = connector.connect(name, stream).await?;
+                verify_alpn(stream.get_ref().1.alpn_protocol(), required)?;
+                Ok(Box::new(stream))
+            }
             Self::Browser(config) => {
                 let connection = ClientConnection::new(config.clone(), name)?;
                 let mut tls = TlsStream::new(stream, connection);
                 tls.handshake().await?;
+                verify_alpn(tls.connection().alpn_protocol(), required)?;
                 Ok(Box::new(tls))
             }
         }
@@ -54,6 +68,22 @@ impl Connector {
             }
         }
     }
+}
+
+fn verify_alpn(negotiated: Option<&[u8]>, required: Option<&[u8]>) -> Result<()> {
+    anyhow::ensure!(
+        required.is_none() || required == negotiated,
+        "peer did not negotiate required TLS ALPN"
+    );
+    Ok(())
+}
+
+pub fn with_alpn(security: &Security, name: &str) -> Security {
+    let mut security = security.clone();
+    if let Security::Tls { alpn, .. } = &mut security {
+        *alpn = vec![name.to_owned()];
+    }
+    security
 }
 
 fn alpn(configured: &[String], transport: &Transport) -> Vec<Vec<u8>> {

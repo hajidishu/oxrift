@@ -165,6 +165,10 @@ impl Endpoint {
         })
     }
 
+    pub(super) fn needs_udp(&self) -> bool {
+        matches!(self.protocol, Wire::Udp | Wire::Quic(_))
+    }
+
     pub(super) fn uses_quic(&self) -> bool {
         matches!(self.protocol, Wire::Quic(_))
     }

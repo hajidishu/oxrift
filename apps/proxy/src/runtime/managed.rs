@@ -428,6 +428,7 @@ async fn apply(
         vmess,
         snell: None,
         masque: None,
+        naive: None,
         mieru,
         users: users.clone(),
         router,

@@ -23,7 +23,7 @@ pub(super) enum Bound {
         udp: Option<UdpSocket>,
     },
     Quic(quinn::Endpoint),
-    Masque {
+    HttpProxy {
         tcp: Option<TcpListener>,
         udp: Option<quinn::Endpoint>,
     },
@@ -35,7 +35,7 @@ pub(super) enum SocketKind {
     MieruUdp,
     Mkcp,
     Quic,
-    Masque { tcp: bool, udp: bool },
+    HttpProxy { tcp: bool, udp: bool },
     Tproxy { tcp: bool, udp: bool },
 }
 
@@ -46,8 +46,13 @@ impl SocketKind {
                 tcp: config.network.contains(&proxy_config::TproxyNetwork::Tcp),
                 udp: config.network.contains(&proxy_config::TproxyNetwork::Udp),
             }
+        } else if let Some(naive) = &node.naive {
+            Self::HttpProxy {
+                tcp: naive.http2,
+                udp: naive.http3.is_some(),
+            }
         } else if let Some(masque) = &node.masque {
-            Self::Masque {
+            Self::HttpProxy {
                 tcp: masque.http2,
                 udp: masque.http3.is_some(),
             }
@@ -79,8 +84,16 @@ impl Bound {
                 Self::Tcp(super::transparent::listen_tcp(address, false)?)
             }
             SocketKind::Tcp => Self::Tcp(TcpListener::bind(address).await?),
-            SocketKind::Masque { tcp, .. } => {
-                let server = node.masque.as_ref().expect("MASQUE listener");
+            SocketKind::HttpProxy { tcp, .. } => {
+                let http3 = node
+                    .naive
+                    .as_ref()
+                    .and_then(|server| server.http3.as_ref())
+                    .or_else(|| {
+                        node.masque
+                            .as_ref()
+                            .and_then(|server| server.http3.as_ref())
+                    });
                 let tcp = if tcp {
                     Some(TcpListener::bind(address).await?)
                 } else {
@@ -90,14 +103,12 @@ impl Bound {
                     Some(tcp) => tcp.local_addr()?,
                     None => address,
                 };
-                let udp = server
-                    .http3
-                    .as_ref()
+                let udp = http3
                     .map(|config| {
                         proxy_core::protocol::quic::bind(address, Some(config.clone()), None)
                     })
                     .transpose()?;
-                Self::Masque { tcp, udp }
+                Self::HttpProxy { tcp, udp }
             }
             #[cfg(target_os = "linux")]
             SocketKind::Tproxy { tcp, udp } => Self::Tproxy {
@@ -125,7 +136,7 @@ impl Bound {
         match self {
             Self::Tcp(_) | Self::MieruUdp(_) | Self::Mkcp(_) => None,
             Self::Quic(endpoint) => Some(endpoint.clone()),
-            Self::Masque { udp, .. } => udp.clone(),
+            Self::HttpProxy { udp, .. } => udp.clone(),
             #[cfg(target_os = "linux")]
             Self::Tproxy { .. } => None,
         }
@@ -138,7 +149,7 @@ impl Bound {
         cancellation: CancellationToken,
     ) {
         match self {
-            Self::Masque { tcp, udp } => {
+            Self::HttpProxy { tcp, udp } => {
                 tokio::join!(
                     async {
                         if let Some(tcp) = tcp {
@@ -148,7 +159,7 @@ impl Bound {
                     },
                     async {
                         if let Some(udp) = udp {
-                            super::masque::serve_h3(
+                            super::http3::serve(
                                 udp,
                                 state.clone(),
                                 shared.clone(),

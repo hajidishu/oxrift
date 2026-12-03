@@ -15,6 +15,7 @@ const protocols = [
   ['TUIC', 'tuic'],
   ['Snell', 'snell'],
   ['MASQUE', 'masque'],
+  ['NaïveProxy', 'naive'],
 ] as const
 
 export default defineConfig({

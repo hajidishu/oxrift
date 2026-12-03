@@ -61,7 +61,7 @@ impl Server {
     pub fn new(settings: MasqueInbound, security: &Security, base: &Path) -> Result<Self> {
         let versions = Carrier::inbound(security)?;
         let http3 = if versions.http3 {
-            let security = super::only_alpn(security, "h3");
+            let security = crate::security::tls::with_alpn(security, "h3");
             let mut config = crate::protocol::quic::server_from_files(
                 &security,
                 base,

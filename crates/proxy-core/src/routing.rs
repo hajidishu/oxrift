@@ -35,6 +35,7 @@ enum RouteOutbound {
     Socks5(Box<socks5::Client>),
     Snell(Box<crate::protocol::snell::Client>),
     Masque(Box<crate::protocol::masque::Client>),
+    Naive(Box<crate::protocol::naive::Client>),
     Mieru(Box<mieru::Client>),
     Vless(Arc<VlessOutbound>),
     Anytls(Box<anytls::Client>),
@@ -350,6 +351,7 @@ impl RouteOutbound {
             Self::Socks5(client) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
             Self::Masque(client) => client.connect(target).await,
+            Self::Naive(client) => client.connect(target).await,
             Self::Mieru(client) => client.connect(target).await,
             Self::Shadowsocks(client) => client.connect(target).await,
             Self::Quic(client) => client.connect(target).await,
@@ -387,6 +389,7 @@ impl RouteOutbound {
                 input: Default::default(),
             }),
             Self::Vless(outbound) => outbound.udp(target, association).await,
+            Self::Naive(_) => bail!("Naive only supports TCP"),
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
         }
     }
@@ -439,6 +442,9 @@ impl RouteOutbound {
             "masque requires the MASQUE protocol"
         );
         match config.protocol {
+            Protocol::Naive => Ok(Self::Naive(Box::new(crate::protocol::naive::Client::new(
+                config, base, resolver,
+            )?))),
             Protocol::Masque => {
                 ensure!(
                     matches!(config.transport, Transport::Raw),

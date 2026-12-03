@@ -1,0 +1,27 @@
+# NaïveProxy 出站
+
+在代理配置文件的 `outbounds` 下配置。每个出站复用与代理服务器的 HTTP/2 或 HTTP/3 会话，目标 TCP 连接使用独立的 CONNECT 流。
+
+```yaml
+outbounds:
+  naive_node:  # “naive_node”为可自定义的出站键
+    protocol: naive
+    server: "proxy.example.net"
+    port: 443
+    username: "alice"
+    password: "alice-proxy-password"
+    security:
+      type: tls
+      server_name: "proxy.example.net"
+      alpn: [h2]
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `server` | 必填。代理服务器的域名或 IP。 |
+| `port` | 可选。默认 `443`。 |
+| `username`、`password` | 必填。填服务端分配的凭据，用户名不能含有冒号。 |
+| `security` | 必填。使用 [TLS](../security/tls.md) 验证代理证书。未填 `server_name` 时从 `server` 取值。 |
+| `security.alpn` | 可选。默认 `[h2]`，通过 TCP 连接。填 `[h3]` 时通过 QUIC 连接。 |
+
+连接建立后，Oxrift 与服务端协商是否使用 NaïveProxy 填充。出站承载 TCP。选择 H3 时，服务器端口需能接收 UDP。
