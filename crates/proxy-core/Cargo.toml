@@ -34,6 +34,7 @@ md-5.workspace = true
 lru.workspace = true
 ml-kem.workspace = true
 percent-encoding = "2"
+qpack-h3 = { package = "phantom-h3", version = "=0.0.8-phantom.20", features = ["i-implement-a-third-party-backend-and-opt-into-breaking-changes"] }
 proxy-config = { path = "../proxy-config" }
 quinn.workspace = true
 quinn-proto.workspace = true

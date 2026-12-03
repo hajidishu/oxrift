@@ -10,20 +10,26 @@ use std::{
 
 use anyhow::{Result, ensure};
 use bytes::{Buf, Bytes};
-use h3::error::{Code, StreamError};
 use http::{Request, Response, Version};
+use qpack_h3::error::{Code, StreamError};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, SimplexStream, WriteHalf, simplex},
     task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Stream, dns::NodeResolver, protocol::quic};
+use crate::{Stream, dns::NodeResolver, protocol::quic, transport::h3_qpack_backend};
 
 use super::{PADDING, STREAM_LIMIT, padding};
 
 const CHUNK: usize = 8 * 1024;
-type Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
+const CLIENT_SETTINGS: &[(u64, u64)] = &[
+    (0x01, 64 * 1024),  // SETTINGS_QPACK_MAX_TABLE_CAPACITY
+    (0x06, 256 * 1024), // SETTINGS_MAX_FIELD_SECTION_SIZE
+    (0x07, 100),        // SETTINGS_QPACK_BLOCKED_STREAMS
+];
+
+type Sender = qpack_h3::client::SendRequest<h3_qpack_backend::Open, Bytes>;
 type Receive = Box<dyn FnMut(&mut TaskContext<'_>) -> Poll<io::Result<Option<Bytes>>> + Send>;
 
 pub(super) struct Session {
@@ -51,9 +57,10 @@ impl Session {
         let connection = endpoint
             .connect_with(config.clone(), address, name)?
             .await?;
-        let (mut driver, sender) = h3::client::builder()
-            .max_field_section_size(256 * 1024)
-            .build(h3_quinn::Connection::new(connection.clone()))
+        let (mut driver, sender) = qpack_h3::client::builder()
+            .ordered_settings(CLIENT_SETTINGS)?
+            .enable_dynamic_qpack(true)
+            .build(h3_qpack_backend::Connection::new(connection.clone()))
             .await?;
         tokio::spawn(async move {
             let _ = poll_fn(|cx| driver.poll_close(cx)).await;
@@ -110,7 +117,7 @@ impl Session {
         let (send, mut receive) = stream.split();
         Ok(padding::wrap(
             bridge(
-                SendStream::Client(send),
+                send,
                 Box::new(move |cx| receive_bytes(receive.poll_recv_data(cx))),
                 Some(self.clone()),
             ),
@@ -153,51 +160,61 @@ pub(super) fn accepted(
 ) -> Stream {
     let (send, mut receive) = stream.split();
     bridge(
-        SendStream::Server(send),
+        send,
         Box::new(move |cx| receive_bytes(receive.poll_recv_data(cx))),
         None,
     )
 }
 
 fn receive_bytes(
-    data: Poll<Result<Option<impl Buf>, StreamError>>,
+    data: Poll<Result<Option<impl Buf>, impl std::error::Error + Send + Sync + 'static>>,
 ) -> Poll<io::Result<Option<Bytes>>> {
     Poll::Ready(Ok(ready!(data)
         .map_err(io::Error::other)?
         .map(|mut chunk| chunk.copy_to_bytes(chunk.remaining()))))
 }
 
-enum SendStream {
-    Client(h3::client::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>),
-    Server(h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes>),
+trait SendStream: Send + 'static {
+    fn write(&mut self, bytes: Bytes) -> impl Future<Output = io::Result<()>> + Send;
+    fn finish(&mut self) -> impl Future<Output = io::Result<()>> + Send;
+    fn reset(&mut self);
 }
 
-impl SendStream {
-    async fn write(&mut self, bytes: Bytes) -> Result<(), StreamError> {
-        match self {
-            Self::Client(stream) => stream.send_data(bytes).await,
-            Self::Server(stream) => stream.send_data(bytes).await,
-        }
+impl SendStream for qpack_h3::client::RequestStream<h3_qpack_backend::Send, Bytes> {
+    async fn write(&mut self, bytes: Bytes) -> io::Result<()> {
+        self.send_data(bytes).await.map_err(io::Error::other)
     }
 
-    async fn finish(&mut self) -> Result<(), StreamError> {
-        match self {
-            Self::Client(stream) => stream.finish().await,
-            Self::Server(stream) => stream.finish().await,
-        }
+    async fn finish(&mut self) -> io::Result<()> {
+        qpack_h3::client::RequestStream::finish(self)
+            .await
+            .map_err(io::Error::other)
     }
 
     fn reset(&mut self) {
-        match self {
-            Self::Client(stream) => stream.stop_stream(Code::H3_REQUEST_CANCELLED),
-            Self::Server(stream) => stream.stop_stream(Code::H3_REQUEST_CANCELLED),
-        }
+        self.stop_stream(Code::H3_REQUEST_CANCELLED);
     }
 }
 
-struct PendingSend(Option<SendStream>);
+impl SendStream for h3::server::RequestStream<h3_quinn::SendStream<Bytes>, Bytes> {
+    async fn write(&mut self, bytes: Bytes) -> io::Result<()> {
+        self.send_data(bytes).await.map_err(io::Error::other)
+    }
 
-impl Drop for PendingSend {
+    async fn finish(&mut self) -> io::Result<()> {
+        h3::server::RequestStream::finish(self)
+            .await
+            .map_err(io::Error::other)
+    }
+
+    fn reset(&mut self) {
+        self.stop_stream(h3::error::Code::H3_REQUEST_CANCELLED);
+    }
+}
+
+struct PendingSend<T: SendStream>(Option<T>);
+
+impl<T: SendStream> Drop for PendingSend<T> {
     fn drop(&mut self) {
         if let Some(stream) = &mut self.0 {
             stream.reset();
@@ -207,7 +224,7 @@ impl Drop for PendingSend {
 
 // h3 exposes a polled reader and an async frame writer. The one-chunk pipe bounds
 // queued writes and lets the connection keep reading while QUIC send credit is exhausted.
-fn bridge(send: SendStream, receive: Receive, session: Option<Arc<Session>>) -> Stream {
+fn bridge(send: impl SendStream, receive: Receive, session: Option<Arc<Session>>) -> Stream {
     let (mut input, write) = simplex(CHUNK);
     let mut pending = PendingSend(Some(send));
     let writer = tokio::spawn(async move {
@@ -216,14 +233,11 @@ fn bridge(send: SendStream, receive: Receive, session: Option<Arc<Session>>) -> 
         loop {
             let len = input.read(&mut data).await?;
             if len == 0 {
-                stream.finish().await.map_err(io::Error::other)?;
+                stream.finish().await?;
                 pending.0.take();
                 return Ok(());
             }
-            stream
-                .write(Bytes::copy_from_slice(&data[..len]))
-                .await
-                .map_err(io::Error::other)?;
+            stream.write(Bytes::copy_from_slice(&data[..len])).await?;
         }
     });
     Box::new(TunnelStream {

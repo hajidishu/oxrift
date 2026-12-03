@@ -1875,6 +1875,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
+name = "phantom-h3"
+version = "0.0.8-phantom.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d226276da89f93053f62a6c038ee1d4112844f8f36f3e7589199b1ff54d60848"
+dependencies = [
+ "bytes",
+ "fastrand",
+ "futures-util",
+ "http",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
 name = "pin-project"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2035,6 +2049,7 @@ dependencies = [
  "md-5",
  "ml-kem",
  "percent-encoding",
+ "phantom-h3",
  "proxy-config",
  "quinn",
  "quinn-proto",
