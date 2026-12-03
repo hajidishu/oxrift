@@ -7,8 +7,8 @@ use hyper::client::conn::{http1, http2};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::task::JoinHandle;
 
-const MEDIA_TYPE: &str = "application/dns-message";
-const MAX_DNS_MESSAGE: usize = u16::MAX as usize;
+pub(super) const MEDIA_TYPE: &str = "application/dns-message";
+pub(super) const MAX_DNS_MESSAGE: usize = u16::MAX as usize;
 
 struct HttpConnection(JoinHandle<()>);
 
@@ -63,28 +63,7 @@ where
 async fn read_https_response(
     result: http::Response<hyper::body::Incoming>,
 ) -> Result<(Message, u32)> {
-    ensure!(
-        result.status().is_success(),
-        "DoH returned HTTP {}",
-        result.status()
-    );
-    ensure!(
-        result
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value
-                .split(';')
-                .next()
-                .is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE))),
-        "invalid DoH content type"
-    );
-    let age = result
-        .headers()
-        .get(header::AGE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
+    let age = response_age(result.status(), result.headers())?;
     let mut body = result.into_body();
     let mut message = BytesMut::new();
     while let Some(frame) = body.frame().await {
@@ -97,4 +76,23 @@ async fn read_https_response(
         }
     }
     Ok((Message::from_vec(&message)?, age))
+}
+
+pub(super) fn response_age(status: http::StatusCode, headers: &http::HeaderMap) -> Result<u32> {
+    ensure!(status.is_success(), "DoH returned HTTP {}", status);
+    ensure!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value
+                .split(';')
+                .next()
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE))),
+        "invalid DoH content type"
+    );
+    Ok(headers
+        .get(header::AGE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0))
 }

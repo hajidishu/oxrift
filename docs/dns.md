@@ -10,6 +10,8 @@ dns:
   nameserver:
     os: system  # “os”为可自定义的上游名，改名时同步更新引用
     public: "https://dns.example.net/dns-query"  # “public”为可自定义的上游名
+    public_h3: "h3://dns.example.net/dns-query"  # “public_h3”为可自定义的上游名
+    public_doq: "quic://dns.example.net"  # “public_doq”为可自定义的上游名
     office: "udp://192.0.2.53:53"  # “office”为可自定义的上游名
   bootstrap_nameserver:
     - "udp://192.0.2.53:53"
@@ -46,9 +48,11 @@ dns:
 | `udp://192.0.2.53` | UDP DNS，默认端口 `53`。收到截断响应时通过 TCP 重试。 |
 | `tcp://192.0.2.53` | TCP DNS，默认端口 `53`。 |
 | `tls://dot.example.net` | DoT，默认端口 `853`。 |
-| `https://dns.example.net/dns-query` | DoH，默认端口 `443`，填写完整查询路径。 |
+| `https://dns.example.net/dns-query` | DoH，走 HTTP/2 或 HTTP/1.1，默认端口 `443/TCP`，填写完整查询路径。 |
+| `h3://dns.example.net/dns-query` | DoH3，走 HTTP/3，默认端口 `443/UDP`，填写完整查询路径。 |
+| `quic://dns.example.net` | DoQ，默认端口 `853/UDP`，填写主机名或 IP 和可选端口。 |
 
-DoT 和 DoH 使用配置中的主机名或 IP 验证证书。需要通过代理查询时，在上游地址下写 `via`，引用同一份配置中 `outbounds` 下的键。
+DoT、DoH、DoH3 和 DoQ 使用配置中的主机名或 IP 验证证书。DoH3 和 DoQ 固定使用所选协议，遇到 UDP 被阻断时会查询失败。需要通过代理查询时，在上游地址下写 `via`，引用同一份配置中 `outbounds` 下的键。
 
 ```yaml
 outbounds:
@@ -61,7 +65,7 @@ dns:
   default_nameserver: public
   nameserver:
     public:  # “public”为可自定义的上游名
-      address: "https://dns.example.net/dns-query"
+      address: "h3://dns.example.net/dns-query"
       via: upstream_proxy  # 引用 outbounds 下的同名出站
 ```
 
@@ -70,7 +74,7 @@ dns:
 | 上游对象字段 | 说明 |
 | --- | --- |
 | `address` | 必填，填写上表列出的 DNS 地址。 |
-| `via` | 可选，引用同一份配置的[出站键](outbounds/README.md)。 |
+| `via` | 可选，引用同一份配置的[出站键](outbounds/README.md)。DoH3 和 DoQ 要求出站支持 UDP 转发。 |
 
 ## 什么时候解析
 

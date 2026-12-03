@@ -24,7 +24,7 @@ use crate::{
     },
 };
 
-use super::{cache::Answer, doh};
+use super::{cache::Answer, doh, doq, quic};
 
 const UDP_PAYLOAD: u16 = 1232;
 const MAX_ALIASES: usize = 16;
@@ -46,12 +46,15 @@ enum Wire {
     Tcp,
     Dot(ServerName<'static>),
     Doh(ServerName<'static>, Uri),
+    Quic(Box<quic::Client>),
 }
 
 #[derive(Default)]
 pub(super) struct Connectors {
     dot: Option<TlsConnector>,
     doh: Option<TlsConnector>,
+    doq: Option<::quinn::ClientConfig>,
+    doh3: Option<::quinn::ClientConfig>,
 }
 
 pub(crate) trait ProxyDial: Send + Sync {
@@ -90,7 +93,7 @@ impl Endpoint {
             }
         };
         ensure!(
-            scheme == "https" || (uri.path() == "/" && uri.query().is_none()),
+            matches!(scheme, "https" | "h3") || (uri.path() == "/" && uri.query().is_none()),
             "DNS address does not accept a path or query"
         );
         let tls_name = || {
@@ -105,7 +108,7 @@ impl Endpoint {
             "udp" => (Wire::Udp, 53),
             "tcp" => (Wire::Tcp, 53),
             "tls" => (Wire::Dot(tls_name()?), 853),
-            "https" => {
+            "https" | "h3" => {
                 let (_, endpoint) = address.split_once("://").context("invalid DoH URL")?;
                 ensure!(
                     endpoint
@@ -113,11 +116,33 @@ impl Endpoint {
                         .is_some_and(|path| path.starts_with('/')),
                     "DoH URL requires an explicit query path"
                 );
-                (Wire::Doh(tls_name()?, uri.clone()), 443)
+                let name = tls_name()?;
+                if scheme == "https" {
+                    (Wire::Doh(name, uri.clone()), 443)
+                } else {
+                    let mut parts = uri.clone().into_parts();
+                    parts.scheme = Some(http::uri::Scheme::HTTPS);
+                    let https = Uri::from_parts(parts)?;
+                    (
+                        Wire::Quic(Box::new(quic::Client::new(
+                            name.to_str().into_owned(),
+                            quic::Protocol::Doh3(https),
+                        ))),
+                        443,
+                    )
+                }
             }
-            _ => bail!("DNS address must use udp, tcp, tls or https"),
+            "quic" => (
+                Wire::Quic(Box::new(quic::Client::new(
+                    tls_name()?.to_str().into_owned(),
+                    quic::Protocol::Doq,
+                ))),
+                853,
+            ),
+            _ => bail!("DNS address must use udp, tcp, tls, https, h3 or quic"),
         };
         let port = uri.port_u16().unwrap_or(default_port);
+        ensure!(scheme != "quic" || port != 53, "DoQ cannot use UDP port 53");
         let suffix = if authority.host().starts_with('[') {
             authority
                 .as_str()
@@ -140,6 +165,10 @@ impl Endpoint {
         })
     }
 
+    pub(super) fn uses_quic(&self) -> bool {
+        matches!(self.protocol, Wire::Quic(_))
+    }
+
     pub(super) fn bootstrap(address: &str) -> Result<Self> {
         let endpoint = Self::parse(address)?;
         ensure!(
@@ -158,10 +187,13 @@ impl Endpoint {
         connectors: &Connectors,
         via: Option<&dyn ProxyDial>,
     ) -> Result<Answer> {
+        if self.uses_quic() {
+            return self.lookup_at(addresses, name, kind, connectors, via).await;
+        }
         let mut last = None;
         for &address in addresses {
             match self
-                .lookup_at(address, name.clone(), kind, connectors, via)
+                .lookup_at(&[address], name.clone(), kind, connectors, via)
                 .await
             {
                 Ok(answer) => return Ok(answer),
@@ -173,7 +205,7 @@ impl Endpoint {
 
     async fn lookup_at(
         &self,
-        address: SocketAddr,
+        addresses: &[SocketAddr],
         mut name: Name,
         kind: RecordType,
         connectors: &Connectors,
@@ -183,7 +215,7 @@ impl Endpoint {
         let mut visited = Vec::new();
         loop {
             let question = Query::query(name.clone(), kind);
-            let (response, age) = self.exchange(address, question, connectors, via).await?;
+            let (response, age) = self.exchange(addresses, question, connectors, via).await?;
             let mut followed = false;
             loop {
                 let mut ips = Vec::new();
@@ -252,7 +284,7 @@ impl Endpoint {
 
     async fn exchange(
         &self,
-        address: SocketAddr,
+        addresses: &[SocketAddr],
         question: Query,
         connectors: &Connectors,
         via: Option<&dyn ProxyDial>,
@@ -263,7 +295,7 @@ impl Endpoint {
         let mut edns = Edns::new();
         edns.set_max_payload(UDP_PAYLOAD);
         request.set_edns(edns);
-        let (response, age) = self.query_at(address, request, connectors, via).await?;
+        let (response, age) = self.query(addresses, request, connectors, via).await?;
         ensure!(
             matches!(
                 response.metadata.response_code,
@@ -275,6 +307,44 @@ impl Endpoint {
         Ok((response, age))
     }
 
+    pub(super) async fn query(
+        &self,
+        addresses: &[SocketAddr],
+        mut request: Message,
+        connectors: &Connectors,
+        via: Option<&dyn ProxyDial>,
+    ) -> Result<(Message, u32)> {
+        if let Wire::Quic(client) = &self.protocol {
+            let (config, packet) = if client.is_doq() {
+                (&connectors.doq, doq::packet(&mut request)?)
+            } else {
+                request.metadata.id = 0;
+                (&connectors.doh3, request.to_vec()?)
+            };
+            let (response, age) = client
+                .query(
+                    addresses,
+                    config.as_ref().expect("QUIC DNS connector configured"),
+                    via,
+                    packet,
+                )
+                .await?;
+            validate_response(&request, &response)?;
+            return Ok((response, age));
+        }
+        let mut last = None;
+        for &address in addresses {
+            match self
+                .query_at(address, request.clone(), connectors, via)
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(error) => last = Some(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| anyhow::anyhow!("DNS upstream has no address")))
+    }
+
     pub(super) async fn query_at(
         &self,
         address: SocketAddr,
@@ -282,7 +352,7 @@ impl Endpoint {
         connectors: &Connectors,
         via: Option<&dyn ProxyDial>,
     ) -> Result<(Message, u32)> {
-        if matches!(&self.protocol, Wire::Doh(..)) {
+        if matches!(self.protocol, Wire::Doh(..)) {
             request.metadata.id = 0;
         }
         let packet = request.to_vec()?;
@@ -316,11 +386,9 @@ impl Endpoint {
                 age = received_age;
                 response
             }
+            Wire::Quic(_) => unreachable!("QUIC has its own query path"),
         };
-        ensure!(
-            matches_request(&request, &response) && !response.metadata.truncation,
-            "invalid DNS response"
-        );
+        validate_response(&request, &response)?;
         Ok((response, age))
     }
 
@@ -338,6 +406,14 @@ impl Connectors {
         match endpoint.protocol {
             Wire::Dot(_) if self.dot.is_none() => self.dot = Some(tls(false)?),
             Wire::Doh(..) if self.doh.is_none() => self.doh = Some(tls(true)?),
+            Wire::Quic(ref client) if client.is_doq() => {
+                if self.doq.is_none() {
+                    self.doq = Some(quic::client_config(b"doq", 0)?);
+                }
+            }
+            Wire::Quic(_) if self.doh3.is_none() => {
+                self.doh3 = Some(quic::client_config(b"h3", 8)?);
+            }
             _ => {}
         }
         Ok(())
@@ -358,6 +434,14 @@ fn tls(http: bool) -> Result<TlsConnector> {
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     }
     Ok(TlsConnector::from(Arc::new(config)))
+}
+
+fn validate_response(request: &Message, response: &Message) -> Result<()> {
+    ensure!(
+        matches_request(request, response) && !response.metadata.truncation,
+        "invalid DNS response"
+    );
+    Ok(())
 }
 
 fn matches_request(request: &Message, response: &Message) -> bool {

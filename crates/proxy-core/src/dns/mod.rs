@@ -1,7 +1,10 @@
 mod cache;
 mod config;
 mod doh;
+mod doh3;
+mod doq;
 mod fake_ip;
+mod quic;
 mod service;
 pub mod system;
 mod upstream;

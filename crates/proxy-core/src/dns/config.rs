@@ -157,6 +157,18 @@ impl Nameserver {
                 !matches!(upstream, Upstream::System),
                 "system nameserver cannot use via"
             );
+            if let Upstream::Network(endpoint) = &upstream
+                && endpoint.uses_quic()
+                && outbound.protocol == Protocol::Snell
+            {
+                ensure!(
+                    outbound
+                        .snell
+                        .as_ref()
+                        .is_some_and(|snell| snell.version >= 3),
+                    "QUIC DNS requires a UDP outbound; Snell v1 and v2 support TCP only"
+                );
+            }
             (outbound.protocol != Protocol::Direct).then_some(via)
         } else {
             None

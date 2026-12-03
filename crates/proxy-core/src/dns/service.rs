@@ -151,17 +151,9 @@ impl Service {
             Host::Ip(ip) => vec![SocketAddr::new(*ip, endpoint.port)],
             Host::Domain(host) => state.bootstrap(host, endpoint.port).await?,
         };
-        let mut last = None;
-        for address in addresses {
-            match endpoint
-                .query_at(address, request.clone(), &settings.connectors, via)
-                .await
-            {
-                Ok(response) => return Ok(response),
-                Err(error) => last = Some(error),
-            }
-        }
-        Err(last.unwrap_or_else(|| anyhow::anyhow!("DNS upstream has no address")))
+        endpoint
+            .query(&addresses, request, &settings.connectors, via)
+            .await
     }
 }
 
