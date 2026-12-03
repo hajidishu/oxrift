@@ -37,10 +37,10 @@ enum RouteOutbound {
     Masque(Box<crate::protocol::masque::Client>),
     Naive(Box<crate::protocol::naive::Client>, Option<uot::Version>),
     Mieru(Box<mieru::Client>),
-    Vless(Arc<VlessOutbound>),
+    Vless(Arc<VlessOutbound>, Option<uot::Version>),
     Anytls(Box<anytls::Client>),
     Trojan(Box<TrojanOutbound>),
-    Vmess(Arc<VmessOutbound>),
+    Vmess(Arc<VmessOutbound>, Option<uot::Version>),
     Shadowsocks(Box<shadowsocks::Client>, Option<uot::Version>),
     Quic(Box<quic::Client>),
 }
@@ -355,10 +355,10 @@ impl RouteOutbound {
             Self::Mieru(client) => client.connect(target).await,
             Self::Shadowsocks(client, _) => client.connect(target).await,
             Self::Quic(client) => client.connect(target).await,
-            Self::Vless(outbound) => outbound.tcp(target).await,
+            Self::Vless(outbound, _) => outbound.tcp(target).await,
             Self::Anytls(client) => client.connect(target).await,
             Self::Trojan(outbound) => outbound.open(target, false).await,
-            Self::Vmess(outbound) => outbound.tcp(target).await,
+            Self::Vmess(outbound, _) => outbound.tcp(target).await,
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
         }
     }
@@ -371,8 +371,17 @@ impl RouteOutbound {
         match self {
             Self::Socks5(_, Some(version))
             | Self::Shadowsocks(_, Some(version))
-            | Self::Naive(_, Some(version)) => {
-                let stream = self.connect_tcp(&uot::service(*version)).await?;
+            | Self::Naive(_, Some(version))
+            | Self::Vless(_, Some(version))
+            | Self::Vmess(_, Some(version)) => {
+                let service = uot::service(*version);
+                let stream = match self {
+                    Self::Vless(outbound, _) => {
+                        outbound.open(&service, vless::Command::Tcp).await?
+                    }
+                    Self::Vmess(outbound, _) => outbound.open(&service, false).await?,
+                    _ => self.connect_tcp(&service).await?,
+                };
                 Ok(DatagramLink::Uot(Box::new(
                     uot::Datagrams::open(stream, *version, target).await?,
                 )))
@@ -388,7 +397,7 @@ impl RouteOutbound {
             Self::Trojan(outbound) => Ok(DatagramLink::Trojan(Box::new(trojan::Datagrams::new(
                 outbound.open(target, true).await?,
             )))),
-            Self::Vmess(outbound) => Ok(DatagramLink::LengthPrefixed {
+            Self::Vmess(outbound, None) => Ok(DatagramLink::LengthPrefixed {
                 stream: outbound.open(target, true).await?,
                 input: Default::default(),
             }),
@@ -396,7 +405,7 @@ impl RouteOutbound {
                 client.udp(target).await?,
                 uot::Version::V2,
             )))),
-            Self::Vless(outbound) => outbound.udp(target, association).await,
+            Self::Vless(outbound, None) => outbound.udp(target, association).await,
             Self::Naive(_, None) => bail!("Naive UDP requires udp_over_tcp"),
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
         }
@@ -588,14 +597,17 @@ impl RouteOutbound {
                 let transport =
                     Egress::new(config.transport, &config.security, &server, base, resolver)?;
                 let multiplex = multiplex_pool(config.multiplex.as_ref())?;
-                Ok(Self::Vmess(Arc::new(VmessOutbound {
-                    server,
-                    port,
-                    uuid,
-                    cipher,
-                    transport,
-                    multiplex,
-                })))
+                Ok(Self::Vmess(
+                    Arc::new(VmessOutbound {
+                        server,
+                        port,
+                        uuid,
+                        cipher,
+                        transport,
+                        multiplex,
+                    }),
+                    uot,
+                ))
             }
             Protocol::Trojan => {
                 ensure!(
@@ -651,6 +663,10 @@ impl RouteOutbound {
                 )?)))
             }
             Protocol::Vless => {
+                ensure!(
+                    uot.is_none() || (config.flow.is_none() && config.packet_encoding.is_none()),
+                    "VLESS udp_over_tcp cannot be combined with flow or packet_encoding"
+                );
                 if config.flow.is_some() {
                     ensure!(
                         config.packet_encoding != Some(VlessPacketEncoding::Native),
@@ -701,16 +717,19 @@ impl RouteOutbound {
                     multiplex.is_none() || config.flow.is_none(),
                     "multiplex requires a VLESS account without Vision"
                 );
-                Ok(Self::Vless(Arc::new(VlessOutbound {
-                    server,
-                    port,
-                    uuid,
-                    transport,
-                    encryption,
-                    xudp_ids,
-                    flow: config.flow,
-                    multiplex,
-                })))
+                Ok(Self::Vless(
+                    Arc::new(VlessOutbound {
+                        server,
+                        port,
+                        uuid,
+                        transport,
+                        encryption,
+                        xudp_ids,
+                        flow: config.flow,
+                        multiplex,
+                    }),
+                    uot,
+                ))
             }
         }
     }

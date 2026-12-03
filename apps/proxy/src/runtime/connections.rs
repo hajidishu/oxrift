@@ -221,6 +221,16 @@ pub async fn connection(
                         .await?;
                     }
                     vmess::Command::Tcp(destination) => {
+                        if let Some(version) = uot::version(&destination) {
+                            ensure!(
+                                node.udp_over_tcp,
+                                "UDP over TCP is disabled on this listener"
+                            );
+                            let stream = request.accept(stream).await?;
+                            return super::stream_udp::context(&node, &shared, peer)
+                                .uot(stream, version, Some(account.clone()), &cancellation)
+                                .await;
+                        }
                         if mux::is_service(&destination) {
                             let settings = node
                                 .multiplex
@@ -356,6 +366,17 @@ pub async fn connection(
                         .destination
                         .as_ref()
                         .context("missing VLESS TCP destination")?;
+                    if let Some(version) = uot::version(destination) {
+                        ensure!(
+                            node.udp_over_tcp,
+                            "UDP over TCP is disabled on this listener"
+                        );
+                        ensure!(flow.is_none(), "VLESS Vision uses XUDP for UDP requests");
+                        vless::write_response(&mut stream).await?;
+                        return super::stream_udp::context(&node, &shared, peer)
+                            .uot(stream, version, Some(Arc::new(session)), &cancellation)
+                            .await;
+                    }
                     if mux::is_service(destination) {
                         ensure!(
                             flow.is_none(),

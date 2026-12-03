@@ -9,7 +9,7 @@ use proxy_config::VlessFlow;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use uuid::Uuid;
 
-use super::Destination;
+use super::{Destination, uot};
 use crate::Stream;
 
 pub mod encryption;
@@ -50,10 +50,14 @@ pub async fn read_request(stream: &mut (impl AsyncRead + Unpin + ?Sized)) -> Res
         3 => Command::Xudp,
         _ => anyhow::bail!("unsupported VLESS command"),
     };
-    let destination = if command == Command::Xudp {
-        None
-    } else {
-        Some(Destination::read_vless(stream).await?)
+    let destination = match command {
+        Command::Tcp => {
+            let target = Destination::read_vless_endpoint(stream).await?;
+            uot::validate_stream_target(&target)?;
+            Some(target)
+        }
+        Command::Udp => Some(Destination::read_vless(stream).await?),
+        Command::Xudp => None,
     };
     Ok(Request {
         user: Uuid::from_bytes(uuid),

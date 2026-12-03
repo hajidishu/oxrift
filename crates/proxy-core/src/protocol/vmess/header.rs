@@ -220,7 +220,11 @@ async fn decode(bytes: &[u8]) -> Result<(Header, Command)> {
     ensure!(end >= 38 + padding, "invalid VMess padding length");
     let mut cursor = Cursor::new(&bytes[38..end - padding]);
     let command = match bytes[37] {
-        1 => Command::Tcp(Destination::read_vless(&mut cursor).await?),
+        1 => {
+            let target = Destination::read_vless_endpoint(&mut cursor).await?;
+            crate::protocol::uot::validate_stream_target(&target)?;
+            Command::Tcp(target)
+        }
         2 => Command::Udp(Destination::read_vless(&mut cursor).await?),
         3 => Command::Xudp,
         _ => bail!("unsupported VMess command"),

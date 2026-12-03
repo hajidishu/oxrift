@@ -37,3 +37,5 @@ Vision 出站的 UDP/443 由路由规则决定。
 同一个 SOCKS5 UDP 关联访问同一个目标时，XUDP 重连沿用 Global ID。
 
 `server` 和 `port` 见[出站通用字段](README.md)。传输和安全设置按服务端配置填写。
+
+填写 `udp_over_tcp: true` 可启用 [UDP over TCP](../udp-over-tcp.md)。服务端也需要支持此扩展。该选项适用于普通 VLESS。出站启用时请省略 `flow` 和 `packet_encoding`。

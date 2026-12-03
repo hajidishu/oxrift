@@ -58,10 +58,17 @@ impl Destination {
     }
 
     pub async fn read_vless(reader: &mut (impl AsyncRead + Unpin + ?Sized)) -> Result<Self> {
+        let destination = Self::read_vless_endpoint(reader).await?;
+        ensure!(destination.port > 0, "target port is zero");
+        Ok(destination)
+    }
+
+    pub(super) async fn read_vless_endpoint(
+        reader: &mut (impl AsyncRead + Unpin + ?Sized),
+    ) -> Result<Self> {
         let port = reader.read_u16().await?;
         let kind = reader.read_u8().await?;
         let host = Host::read(reader, kind, 2, 3).await?;
-        ensure!(port > 0, "target port is zero");
         Ok(Self { host, port })
     }
 

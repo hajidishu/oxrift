@@ -30,3 +30,5 @@ outbounds:
 VMess AEAD 支持 TCP 和原生 UDP。连接新版 Xray 时使用 `aes-128-gcm` 或 `chacha20-poly1305`。`none` 保留头部认证，TCP 数据直接传输，UDP 保留分帧。`zero` 仅用于 TCP。
 
 使用 AEAD 数据加密时，每个方向最多传输 65,536 个数据块。达到上限后连接会关闭。
+
+填写 `udp_over_tcp: true` 可启用 [UDP over TCP](../udp-over-tcp.md)。服务端也需要支持此扩展。

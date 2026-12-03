@@ -34,3 +34,5 @@ user_sets:
 | `multiplex` | 可选，见 [sing-mux 入站设置](../multiplex.md#服务端)。 |
 
 支持 TCP、VMess 原生 UDP 和 XUDP 入站。使用 [V2Node](../panels/v2node.md) 托管时，UUID 由面板下发。
+
+填写 `udp_over_tcp: true` 可启用 [UDP over TCP](../udp-over-tcp.md)。
