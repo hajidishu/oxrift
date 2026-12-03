@@ -9,6 +9,7 @@ mod named;
 mod quic;
 mod schema;
 mod tun;
+mod udp_over_tcp;
 pub mod vless_encryption;
 mod xhttp;
 
@@ -22,4 +23,5 @@ pub use multiplex::{MultiplexInbound, MultiplexOutbound, MultiplexProtocol};
 pub use quic::*;
 pub use schema::*;
 pub use tun::{Tun, TunDnsMode};
+pub use udp_over_tcp::{UdpOverTcp, UotVersion};
 pub use xhttp::{HttpVersion, Xhttp, XhttpMode};

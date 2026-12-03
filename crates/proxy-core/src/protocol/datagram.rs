@@ -7,7 +7,7 @@ use tokio::{
 
 use crate::{
     Stream,
-    protocol::{Destination, mieru, quic, shadowsocks, socks5, trojan, vless::xudp},
+    protocol::{Destination, mieru, quic, shadowsocks, socks5, trojan, uot, vless::xudp},
 };
 
 pub enum DatagramLink {
@@ -20,6 +20,7 @@ pub enum DatagramLink {
     Shadowsocks(Box<shadowsocks::UdpClient>),
     Quic(Box<quic::UdpAssociation>),
     Trojan(Box<trojan::Datagrams>),
+    Uot(Box<uot::Datagrams>),
     Xudp(Box<xudp::Datagrams>),
 }
 
@@ -41,6 +42,7 @@ impl DatagramLink {
             Self::Shadowsocks(socket) => socket.send(destination, data).await?,
             Self::Quic(socket) => socket.send(destination, data).await?,
             Self::Trojan(socket) => socket.send(destination, data).await?,
+            Self::Uot(socket) => socket.send(destination, data).await?,
             Self::Xudp(socket) => socket.send(destination, data).await?,
         }
         Ok(())
@@ -92,6 +94,7 @@ impl DatagramLink {
                 let (packet, source) = socket.receive().await?;
                 Ok((packet.into(), Some(source)))
             }
+            Self::Uot(socket) => socket.receive().await,
             Self::Xudp(socket) => {
                 let (packet, source) = socket.receive().await?;
                 Ok((packet.into(), source))

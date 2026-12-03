@@ -1,6 +1,8 @@
 #[cfg(target_os = "linux")]
 mod splice;
 
+pub mod stream_udp;
+
 use std::{
     future::{Future, poll_fn},
     io,

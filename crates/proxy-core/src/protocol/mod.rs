@@ -12,6 +12,7 @@ pub mod snell;
 pub mod socks5;
 pub mod trojan;
 pub mod tuic;
+pub mod uot;
 pub mod vless;
 pub mod vmess;
 

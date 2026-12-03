@@ -10,8 +10,12 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{PaddingScheme, encode_target, password_key, send_authentication, session, udp};
-use crate::{Stream, protocol::Destination, transport::Egress};
+use super::{PaddingScheme, encode_target, password_key, send_authentication, session};
+use crate::{
+    Stream,
+    protocol::{Destination, uot},
+    transport::Egress,
+};
 
 const MAX_IDLE: usize = 32;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -72,7 +76,9 @@ impl Client {
     }
 
     pub async fn udp(&self, destination: &Destination) -> Result<Stream> {
-        self.open(udp::connected_target(destination)).await
+        let mut request = encode_target(&uot::service(uot::Version::V2));
+        uot::write_fixed_request(destination, &mut request)?;
+        self.open(request).await
     }
 
     async fn open(&self, target: Vec<u8>) -> Result<Stream> {

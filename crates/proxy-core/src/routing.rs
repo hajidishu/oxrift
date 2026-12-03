@@ -16,7 +16,7 @@ use crate::{
     dns::{NodeResolver, ProxyDial, Resolver},
     protocol::{
         Destination, anytls, datagram::DatagramLink, mieru, mux, quic, shadowsocks, socks5, trojan,
-        vless, vmess,
+        uot, vless, vmess,
     },
     transport::Egress,
 };
@@ -384,10 +384,10 @@ impl RouteOutbound {
                 stream: outbound.open(target, true).await?,
                 input: Default::default(),
             }),
-            Self::Anytls(client) => Ok(DatagramLink::LengthPrefixed {
-                stream: client.udp(target).await?,
-                input: Default::default(),
-            }),
+            Self::Anytls(client) => Ok(DatagramLink::Uot(Box::new(uot::Datagrams::new(
+                client.udp(target).await?,
+                uot::Version::V2,
+            )))),
             Self::Vless(outbound) => outbound.udp(target, association).await,
             Self::Naive(_) => bail!("Naive only supports TCP"),
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),

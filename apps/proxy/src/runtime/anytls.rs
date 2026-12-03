@@ -5,8 +5,8 @@ use proxy_config::{Inbound, LocalUser, Security, Transport};
 use proxy_core::{
     Stream,
     protocol::{
-        address::Host,
-        anytls::{self, Acknowledgment, Incoming, PaddingScheme, Passwords, udp},
+        anytls::{self, Acknowledgment, Incoming, PaddingScheme, Passwords},
+        uot,
     },
     relay,
     users::{Session, Users},
@@ -129,8 +129,12 @@ async fn forward(
         acknowledgment,
     } = incoming;
     let destination = timeout(shared.handshake, anytls::read_target(&mut stream)).await??;
-    if matches!(&destination.host, Host::Domain(name) if name == udp::MAGIC_HOST) {
-        let fixed = timeout(shared.handshake, udp::read_request(&mut *stream)).await??;
+    if uot::version(&destination) == Some(uot::Version::V2) {
+        let fixed = timeout(
+            shared.handshake,
+            uot::read_request(&mut *stream, uot::Version::V2),
+        )
+        .await??;
         let link = match &fixed {
             Some(target) => Some(
                 acknowledge(
