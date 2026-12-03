@@ -6,7 +6,7 @@ use proxy_core::{
     protocol::{
         Destination,
         datagram::{DatagramBuffer, DatagramLink},
-        vless::xudp,
+        xudp,
     },
     relay::Flow,
     users::Session,

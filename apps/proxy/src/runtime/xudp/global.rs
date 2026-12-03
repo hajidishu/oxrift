@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::Result;
 use proxy_core::{
-    protocol::{Destination, datagram::DatagramLink, vless::xudp::GlobalId},
+    protocol::{Destination, datagram::DatagramLink, xudp::GlobalId},
     relay::Flow,
     users::Session,
 };

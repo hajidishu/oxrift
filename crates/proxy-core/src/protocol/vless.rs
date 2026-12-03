@@ -14,7 +14,6 @@ use crate::Stream;
 
 pub mod encryption;
 pub mod vision;
-pub mod xudp;
 
 const VISION_FLOW: &[u8] = b"xtls-rprx-vision";
 

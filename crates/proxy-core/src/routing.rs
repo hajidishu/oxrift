@@ -6,8 +6,8 @@ use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc};
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::future::BoxFuture;
 use proxy_config::{
-    Dns, MultiplexOutbound, Outbound, Protocol, Routing, Security, Transport, VlessFlow,
-    VlessPacketEncoding,
+    Dns, MultiplexOutbound, Outbound, PacketEncoding, Protocol, Routing, Security, Transport,
+    VlessFlow,
 };
 use uuid::Uuid;
 
@@ -16,7 +16,7 @@ use crate::{
     dns::{NodeResolver, ProxyDial, Resolver},
     protocol::{
         Destination, anytls, datagram::DatagramLink, mieru, mux, quic, shadowsocks, socks5, trojan,
-        uot, vless, vmess,
+        uot, vless, vmess, xudp,
     },
     transport::Egress,
 };
@@ -51,6 +51,7 @@ struct VmessOutbound {
     uuid: Uuid,
     cipher: vmess::Cipher,
     transport: Egress,
+    xudp_ids: Option<xudp::SessionIds>,
     multiplex: Option<mux::Pool>,
 }
 
@@ -60,16 +61,32 @@ impl VmessOutbound {
             let outbound = self.clone();
             return pool
                 .connect(target, async move {
-                    outbound.open(&mux::service(), false).await
+                    outbound
+                        .open(vmess::OutboundCommand::Tcp(&mux::service()))
+                        .await
                 })
                 .await;
         }
-        self.open(target, false).await
+        self.open(vmess::OutboundCommand::Tcp(target)).await
     }
 
-    async fn open(&self, target: &Destination, udp: bool) -> Result<Stream> {
+    async fn open(&self, command: vmess::OutboundCommand<'_>) -> Result<Stream> {
         let stream = self.transport.connect(&self.server, self.port).await?;
-        vmess::connect(stream, self.uuid, target, self.cipher, udp).await
+        vmess::connect(stream, self.uuid, self.cipher, command).await
+    }
+
+    async fn udp(&self, target: &Destination, association: Option<u64>) -> Result<DatagramLink> {
+        if let Some(ids) = &self.xudp_ids {
+            let global_id = association.map(|id| ids.destination(id, target));
+            let stream = self.open(vmess::OutboundCommand::Xudp).await?;
+            return Ok(DatagramLink::Xudp(Box::new(xudp::Datagrams::new(
+                stream, global_id,
+            ))));
+        }
+        Ok(DatagramLink::LengthPrefixed {
+            stream: self.open(vmess::OutboundCommand::Udp(target)).await?,
+            input: Default::default(),
+        })
     }
 }
 
@@ -94,7 +111,7 @@ struct VlessOutbound {
     uuid: Uuid,
     transport: Egress,
     encryption: Option<vless::encryption::Client>,
-    xudp_ids: Option<vless::xudp::SessionIds>,
+    xudp_ids: Option<xudp::SessionIds>,
     flow: Option<VlessFlow>,
     multiplex: Option<mux::Pool>,
 }
@@ -136,7 +153,7 @@ impl VlessOutbound {
         if let Some(ids) = &self.xudp_ids {
             let global_id = association.map(|association| ids.destination(association, target));
             let stream = self.open(target, vless::Command::Xudp).await?;
-            return Ok(DatagramLink::Xudp(Box::new(vless::xudp::Datagrams::new(
+            return Ok(DatagramLink::Xudp(Box::new(xudp::Datagrams::new(
                 stream, global_id,
             ))));
         }
@@ -379,7 +396,9 @@ impl RouteOutbound {
                     Self::Vless(outbound, _) => {
                         outbound.open(&service, vless::Command::Tcp).await?
                     }
-                    Self::Vmess(outbound, _) => outbound.open(&service, false).await?,
+                    Self::Vmess(outbound, _) => {
+                        outbound.open(vmess::OutboundCommand::Tcp(&service)).await?
+                    }
                     _ => self.connect_tcp(&service).await?,
                 };
                 Ok(DatagramLink::Uot(Box::new(
@@ -397,10 +416,7 @@ impl RouteOutbound {
             Self::Trojan(outbound) => Ok(DatagramLink::Trojan(Box::new(trojan::Datagrams::new(
                 outbound.open(target, true).await?,
             )))),
-            Self::Vmess(outbound, None) => Ok(DatagramLink::LengthPrefixed {
-                stream: outbound.open(target, true).await?,
-                input: Default::default(),
-            }),
+            Self::Vmess(outbound, None) => outbound.udp(target, association).await,
             Self::Anytls(client) => Ok(DatagramLink::Uot(Box::new(uot::Datagrams::new(
                 client.udp(target).await?,
                 uot::Version::V2,
@@ -438,8 +454,9 @@ impl RouteOutbound {
             "encryption requires VLESS"
         );
         ensure!(
-            config.protocol == Protocol::Vless || config.packet_encoding.is_none(),
-            "packet_encoding requires VLESS"
+            matches!(config.protocol, Protocol::Vless | Protocol::Vmess)
+                || config.packet_encoding.is_none(),
+            "packet_encoding requires VLESS or VMess"
         );
         ensure!(
             config.protocol == Protocol::Vless || config.flow.is_none(),
@@ -579,6 +596,10 @@ impl RouteOutbound {
             }
             Protocol::Vmess => {
                 ensure!(
+                    uot.is_none() || config.packet_encoding.is_none(),
+                    "VMess udp_over_tcp cannot be combined with packet_encoding"
+                );
+                ensure!(
                     config.flow.is_none() && config.password.is_none(),
                     "VMess uses UUID authentication"
                 );
@@ -594,6 +615,12 @@ impl RouteOutbound {
                     .parse()
                     .context("invalid VMess UUID")?;
                 let cipher = vmess::Cipher::named(config.cipher.as_deref().unwrap_or("auto"))?;
+                let xudp = config.packet_encoding == Some(PacketEncoding::Xudp);
+                ensure!(
+                    !xudp || cipher != vmess::Cipher::Zero,
+                    "VMess XUDP requires a nonzero cipher"
+                );
+                let xudp_ids = xudp.then(xudp::SessionIds::new).transpose()?;
                 let transport =
                     Egress::new(config.transport, &config.security, &server, base, resolver)?;
                 let multiplex = multiplex_pool(config.multiplex.as_ref())?;
@@ -604,6 +631,7 @@ impl RouteOutbound {
                         uuid,
                         cipher,
                         transport,
+                        xudp_ids,
                         multiplex,
                     }),
                     uot,
@@ -669,7 +697,7 @@ impl RouteOutbound {
                 );
                 if config.flow.is_some() {
                     ensure!(
-                        config.packet_encoding != Some(VlessPacketEncoding::Native),
+                        config.packet_encoding != Some(PacketEncoding::Native),
                         "Vision uses XUDP for UDP requests"
                     );
                 }
@@ -705,12 +733,12 @@ impl RouteOutbound {
                 let transport =
                     Egress::new(config.transport, &config.security, &server, base, resolver)?;
                 let packet_encoding = config.packet_encoding.unwrap_or(if config.flow.is_some() {
-                    VlessPacketEncoding::Xudp
+                    PacketEncoding::Xudp
                 } else {
-                    VlessPacketEncoding::Native
+                    PacketEncoding::Native
                 });
-                let xudp_ids = (packet_encoding == VlessPacketEncoding::Xudp)
-                    .then(vless::xudp::SessionIds::new)
+                let xudp_ids = (packet_encoding == PacketEncoding::Xudp)
+                    .then(xudp::SessionIds::new)
                     .transpose()?;
                 let multiplex = multiplex_pool(config.multiplex.as_ref())?;
                 ensure!(

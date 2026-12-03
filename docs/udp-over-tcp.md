@@ -17,11 +17,11 @@ outbounds:
     udp_over_tcp: true
 ```
 
-连接使用 v1 的节点时，将 `udp_over_tcp: true` 改为 `udp_over_tcp: { version: 1 }`。出站省略该字段时使用该协议原有的 UDP 方式。Oxrift 的 v2 出站为每个目标创建一条 UDP 流，地址只在流开头发送一次。
+连接使用 v1 的节点时，将 `udp_over_tcp: true` 改为 `udp_over_tcp: { version: 1 }`。出站省略该字段时保留协议原有行为。NaïveProxy 省略时只代理 TCP。Oxrift 的 v2 出站为每个目标创建一条 UDP 流，地址只在流开头发送一次。
 
 ## 入站
 
-在 [Shadowsocks](inbounds/shadowsocks.md)、[SOCKS5](inbounds/socks5.md)、[NaïveProxy](inbounds/naive.md)、[VLESS](inbounds/vless.md) 或 [VMess](inbounds/vmess.md) 入站加上 `udp_over_tcp: true`。同一个监听端口会接受 v1、v2 固定目标和 v2 多目标请求，也继续接受普通 TCP 和原生 UDP 请求。路由规则匹配每个 UDP 报文的真实目标。NaïveProxy 在 H2 使用 TCP，在 H3 使用 QUIC 可靠流。VLESS 使用 Vision 时，UDP 走 XUDP。
+在 [Shadowsocks](inbounds/shadowsocks.md)、[SOCKS5](inbounds/socks5.md)、[NaïveProxy](inbounds/naive.md)、[VLESS](inbounds/vless.md) 或 [VMess](inbounds/vmess.md) 入站加上 `udp_over_tcp: true`。同一个监听端口会接受 v1、v2 固定目标、v2 多目标和普通 TCP 请求。支持原生 UDP 的协议也继续接受原生 UDP 请求。路由规则匹配每个 UDP 报文的真实目标。NaïveProxy 在 H2 使用 TCP，在 H3 使用 QUIC 可靠流。VLESS 使用 Vision 时，UDP 走 XUDP。
 
 [AnyTLS](inbounds/anytls.md) 已内置 UoT v2，直接使用 AnyTLS 配置即可。
 

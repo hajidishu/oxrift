@@ -8,6 +8,7 @@ outbounds:
     port: 443
     uuid: "6150df68-2534-47d9-b580-cbda8cf744c3"
     cipher: aes-128-gcm
+    packet_encoding: native  # 对端支持 XUDP 时可填 xudp
     transport: { type: raw }
     security:
       type: tls
@@ -22,6 +23,7 @@ outbounds:
 | `server` | 必填。服务端地址。 |
 | `port` | 必填。服务端端口。 |
 | `uuid` | 必填。填写服务端分配的 UUID。 |
+| `packet_encoding` | 默认 `native`。对端支持 XUDP 时可填 `xudp`。 |
 | `cipher` | 默认 `auto`，使用 `aes-128-gcm`。还可选 `chacha20-poly1305`、`none` 或 `zero`。 |
 | `transport` | 示例使用 [RAW](../transports/raw.md)，按服务端的[传输方式](../transports/README.md)填写。 |
 | `security` | 示例使用 [TLS 出站](../security/tls.md#出站)，按服务端配置填写。 |
@@ -31,4 +33,4 @@ VMess AEAD 支持 TCP 和原生 UDP。连接新版 Xray 时使用 `aes-128-gcm` 
 
 使用 AEAD 数据加密时，每个方向最多传输 65,536 个数据块。达到上限后连接会关闭。
 
-填写 `udp_over_tcp: true` 可启用 [UDP over TCP](../udp-over-tcp.md)。服务端也需要支持此扩展。
+填写 `udp_over_tcp: true` 可启用 [UDP over TCP](../udp-over-tcp.md)。服务端也需要支持此扩展。启用时请省略 `packet_encoding`。

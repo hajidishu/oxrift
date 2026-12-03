@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 use super::{
-    Command,
+    Command, OutboundCommand,
     crypto::{self, TAG},
 };
 use crate::{Stream, protocol::Destination};
@@ -248,9 +248,8 @@ async fn decode(bytes: &[u8]) -> Result<(Header, Command)> {
 pub(super) async fn write(
     stream: &mut Stream,
     uuid: Uuid,
-    dest: &Destination,
     cipher: Cipher,
-    udp: bool,
+    command: OutboundCommand<'_>,
 ) -> Result<Header> {
     let mut seed = [0; 46];
     crypto::random(&mut seed)?;
@@ -259,9 +258,15 @@ pub(super) async fn write(
         key: seed[16..32].try_into()?,
     };
     let response = seed[32];
+    let (kind, destination) = match command {
+        OutboundCommand::Tcp(target) => (1, Some(target)),
+        OutboundCommand::Udp(target) => (2, Some(target)),
+        OutboundCommand::Xudp => (3, None),
+    };
+    let udp = kind == 2;
     let options = match cipher {
-        Cipher::Zero if udp => bail!("VMess zero cipher requires TCP"),
-        Cipher::None if udp => CHUNK,
+        Cipher::Zero if kind != 1 => bail!("VMess zero cipher requires TCP"),
+        Cipher::None if kind != 1 => CHUNK,
         Cipher::None | Cipher::Zero => 0,
         _ => CHUNK | MASK | PADDING,
     };
@@ -280,9 +285,11 @@ pub(super) async fn write(
         options,
         (padding as u8) << 4 | wire_cipher as u8,
         0,
-        if udp { 2 } else { 1 },
+        kind,
     ]);
-    dest.write_vless(&mut header);
+    if let Some(destination) = destination {
+        destination.write_vless(&mut header);
+    }
     let start = header.len();
     header.resize(start + padding, 0);
     crypto::random(&mut header[start..])?;

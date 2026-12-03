@@ -7,7 +7,7 @@ use tokio::{
 
 use crate::{
     Stream,
-    protocol::{Destination, mieru, quic, shadowsocks, socks5, trojan, uot, vless::xudp},
+    protocol::{Destination, mieru, quic, shadowsocks, socks5, trojan, uot, xudp},
 };
 
 pub enum DatagramLink {

@@ -16,6 +16,12 @@ pub enum Command {
     Xudp,
 }
 
+pub(crate) enum OutboundCommand<'a> {
+    Tcp(&'a Destination),
+    Udp(&'a Destination),
+    Xudp,
+}
+
 pub struct Request {
     pub user: Uuid,
     header: header::Header,
@@ -40,13 +46,12 @@ impl Request {
     }
 }
 
-pub async fn connect(
+pub(crate) async fn connect(
     mut stream: Stream,
     uuid: Uuid,
-    target: &Destination,
     cipher: Cipher,
-    udp: bool,
+    command: OutboundCommand<'_>,
 ) -> Result<Stream> {
-    let header = header::write(&mut stream, uuid, target, cipher, udp).await?;
+    let header = header::write(&mut stream, uuid, cipher, command).await?;
     Ok(stream::Body::wrap(stream, &header, true))
 }

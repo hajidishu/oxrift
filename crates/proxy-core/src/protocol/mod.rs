@@ -15,5 +15,6 @@ pub mod tuic;
 pub mod uot;
 pub mod vless;
 pub mod vmess;
+pub mod xudp;
 
 pub use address::Destination;

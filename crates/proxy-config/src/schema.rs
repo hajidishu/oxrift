@@ -284,7 +284,7 @@ pub struct Outbound {
     pub snell: Option<Snell>,
     pub masque: Option<MasqueOutbound>,
     pub flow: Option<VlessFlow>,
-    pub packet_encoding: Option<VlessPacketEncoding>,
+    pub packet_encoding: Option<PacketEncoding>,
     pub multiplex: Option<MultiplexOutbound>,
     pub udp_over_tcp: Option<crate::UdpOverTcp>,
     pub username: Option<String>,
@@ -298,7 +298,7 @@ pub struct Outbound {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
-pub enum VlessPacketEncoding {
+pub enum PacketEncoding {
     #[default]
     Native,
     Xudp,
