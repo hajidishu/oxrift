@@ -124,7 +124,7 @@ dns:
 ## 什么时候解析
 
 - **直连目标**依次检查 `hosts`、首条命中的 DNS 规则和 `direct_nameserver`。每条连接使用所属配置来源的 DNS。
-- **代理节点地址**先查 `hosts`，再使用 `proxy_server_nameserver`。代理请求携带的目标域名由下一跳继续处理。
+- **代理节点地址**先查 `hosts`，再使用 `proxy_server_nameserver`。VLESS、Shadowsocks 和 SOCKS5 等代理出站把目标域名交给下一跳解析。开启[按目标 IP 选路](routing.md#解析域名后按-ip-选路)时，本轮解析出的地址用于选路和直连。
 - **V2Node 托管节点**使用[面板策略的 DNS](panels/v2node.md#dns)。省略时使用系统解析器。不同节点和本地配置的 DNS 缓存独立。
 
 ## TUN DNS 和 Fake-IP

@@ -16,11 +16,8 @@ use crate::{
     Stream,
     dns::{NodeResolver, ProxyDial, Resolver},
     protocol::{
-        Destination,
-        address::{Host, connect_udp_address},
-        anytls,
-        datagram::{DatagramBuffer, DatagramLink},
-        mieru, mux, quic, shadowsocks, socks5, trojan, uot, vless, vmess, xudp,
+        Destination, address::connect_udp_address, anytls, datagram::DatagramLink, mieru, mux,
+        quic, shadowsocks, socks5, trojan, uot, vless, vmess, xudp,
     },
     transport::Egress,
 };
@@ -43,29 +40,8 @@ struct Selection<'a> {
 pub struct UdpRoute {
     name: Option<Arc<str>>,
     outbound: Option<Arc<RouteOutbound>>,
-    pinned: Option<SocketAddr>,
+    direct_match: Option<SocketAddr>,
     ipv4: Option<bool>,
-}
-
-pub struct RoutedDatagrams {
-    link: DatagramLink,
-    pinned: Option<Destination>,
-}
-
-impl RoutedDatagrams {
-    pub async fn send(&mut self, destination: &Destination, data: &[u8]) -> Result<()> {
-        self.link
-            .send(self.pinned.as_ref().unwrap_or(destination), data)
-            .await
-    }
-
-    pub async fn receive(&mut self) -> Result<DatagramBuffer> {
-        self.link.receive().await
-    }
-
-    pub async fn receive_from(&mut self) -> Result<(DatagramBuffer, Option<Destination>)> {
-        self.link.receive_from().await
-    }
 }
 
 impl UdpRoute {
@@ -77,8 +53,8 @@ impl UdpRoute {
         matches!(self.outbound.as_deref(), None | Some(RouteOutbound::Direct))
     }
 
-    pub fn pinned_address(&self) -> Option<SocketAddr> {
-        self.pinned
+    pub fn matched_direct_address(&self) -> Option<SocketAddr> {
+        self.direct_match
     }
 
     pub async fn direct_address(
@@ -86,7 +62,7 @@ impl UdpRoute {
         resolver: &Resolver,
         target: &Destination,
     ) -> Result<SocketAddr> {
-        match self.pinned {
+        match self.direct_match {
             Some(address) => Ok(address),
             None => resolver.udp_address_family(target, self.ipv4).await,
         }
@@ -324,10 +300,7 @@ impl Router {
                 Ok(Box::new(stream))
             }
             RouteOutbound::Reject => bail!("rejected by routing"),
-            proxy => {
-                let pinned = addresses.first().copied().map(ip_destination);
-                proxy.connect_tcp(pinned.as_ref().unwrap_or(target)).await
-            }
+            proxy => proxy.connect_tcp(target).await,
         }
     }
 
@@ -336,7 +309,7 @@ impl Router {
         inbound: &str,
         source: SocketAddr,
         target: &Destination,
-    ) -> Result<RoutedDatagrams> {
+    ) -> Result<DatagramLink> {
         self.udp_for_association(inbound, source, target, None)
             .await
     }
@@ -347,7 +320,7 @@ impl Router {
         source: SocketAddr,
         target: &Destination,
         association: Option<u64>,
-    ) -> Result<RoutedDatagrams> {
+    ) -> Result<DatagramLink> {
         let route = self.udp_route(inbound, source, target).await?;
         self.open_udp(route, target, association).await
     }
@@ -358,7 +331,7 @@ impl Router {
         source: SocketAddr,
         target: &Destination,
         ipv4: Option<bool>,
-    ) -> Result<RoutedDatagrams> {
+    ) -> Result<DatagramLink> {
         let route = self
             .udp_route_for_family(inbound, source, target, ipv4)
             .await?;
@@ -387,14 +360,15 @@ impl Router {
             outbound,
             addresses,
         } = self.selection(inbound, source, target, "udp", ipv4).await?;
-        ensure!(
-            !matches!(outbound.map(Arc::as_ref), Some(RouteOutbound::Reject)),
-            "rejected by routing"
-        );
+        let direct_match = match outbound.map(Arc::as_ref) {
+            Some(RouteOutbound::Reject) => bail!("rejected by routing"),
+            None | Some(RouteOutbound::Direct) => addresses.first().copied(),
+            Some(_) => None,
+        };
         Ok(UdpRoute {
             name: name.cloned(),
             outbound: outbound.cloned(),
-            pinned: addresses.first().copied(),
+            direct_match,
             ipv4,
         })
     }
@@ -404,19 +378,13 @@ impl Router {
         route: UdpRoute,
         target: &Destination,
         association: Option<u64>,
-    ) -> Result<RoutedDatagrams> {
-        let pinned = route.pinned.map(ip_destination);
-        let link = match route.outbound.as_deref() {
-            None | Some(RouteOutbound::Direct) => DatagramLink::Direct(
+    ) -> Result<DatagramLink> {
+        match route.outbound.as_deref() {
+            None | Some(RouteOutbound::Direct) => Ok(DatagramLink::Direct(
                 connect_udp_address(route.direct_address(&self.resolver, target).await?).await?,
-            ),
-            Some(proxy) => {
-                proxy
-                    .connect_udp(pinned.as_ref().unwrap_or(target), association)
-                    .await?
-            }
-        };
-        Ok(RoutedDatagrams { link, pinned })
+            )),
+            Some(proxy) => proxy.connect_udp(target, association).await,
+        }
     }
 
     async fn selection(
@@ -442,13 +410,6 @@ impl Router {
             outbound: Some(outbound),
             addresses: choice.addresses,
         })
-    }
-}
-
-fn ip_destination(address: SocketAddr) -> Destination {
-    Destination {
-        host: Host::Ip(address.ip()),
-        port: address.port(),
     }
 }
 

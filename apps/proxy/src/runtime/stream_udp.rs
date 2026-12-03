@@ -3,8 +3,8 @@ use std::{net::SocketAddr, sync::Arc};
 use anyhow::Result;
 use proxy_core::{
     Stream,
+    protocol::datagram::DatagramLink,
     relay::stream_udp::{self, Forward},
-    routing::RoutedDatagrams,
     users::Session,
 };
 
@@ -15,7 +15,7 @@ pub(super) use proxy_core::relay::stream_udp::Framing;
 pub(super) async fn forward(
     stream: Stream,
     framing: Framing,
-    prepared: Option<RoutedDatagrams>,
+    prepared: Option<DatagramLink>,
     node: &NodeState,
     shared: &Shared,
     peer: SocketAddr,

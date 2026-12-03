@@ -3,9 +3,12 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::{Result, ensure};
 use proxy_core::{
     Stream,
-    protocol::{Destination, datagram::DatagramBuffer, xudp},
+    protocol::{
+        Destination,
+        datagram::{DatagramBuffer, DatagramLink},
+        xudp,
+    },
     relay::Flow,
-    routing::RoutedDatagrams,
     users::Session,
 };
 use tokio::{
@@ -197,7 +200,7 @@ async fn receive_frames(
 }
 
 async fn datagrams(
-    mut link: RoutedDatagrams,
+    mut link: DatagramLink,
     (id, destination): (u16, Destination),
     mut receive: mpsc::Receiver<Payload>,
     replies: mpsc::Sender<Reply>,

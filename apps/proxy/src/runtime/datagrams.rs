@@ -4,11 +4,10 @@ use anyhow::Result;
 use proxy_core::{
     protocol::{
         Destination,
-        datagram::{DatagramBuffer, MAX_DATAGRAM},
+        datagram::{DatagramBuffer, DatagramLink, MAX_DATAGRAM},
         shadowsocks::{PacketWindow, ServerDatagram, UdpReply, UdpServer},
     },
     relay::Flow,
-    routing::RoutedDatagrams,
     users::Session,
 };
 use tokio::{
@@ -206,7 +205,7 @@ async fn associate(
     destination: &Destination,
     mut packets: mpsc::Receiver<Packet>,
     session: Option<&Session>,
-    mut link: RoutedDatagrams,
+    mut link: DatagramLink,
 ) -> Result<()> {
     let idle = sleep(IDLE_LIMIT);
     tokio::pin!(idle);

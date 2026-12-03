@@ -7,9 +7,8 @@ use std::{
 
 use anyhow::Result;
 use proxy_core::{
-    protocol::{Destination, xudp::GlobalId},
+    protocol::{Destination, datagram::DatagramLink, xudp::GlobalId},
     relay::Flow,
-    routing::RoutedDatagrams,
     users::Session,
 };
 use tokio::{
@@ -42,7 +41,7 @@ struct Key {
     peer_ip: IpAddr,
     destination: Destination,
     route: Option<String>,
-    pinned: Option<SocketAddr>,
+    direct_address: Option<SocketAddr>,
 }
 
 struct Channel {
@@ -128,7 +127,7 @@ impl Carrier<'_> {
             peer_ip: self.peer.ip(),
             destination: destination.clone(),
             route: route.name().map(str::to_owned),
-            pinned: route.pinned_address(),
+            direct_address: route.matched_direct_address(),
         };
         let binding = Arc::new(Binding {
             id,
@@ -216,7 +215,7 @@ impl Drop for Cleanup {
 }
 
 async fn forward(
-    mut link: RoutedDatagrams,
+    mut link: DatagramLink,
     destination: &Destination,
     mut packets: mpsc::Receiver<Queued>,
     mut current: watch::Receiver<Option<Arc<Binding>>>,

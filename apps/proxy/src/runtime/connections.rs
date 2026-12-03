@@ -9,11 +9,12 @@ use proxy_config::{Protocol, VlessFlow};
 use proxy_core::{
     Stream,
     protocol::{
-        Destination, datagram::read_length_prefixed, mux, shadowsocks, snell, socks5, trojan, uot,
-        vless, vmess,
+        Destination,
+        datagram::{DatagramLink, read_length_prefixed},
+        mux, shadowsocks, snell, socks5, trojan, uot, vless, vmess,
     },
     relay::{self, BufferBudget},
-    routing::{RoutedDatagrams, Router},
+    routing::Router,
     transport::Ingress,
     users::Users,
 };
@@ -486,7 +487,7 @@ pub async fn connection(
 
 async fn udp_relay(
     stream: Stream,
-    mut link: RoutedDatagrams,
+    mut link: DatagramLink,
     destination: &Destination,
     idle: Duration,
     stats: &proxy_core::users::Session,

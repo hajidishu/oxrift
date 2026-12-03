@@ -69,7 +69,7 @@ routing:
 
 - 按规则顺序判断。规则需要目标 IP 时才查询 DNS。请求已有真实 IP 时直接匹配。TUN 收到 Fake-IP 时先恢复域名。
 - 解析使用当前配置的 `dns.hosts`、`dns.rules` 和 `default_nameserver`。使用默认上游时，`fallback_nameserver` 和 `fallback_filter` 照常生效。省略 `dns` 时使用系统解析器。`direct_nameserver` 用于选定直连后仍需解析域名的情况。
-- DNS 返回多个 IP 时，用每个候选 IP 分别判断整条规则。第一条有候选 IP 命中的规则生效。直连 TCP 可以尝试这条规则命中的多个 IP，代理出站和 UDP 使用首个命中的 IP。仅凭域名等已有信息命中的规则保留原目标。
+- DNS 返回多个 IP 时，用每个候选 IP 分别判断整条规则。第一条有候选 IP 命中的规则生效。直连 TCP 可以尝试这条规则命中的多个 IP，直连 UDP 使用首个命中的 IP。VLESS、Shadowsocks 和 SOCKS5 等代理出站继续传递原目标域名，由远端解析。远端解析出的 IP 可以和选路时的结果不同。
 - 解析失败或没有可用地址时，依赖目标 IP 才能判断的规则会跳过。对目标 IP 条件使用 `not` 时同样需要可用的 IP。后续规则照常匹配，最后使用 `default_outbound`。
 
 ## 组合条件
