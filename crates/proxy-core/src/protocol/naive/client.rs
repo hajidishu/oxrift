@@ -2,19 +2,27 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use http::{HeaderValue, Request};
+use futures_util::{StreamExt, stream};
+use http::{HeaderValue, Request, Response};
 use proxy_config::{Congestion, Outbound, Transport};
 use tokio::{sync::Mutex, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Stream, dns::NodeResolver, protocol::quic, security::tls, transport::http2};
 
-use super::{Destination, HEADER_LIMIT, PADDING, authorization, h3, padding, request, versions};
+use super::{
+    Destination, HEADER_LIMIT, PADDING, authorization, h3, padding,
+    preamble::{ASSET_TIMEOUT, HOME_TIMEOUT, Preamble},
+    request,
+    site::{ASSET_LIMIT, HOME_LIMIT},
+    versions,
+};
 
 pub(crate) struct Client {
     server: String,
     port: u16,
     authorization: HeaderValue,
+    preamble: Preamble,
     resolver: NodeResolver,
     carrier: Carrier,
     session: Mutex<Option<Session>>,
@@ -79,10 +87,12 @@ impl Client {
             config.transport_config(h3::transport(true));
             Carrier::H3 { config, name }
         };
+        let preamble = Preamble::new(&config.security, &server, port)?;
         Ok(Self {
             server,
             port,
             authorization: authorization(&username, &password)?,
+            preamble,
             resolver,
             carrier,
             session: Mutex::new(None),
@@ -91,11 +101,11 @@ impl Client {
 
     pub(crate) async fn connect(&self, target: &Destination) -> Result<Stream> {
         let request = request(target, &self.authorization)?;
-        let session = self.session().await?;
-        match session.open(request.clone()).await {
+        let (session, resources) = self.session(true).await?;
+        match session.open(request.clone(), resources).await {
             Err(error) if session.retire(&error) => {
-                let replacement = self.session().await?;
-                let result = replacement.open(request).await;
+                let (replacement, _) = self.session(false).await?;
+                let result = replacement.open(request, Vec::new()).await;
                 if let Err(error) = &result {
                     replacement.retire(error);
                 }
@@ -105,10 +115,10 @@ impl Client {
         }
     }
 
-    async fn session(&self) -> Result<Session> {
+    async fn session(&self, preamble: bool) -> Result<(Session, Vec<Request<()>>)> {
         let mut cached = self.session.lock().await;
         if let Some(session) = cached.as_ref().filter(|session| session.usable()) {
-            return Ok(session.clone());
+            return Ok((session.clone(), Vec::new()));
         }
         let closed = CancellationToken::new();
         let kind = timeout(Duration::from_secs(10), async {
@@ -147,8 +157,19 @@ impl Client {
         .await
         .context("Naive connection timed out")??;
         let session = Session { kind, closed };
+        let mut resources = Vec::new();
+        if preamble
+            && let Ok(Ok(response)) = timeout(
+                HOME_TIMEOUT,
+                session.get(self.preamble.homepage()?, HOME_LIMIT),
+            )
+            .await
+        {
+            let (parts, body) = response.into_parts();
+            resources = self.preamble.resources(parts, body);
+        }
         *cached = Some(session.clone());
-        Ok(session)
+        Ok((session, resources))
     }
 }
 
@@ -177,11 +198,51 @@ impl Session {
         retire
     }
 
-    async fn open(&self, request: Request<()>) -> Result<Stream> {
+    async fn get(&self, request: Request<()>, limit: usize) -> Result<Response<Vec<u8>>> {
+        match &self.kind {
+            SessionKind::H2(sender) => {
+                let (response, _) = sender.clone().ready().await?.send_request(request, true)?;
+                let (parts, mut body) = response.await?.into_parts();
+                let mut page = Vec::new();
+                if parts.status.is_success() {
+                    while let Some(data) = body.data().await {
+                        let data = data?;
+                        ensure!(
+                            page.len() + data.len() <= limit,
+                            "Naive site response exceeds its size limit"
+                        );
+                        body.flow_control().release_capacity(data.len())?;
+                        page.extend_from_slice(&data);
+                    }
+                }
+                Ok(Response::from_parts(parts, page))
+            }
+            SessionKind::H3(session) => session.get(request, limit).await,
+        }
+    }
+
+    fn launch_resources(&self, requests: Vec<Request<()>>) {
+        if requests.is_empty() {
+            return;
+        }
+        let session = self.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = session.closed.cancelled() => {}
+                _ = timeout(ASSET_TIMEOUT, stream::iter(requests).for_each_concurrent(None, |request| async {
+                    let _ = session.get(request, ASSET_LIMIT).await;
+                })) => {}
+            }
+        });
+    }
+
+    async fn open(&self, request: Request<()>, resources: Vec<Request<()>>) -> Result<Stream> {
+        let after_connect = || self.launch_resources(resources);
         match &self.kind {
             SessionKind::H2(sender) => {
                 let (response, output) =
                     sender.clone().ready().await?.send_request(request, false)?;
+                after_connect();
                 let response = response.await?;
                 ensure!(
                     response.status().is_success(),
@@ -197,7 +258,7 @@ impl Session {
                     enabled,
                 ))
             }
-            SessionKind::H3(session) => session.open(request).await,
+            SessionKind::H3(session) => session.open(request, after_connect).await,
         }
     }
 }

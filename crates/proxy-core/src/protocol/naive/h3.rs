@@ -8,10 +8,10 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use bytes::{Buf, Bytes};
 use h3::error::{Code, StreamError};
-use http::{Request, Version};
+use http::{Request, Response, Version};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf, SimplexStream, WriteHalf, simplex},
     task::JoinHandle,
@@ -66,9 +66,37 @@ impl Session {
         })
     }
 
-    pub(super) async fn open(self: &Arc<Self>, mut request: Request<()>) -> Result<Stream> {
+    pub(super) async fn get(
+        &self,
+        mut request: Request<()>,
+        limit: usize,
+    ) -> Result<Response<Vec<u8>>> {
         *request.version_mut() = Version::HTTP_3;
         let mut stream = self.sender.clone().send_request(request).await?;
+        stream.finish().await?;
+        let (parts, ()) = stream.recv_response().await?.into_parts();
+        let mut page = Vec::new();
+        if parts.status.is_success() {
+            while let Some(mut data) = stream.recv_data().await? {
+                let len = data.remaining();
+                ensure!(
+                    page.len() + len <= limit,
+                    "Naive site response exceeds its size limit"
+                );
+                page.extend_from_slice(&data.copy_to_bytes(len));
+            }
+        }
+        Ok(Response::from_parts(parts, page))
+    }
+
+    pub(super) async fn open(
+        self: &Arc<Self>,
+        mut request: Request<()>,
+        after_connect: impl FnOnce(),
+    ) -> Result<Stream> {
+        *request.version_mut() = Version::HTTP_3;
+        let mut stream = self.sender.clone().send_request(request).await?;
+        after_connect();
         let response = stream.recv_response().await?;
         if !response.status().is_success() {
             stream.stop_stream(Code::H3_REQUEST_CANCELLED);

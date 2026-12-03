@@ -1,6 +1,6 @@
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use proxy_config::{LocalUser, NaiveInbound, Security};
 use proxy_core::{
     protocol::naive::{Forward, Server},
@@ -12,8 +12,6 @@ use super::{
     connections::{NodeState, Shared},
     parse_speed,
 };
-
-const HOMEPAGE_LIMIT: u64 = 64 * 1024;
 
 pub(super) fn local(
     config: Option<NaiveInbound>,
@@ -41,24 +39,8 @@ pub(super) fn local(
         });
         credentials.push((username.clone(), password, uuid));
     }
-    let homepage = config
-        .and_then(|config| config.homepage)
-        .map(|name| {
-            let path = base.join(name);
-            let mut bytes = Vec::new();
-            File::open(&path)
-                .with_context(|| format!("read Naive homepage {}", path.display()))?
-                .take(HOMEPAGE_LIMIT + 1)
-                .read_to_end(&mut bytes)?;
-            ensure!(
-                bytes.len() as u64 <= HOMEPAGE_LIMIT,
-                "Naive homepage exceeds 64 KiB"
-            );
-            std::str::from_utf8(&bytes).context("Naive homepage must be UTF-8 HTML")?;
-            Ok::<_, anyhow::Error>(bytes)
-        })
-        .transpose()?;
-    let server = Server::new(credentials, homepage, security, base)?;
+    let homepage = config.and_then(|config| config.homepage);
+    let server = Server::new(credentials, homepage.as_deref(), security, base)?;
     users.replace(specs)?;
     Ok(Arc::new(server))
 }

@@ -21,7 +21,7 @@ inbounds:
       private_key: { file: "./certs/privkey.pem" }
       alpn: [h2, h3]
     naive:
-      homepage: "./site/index.html"
+      homepage: "./site"
 ```
 
 | 字段 | 说明 |
@@ -30,6 +30,8 @@ inbounds:
 | `user_set` | 必填。引用 `user_sets` 中的一组用户，组内的键是登录用户名，不能含有冒号。每位用户填写 `password`，可选填 `speed_limit` 和 `device_limit`。 |
 | `security` | 必填。填写 [TLS](../security/tls.md) 证书和私钥。 |
 | `security.alpn` | 默认 `[h2]`，监听 TCP。填 `[h3]` 时监听 UDP。两者都填时使用同一个端口号。 |
-| `naive.homepage` | 可选。首页使用的 UTF-8 HTML 文件，路径相对于代理配置文件，最多 64 KiB。省略时显示内置首页。 |
+| `naive.homepage` | 可选。可以填 UTF-8 HTML 文件，或包含 `index.html` 的静态目录。路径相对于代理配置文件。省略时显示内置首页。 |
+
+静态目录可提供 HTML、CSS、JS、图片和字体。启动时载入文件，首页最多 64 KiB，其他单文件最多 1 MiB，目录总内容最多 4 MiB。
 
 NaïveProxy 官方客户端使用 `https://用户:密码@域名:端口` 连接 H2，使用 `quic://用户:密码@域名:端口` 连接 H3。每条 CONNECT 流都按入站所属配置的[路由](../routing.md)转发。H2 和 H3 隧道均承载 TCP。

@@ -25,17 +25,15 @@ use crate::{
 };
 
 use super::{
-    HEADER_LIMIT, PADDING, STREAM_LIMIT, credential, destination, h3 as http3, padding, versions,
+    HEADER_LIMIT, PADDING, STREAM_LIMIT, credential, destination, h3 as http3, padding, site::Site,
+    versions,
 };
-
-const HOME: &str =
-    "<!doctype html><html lang=en><meta charset=utf-8><title>Home</title><p>Welcome.</p></html>";
 
 pub struct Server {
     pub http2: bool,
     pub http3: Option<quinn::ServerConfig>,
     accounts: HashMap<String, ([u8; 32], Uuid)>,
-    homepage: Bytes,
+    site: Site,
 }
 
 #[derive(Clone)]
@@ -67,7 +65,7 @@ struct Reply {
 impl Server {
     pub fn new(
         accounts: impl IntoIterator<Item = (String, String, Uuid)>,
-        homepage: Option<Vec<u8>>,
+        homepage: Option<&Path>,
         security: &Security,
         base: &Path,
     ) -> Result<Self> {
@@ -96,7 +94,7 @@ impl Server {
             http2: h2,
             http3,
             accounts: credentials,
-            homepage: homepage.map_or_else(|| Bytes::from_static(HOME.as_bytes()), Bytes::from),
+            site: Site::load(homepage, base)?,
         })
     }
 
@@ -210,20 +208,20 @@ impl Server {
 
     async fn respond(&self, request: Request<()>, forward: &Forward, peer: SocketAddr) -> Reply {
         if request.method() != Method::CONNECT {
-            let is_home = matches!(*request.method(), Method::GET | Method::HEAD)
-                && request.uri().path() == "/";
-            if is_home {
+            if matches!(*request.method(), Method::GET | Method::HEAD)
+                && let Some(asset) = self.site.asset(request.uri().path())
+            {
                 let mut reply = Reply::empty(StatusCode::OK);
                 reply.headers.headers_mut().insert(
                     header::CONTENT_TYPE,
-                    http::HeaderValue::from_static("text/html; charset=utf-8"),
+                    http::HeaderValue::from_static(asset.media_type),
                 );
                 reply
                     .headers
                     .headers_mut()
-                    .insert(header::CONTENT_LENGTH, self.homepage.len().into());
+                    .insert(header::CONTENT_LENGTH, asset.body.len().into());
                 if request.method() == Method::GET {
-                    reply.body = self.homepage.clone();
+                    reply.body = asset.body;
                 }
                 return reply;
             }
