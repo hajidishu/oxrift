@@ -1,21 +1,19 @@
-use std::{
-    net::IpAddr,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use proxy_core::routing::geodata::{Kind, MAX_DATABASE_BYTES};
 use reqwest::{
     Client, StatusCode, Url,
     header::{self, HeaderValue},
-    redirect::Policy,
 };
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use tokio::io::AsyncWriteExt;
 
-use super::cache::{self, Candidate};
+use super::{
+    super::config_source,
+    cache::{self, Candidate},
+};
 
 pub(super) struct Asset {
     pub kind: Kind,
@@ -28,7 +26,7 @@ impl Asset {
     pub fn new(kind: Kind, directory: &Path, url: &str, sha256: Option<&str>) -> Result<Self> {
         let url = Url::parse(url).context("invalid Geo source URL")?;
         ensure!(
-            supported(&url),
+            config_source::supports_url(&url),
             "Geo source requires HTTPS or loopback HTTP"
         );
         let sha256 = sha256.map(parse_sha256).transpose()?;
@@ -115,40 +113,6 @@ impl Asset {
             tokio::task::spawn_blocking(move || cache::prepare(wire, directory, etag)).await??,
         ))
     }
-}
-
-pub(super) fn client(proxy: Option<reqwest::Proxy>) -> Result<Client> {
-    let mut builder = Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(120))
-        .redirect(Policy::custom(|attempt| {
-            let downgrade = attempt.url().scheme() == "http"
-                && attempt.previous().iter().any(|url| url.scheme() == "https");
-            if attempt.previous().len() >= 8 || downgrade || !supported(attempt.url()) {
-                attempt.error("unsupported Geo download redirect")
-            } else {
-                attempt.follow()
-            }
-        }));
-    if let Some(proxy) = proxy {
-        builder = builder.proxy(proxy);
-    }
-    Ok(builder.build()?)
-}
-
-fn supported(url: &Url) -> bool {
-    let local = url.host_str().is_some_and(|host| {
-        host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    });
-    (url.scheme() == "https" || local && url.scheme() == "http")
-        && url.host().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.fragment().is_none()
 }
 
 fn parse_sha256(value: &str) -> Result<[u8; 32]> {

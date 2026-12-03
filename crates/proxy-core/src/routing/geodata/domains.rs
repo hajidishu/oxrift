@@ -7,10 +7,10 @@ use super::{
     dat::{Database, Message},
 };
 
-const EXACT: u64 = 1;
-const SUFFIX: u64 = 2;
+pub(in crate::routing) const EXACT: u64 = 1;
+pub(in crate::routing) const SUFFIX: u64 = 2;
 
-pub(super) struct Domains {
+pub(in crate::routing) struct Domains {
     names: Option<Map<Vec<u8>>>,
     keywords: Vec<String>,
     regexes: Option<RegexSet>,
@@ -47,6 +47,15 @@ impl Domains {
             !names.is_empty() || !keywords.is_empty() || !regexes.is_empty(),
             "GeoSite category or attribute selection is empty"
         );
+        Self::compile(names, keywords, regexes, false)
+    }
+
+    pub(in crate::routing) fn compile(
+        mut names: Vec<(String, u64)>,
+        mut keywords: Vec<String>,
+        mut regexes: Vec<String>,
+        case_insensitive: bool,
+    ) -> Result<Self> {
         names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let names = if names.is_empty() {
             None
@@ -70,6 +79,7 @@ impl Domains {
             regexes.dedup();
             Some(
                 RegexSetBuilder::new(regexes)
+                    .case_insensitive(case_insensitive)
                     .size_limit(4 * 1024 * 1024)
                     .build()?,
             )
@@ -81,7 +91,7 @@ impl Domains {
         })
     }
 
-    pub(super) fn contains(&self, domain: &str) -> bool {
+    pub(in crate::routing) fn contains(&self, domain: &str) -> bool {
         self.names.as_ref().is_some_and(|names| {
             names.contains_key(domain)
                 || domain.match_indices('.').any(|(index, _)| {

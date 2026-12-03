@@ -1,6 +1,6 @@
 # GeoSite 和 GeoIP
 
-在代理配置文件的 `geodata` 中指定数据源。同一份配置的路由按数据库中的分类名引用它们。
+在代理配置文件的 `geodata` 中指定数据源。同一份配置的路由按数据库中的分类名引用它们，[DNS 规则](dns.md#dns-规则)也可以引用 GeoSite 分类。
 
 ```yaml
 geodata:

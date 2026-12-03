@@ -117,12 +117,7 @@ impl Service {
         let Some(state) = &self.resolver.state else {
             return Ok((timeout(QUERY_TIMEOUT, system::exchange(request)).await??, 0));
         };
-        let settings = &state.settings;
-        let group = settings
-            .rules
-            .iter()
-            .find(|(rule, _)| rule.matches(domain))
-            .map_or(&settings.default, |(_, group)| group);
+        let group = state.settings.select(domain, false);
         state
             .exchange(group, request, self.resolver.proxy.clone())
             .await

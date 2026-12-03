@@ -77,7 +77,7 @@ oxrift run --config oxrift.yaml
 ## 代理配置专题
 
 - [入站通用字段](inbounds/README.md) · [出站通用字段](outbounds/README.md)
-- [路由](routing.md) · [DNS](dns.md) · [GeoSite 和 GeoIP](geodata.md)
+- [路由](routing.md) · [DNS](dns.md) · [GeoSite 和 GeoIP](geodata.md) · [规则提供者](rule-providers.md)
 - [传输配置](transports/README.md) · [安全设置](security/README.md) · [多路复用](multiplex.md)
 
-规划中的功能见[规则提供者](rule-providers.md)、[代理提供者](proxy-providers.md)和[出站组](outbound-groups.md)。
+规划中的功能见[代理提供者](proxy-providers.md)和[出站组](outbound-groups.md)。

@@ -9,23 +9,27 @@ use anyhow::{Context, Result, ensure};
 use proxy_config::{PortSpec, Routing, Selector};
 use regex::{RegexSet, RegexSetBuilder};
 
-use super::geodata::{Category, GeoData, Kind, Snapshot};
+use super::{
+    geodata::{Category, GeoData, Kind, Snapshot},
+    rule_sets::{RuleSets, Snapshot as RuleSnapshot},
+};
 use crate::protocol::{Destination, address::Host};
 
 pub(super) struct CompiledRouting {
     rules: Vec<(Matcher, String)>,
     default_outbound: String,
     geodata: Option<Arc<GeoData>>,
+    rule_sets: Option<Arc<RuleSets>>,
 }
 
 impl CompiledRouting {
-    pub fn new(config: Routing, geodata: &Arc<GeoData>) -> Result<Self> {
+    pub fn new(config: Routing, geodata: &Arc<GeoData>, rule_sets: &Arc<RuleSets>) -> Result<Self> {
         let rules: Vec<_> = config
             .rules
             .into_iter()
             .enumerate()
             .map(|(index, rule)| {
-                let matcher = Matcher::new(rule.selector, 0, geodata)
+                let matcher = Matcher::new(rule.selector, 0, geodata, rule_sets)
                     .with_context(|| format!("routing.rules[{index}].match"))?;
                 Ok((matcher, rule.outbound))
             })
@@ -35,6 +39,7 @@ impl CompiledRouting {
                 .iter()
                 .any(|(matcher, _)| matcher.uses_geodata())
                 .then(|| Arc::clone(geodata)),
+            rule_sets: (!rule_sets.is_empty()).then(|| rule_sets.clone()),
             rules,
             default_outbound: config.default_outbound,
         })
@@ -51,8 +56,10 @@ impl CompiledRouting {
             return &self.default_outbound;
         }
         let geo = self.geodata.as_ref().map(|data| data.snapshot());
+        let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
         let mut request = Request::new(inbound, source, target, network);
         request.geodata = geo.as_deref().map(Arc::as_ref);
+        request.rule_sets = sets.as_deref().map(Arc::as_ref);
         self.rules
             .iter()
             .find(|(matcher, _)| matcher.matches(&request))
@@ -69,6 +76,7 @@ struct Request<'a> {
     domain: Option<Cow<'a, str>>,
     network: &'a str,
     geodata: Option<&'a Snapshot>,
+    rule_sets: Option<&'a RuleSnapshot>,
 }
 
 impl<'a> Request<'a> {
@@ -89,6 +97,7 @@ impl<'a> Request<'a> {
             domain,
             network,
             geodata: None,
+            rule_sets: None,
         }
     }
 }
@@ -104,6 +113,7 @@ pub(crate) fn normalize_domain(domain: &str) -> Cow<'_, str> {
 
 struct Matcher {
     domains: DomainMatcher,
+    rule_set: Vec<String>,
     ip_cidrs: Vec<IpRange>,
     source_ip_cidrs: Vec<IpRange>,
     geodata: Option<Box<GeoConditions>>,
@@ -117,7 +127,15 @@ struct Matcher {
 }
 
 impl Matcher {
-    fn new(selector: Selector, depth: usize, geodata: &GeoData) -> Result<Self> {
+    fn new(
+        selector: Selector,
+        depth: usize,
+        geodata: &GeoData,
+        rule_sets: &RuleSets,
+    ) -> Result<Self> {
+        rule_sets
+            .validate_references(&selector.rule_set)
+            .context("rule_set")?;
         ensure!(depth < 32, "routing condition nesting exceeds 32 levels");
         ensure!(
             selector
@@ -141,6 +159,7 @@ impl Matcher {
         };
         Ok(Self {
             geodata: geo,
+            rule_set: selector.rule_set,
             domains: DomainMatcher::new(
                 selector.domains,
                 selector.domain_suffixes,
@@ -155,11 +174,11 @@ impl Matcher {
             source_ports: port_ranges(selector.source_ports).context("source_ports")?,
             network: selector.network,
             inbounds: selector.inbounds,
-            and: Self::group(selector.and, "and", depth, geodata)?,
-            or: Self::group(selector.or, "or", depth, geodata)?,
+            and: Self::group(selector.and, "and", depth, geodata, rule_sets)?,
+            or: Self::group(selector.or, "or", depth, geodata, rule_sets)?,
             not: selector
                 .not
-                .map(|selector| Self::new(*selector, depth + 1, geodata).map(Box::new))
+                .map(|selector| Self::new(*selector, depth + 1, geodata, rule_sets).map(Box::new))
                 .transpose()
                 .context("not")?,
         })
@@ -170,6 +189,7 @@ impl Matcher {
         name: &str,
         depth: usize,
         geodata: &GeoData,
+        rule_sets: &RuleSets,
     ) -> Result<Vec<Self>> {
         let Some(selectors) = selectors else {
             return Ok(Vec::new());
@@ -182,7 +202,8 @@ impl Matcher {
             .into_iter()
             .enumerate()
             .map(|(index, selector)| {
-                Self::new(selector, depth + 1, geodata).with_context(|| format!("{name}[{index}]"))
+                Self::new(selector, depth + 1, geodata, rule_sets)
+                    .with_context(|| format!("{name}[{index}]"))
             })
             .collect()
     }
@@ -221,13 +242,19 @@ impl Matcher {
         match &request.target.host {
             Host::Domain(_) => {
                 self.ip_cidrs.is_empty()
-                    && request
-                        .domain
-                        .as_deref()
-                        .is_some_and(|domain| self.domains.matches(domain))
+                    && request.domain.as_deref().is_some_and(|domain| {
+                        self.domains.matches(domain)
+                            && optional_match(&self.rule_set, |name| {
+                                request
+                                    .rule_sets
+                                    .expect("validated rule provider")
+                                    .matches(name, domain)
+                            })
+                    })
             }
             Host::Ip(ip) => {
                 self.domains.is_empty()
+                    && self.rule_set.is_empty()
                     && optional_match(&self.ip_cidrs, |range| range.contains(*ip))
             }
         }
@@ -255,7 +282,11 @@ impl GeoConditions {
     }
 }
 
-fn geo_categories(loader: &GeoData, kind: Kind, names: &[String]) -> Result<Vec<Arc<Category>>> {
+pub(crate) fn geo_categories(
+    loader: &GeoData,
+    kind: Kind,
+    names: &[String],
+) -> Result<Vec<Arc<Category>>> {
     names
         .iter()
         .enumerate()
@@ -359,7 +390,7 @@ fn compile_regexes(patterns: impl Iterator<Item = String>) -> Result<Option<Rege
     ))
 }
 
-fn wildcard_regex(pattern: &str) -> String {
+pub(super) fn wildcard_regex(pattern: &str) -> String {
     let mut regex = String::from(r"\A");
     for character in pattern.trim_end_matches('.').chars() {
         match character {

@@ -1,5 +1,6 @@
 pub mod geodata;
 pub(crate) mod matcher;
+pub mod rule_sets;
 
 use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc};
 
@@ -21,7 +22,7 @@ use crate::{
     transport::Egress,
 };
 
-use self::{geodata::GeoData, matcher::CompiledRouting};
+use self::{geodata::GeoData, matcher::CompiledRouting, rule_sets::RuleSets};
 
 pub struct Router {
     routes: Option<CompiledRouting>,
@@ -171,9 +172,10 @@ impl Router {
         dns: Option<Dns>,
         base: &Path,
         geodata: &Arc<GeoData>,
+        rule_sets: &Arc<RuleSets>,
     ) -> Result<Self> {
-        let resolver = Resolver::new(dns, &outbounds)?;
-        let mut router = Self::new(routes, outbounds, base, resolver, geodata)?;
+        let resolver = Resolver::new(dns, &outbounds, geodata, rule_sets)?;
+        let mut router = Self::new(routes, outbounds, base, resolver, geodata, rule_sets)?;
         let proxy = router
             .resolver
             .via_names()
@@ -186,18 +188,19 @@ impl Router {
         Ok(router)
     }
 
-    pub fn new(
+    fn new(
         routes: Option<Routing>,
         outbounds: BTreeMap<String, Outbound>,
         base: &Path,
         resolver: Resolver,
         geodata: &Arc<GeoData>,
+        rule_sets: &Arc<RuleSets>,
     ) -> Result<Self> {
         if let Some(settings) = &routes {
             settings.validate_outbounds(&outbounds)?;
         }
         let routes = routes
-            .map(|routes| CompiledRouting::new(routes, geodata))
+            .map(|routes| CompiledRouting::new(routes, geodata, rule_sets))
             .transpose()?;
         let outbounds = outbounds
             .into_iter()

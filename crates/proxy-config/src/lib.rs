@@ -7,6 +7,7 @@ mod mkcp;
 mod multiplex;
 mod named;
 mod quic;
+mod rule_provider;
 mod schema;
 mod tun;
 mod udp_over_tcp;
@@ -24,6 +25,7 @@ pub use load::{load, load_proxy, parse_duration, validate_inbound_layers, valida
 pub use mkcp::{Mkcp, MkcpHeader, MkcpMode};
 pub use multiplex::{MultiplexInbound, MultiplexOutbound, MultiplexProtocol};
 pub use quic::*;
+pub use rule_provider::{DomainRule, DomainRuleFile, RuleProvider, RuleProviderFormat};
 pub use schema::*;
 pub use tun::{Tun, TunDnsMode};
 pub use udp_over_tcp::{UdpOverTcp, UotVersion};

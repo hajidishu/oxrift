@@ -1,4 +1,5 @@
 mod anytls;
+mod config_source;
 mod connections;
 mod control_egress;
 mod datagrams;
@@ -16,6 +17,7 @@ mod naive;
 mod passwords;
 mod quic;
 mod quic_transport;
+mod rule_providers;
 mod snell;
 mod socks_udp;
 mod stream_udp;
@@ -124,7 +126,8 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                 let origin = panel.origin();
                 for id in binding.node_ids {
                     let name = format!("v2node/{name}/{id}");
-                    let geo_cache = geodata::cache_directory(path, "remote", &name);
+                    let geo_cache =
+                        config_source::cache_directory(path, "geodata", "remote", &name);
                     panels.push(managed::Binding {
                         traffic_cache: managed::traffic_cache(path, &name, &origin),
                         certificate_dir: managed::certificate_directory(path, &name, &origin),
@@ -141,9 +144,8 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
     }
     let mut local = Vec::new();
     for (name, file, settings) in local_configs {
-        let cache = geodata::cache_directory(path, "local", &name);
         local.push(
-            local::prepare(&name, &file, settings, &cache, proxy.clone())
+            local::prepare(&name, &file, settings, path, proxy.clone())
                 .await
                 .with_context(|| format!("config_files.{name} ({})", file.display()))?,
         );
@@ -317,6 +319,7 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     });
     let mut bound = Vec::new();
     let mut refreshes = Vec::new();
+    let mut rule_refreshes = Vec::new();
     for source in prepared.local {
         for (addr, node) in source.listeners {
             let listener = listeners::Bound::bind(addr, &node)
@@ -339,6 +342,12 @@ pub async fn run(prepared: Prepared) -> Result<()> {
             bound.push((listener, udp, node));
         }
         refreshes.extend(source.refresh);
+        let (rule_sets, remotes) = source.rules;
+        rule_refreshes.extend(
+            remotes
+                .into_iter()
+                .map(|remote| (rule_sets.clone(), remote)),
+        );
     }
     if bound.is_empty() && prepared.panels.is_empty() && prepared.tun.is_none() {
         log::warn!("no proxy listeners or remote configurations configured");
@@ -372,6 +381,9 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     }
     for (data, refresh) in refreshes {
         tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
+    }
+    for (sets, remote) in rule_refreshes {
+        tasks.push(tokio::spawn(remote.run(sets, shared.shutdown.clone())));
     }
     let signal = if let Some(tunnel) = tunnel {
         tokio::select! {

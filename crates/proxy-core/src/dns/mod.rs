@@ -30,7 +30,7 @@ use crate::{
         Destination,
         address::{Host, connect_udp_address},
     },
-    routing::matcher::normalize_domain,
+    routing::{geodata::GeoData, matcher::normalize_domain, rule_sets::RuleSets},
 };
 
 use self::{
@@ -61,11 +61,17 @@ struct State {
 }
 
 impl Resolver {
-    pub(crate) fn new(config: Option<Dns>, outbounds: &BTreeMap<String, Outbound>) -> Result<Self> {
+    pub(crate) fn new(
+        config: Option<Dns>,
+        outbounds: &BTreeMap<String, Outbound>,
+        geodata: &Arc<GeoData>,
+        rule_sets: &Arc<RuleSets>,
+    ) -> Result<Self> {
         let state = config
             .map(|config| {
                 let capacity = config.cache.max_entries;
-                let settings = Settings::new(config, outbounds).context("dns")?;
+                let settings =
+                    Settings::new(config, outbounds, geodata, rule_sets).context("dns")?;
                 Ok::<_, anyhow::Error>(Arc::new(State {
                     settings,
                     cache: Arc::new(Cache::new(capacity)),
@@ -145,12 +151,7 @@ impl Resolver {
 
     async fn target(&self, state: &Arc<State>, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
         let domain = normalize_domain(host);
-        let settings = &state.settings;
-        let group = settings
-            .rules
-            .iter()
-            .find(|(rule, _)| rule.matches(&domain))
-            .map_or(&settings.direct, |(_, group)| group);
+        let group = state.settings.select(&domain, true);
         state
             .addresses(host, port, Some(group), Work::Target, self.proxy.clone())
             .await

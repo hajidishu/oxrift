@@ -66,6 +66,10 @@ pub struct DnsRule {
     pub domain_wildcards: Vec<String>,
     #[serde(default)]
     pub domain_regexes: Vec<String>,
+    #[serde(default)]
+    pub geosite: Vec<String>,
+    #[serde(default)]
+    pub rule_set: Vec<String>,
     pub nameserver: NameserverSelection,
 }
 

@@ -36,7 +36,7 @@ dns:
 | `direct_nameserver` | 可选。填写直连目标未命中 DNS 规则时使用的上游名称或列表，默认继承 `default_nameserver`。 |
 | `bootstrap_nameserver` | 可选。解析 DNS 上游自身的域名。填写以 IP 为主机的 `udp://` 或 `tcp://` 地址列表，最多 8 个，并发查询。省略时使用系统解析器。 |
 | `hosts` | 可选。按完整域名指定一个或多个 IPv4 或 IPv6 地址。也可用于代理节点和 DNS 上游的域名。 |
-| `rules` | 可选。普通查询从上到下匹配，使用第一条命中规则的 `nameserver`，可填一个上游名或一组上游名。支持 `domains`、`domain_suffixes`、`domain_keywords`、`domain_wildcards` 和 `domain_regexes`，写法见[路由匹配条件](routing.md#匹配条件)。 |
+| `rules` | 可选。普通查询从上到下匹配，使用第一条命中规则的 `nameserver`，可填一个上游名或一组上游名。支持 `domains`、`domain_suffixes`、`domain_keywords`、`domain_wildcards` 和 `domain_regexes`，还可引用 `geosite` 和 `rule_set`，见 [DNS 规则](#dns-规则)。 |
 | `fake_ip` | 可选。为 [TUN 下的应用查询](#tun-dns-和-fake-ip) 分配临时地址。 |
 | `cache.max_entries` | 当前 DNS 配置的缓存上限，默认 `4096`，最大 `65536`。填 `0` 可关闭 Oxrift 缓存。同一组上游的 A 和 AAAA 各占一条，按 DNS 响应的 TTL 过期，最长保留一天。 |
 
@@ -81,6 +81,23 @@ dns:
 | --- | --- |
 | `address` | 必填，填写上表列出的 DNS 地址。 |
 | `via` | 可选，引用同一份配置的[出站键](outbounds/README.md)。DoH3 和 DoQ 要求出站支持 UDP 转发。 |
+
+## DNS 规则
+
+```yaml
+dns:
+  default_nameserver: os
+  nameserver:
+    os: system  # “os”为可自定义的上游名
+    office: "udp://192.0.2.53"  # “office”为可自定义的上游名
+  rules:
+    - rule_set: [work_sites]  # 引用 rule_providers 中的 work_sites
+      nameserver: office
+    - geosite: ["cn"]  # 引用 geodata.geosite 数据库中的分类
+      nameserver: os
+```
+
+`geosite` 中填 [GeoSite 分类](geodata.md)，支持 `google@ads` 这类属性筛选。`rule_set` 中填 [规则提供者名称](rule-providers.md)，条件来自该配置实例加载的域名集合。每个列表只需命中一项，同一条规则的多个字段都要满足。域名字段的写法见[路由匹配条件](routing.md#匹配条件)。
 
 ## 什么时候解析
 

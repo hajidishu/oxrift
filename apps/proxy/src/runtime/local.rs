@@ -3,12 +3,15 @@ use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc};
 use anyhow::{Context, Result, ensure};
 use proxy_config::{Inbound, Protocol, ProxyConfig, Security, Transport, UserSet};
 use proxy_core::{
-    routing::{Router, geodata::GeoData},
+    routing::{Router, geodata::GeoData, rule_sets::RuleSets},
     transport::Ingress,
     users::{UserSpec, Users},
 };
 
-use super::{anytls, connections::NodeState, geodata, mieru, naive, parse_speed, passwords, quic};
+use super::{
+    anytls, config_source, connections::NodeState, geodata, mieru, naive, parse_speed, passwords,
+    quic, rule_providers,
+};
 
 pub(super) struct Prepared {
     pub name: String,
@@ -17,13 +20,14 @@ pub(super) struct Prepared {
     pub fake_ip: Option<Arc<proxy_core::dns::FakeIp>>,
     pub listeners: Vec<(SocketAddr, Arc<NodeState>)>,
     pub refresh: Option<(Arc<GeoData>, geodata::Refresh)>,
+    pub rules: (Arc<RuleSets>, Vec<rule_providers::Remote>),
 }
 
 pub(super) async fn prepare(
     source: &str,
     path: &Path,
     config: ProxyConfig,
-    cache: &Path,
+    app_path: &Path,
     proxy: Option<reqwest::Proxy>,
 ) -> Result<Prepared> {
     let ProxyConfig {
@@ -32,10 +36,14 @@ pub(super) async fn prepare(
         user_sets,
         routing,
         geodata,
+        rule_providers,
         mut dns,
     } = config;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    let (data, mut refresh) = geodata::prepare(geodata, base, cache, proxy).await?;
+    let geo_cache = config_source::cache_directory(app_path, "geodata", "local", source);
+    let rule_cache = config_source::cache_directory(app_path, "rule-providers", "local", source);
+    let (data, mut refresh) = geodata::prepare(geodata, base, &geo_cache, proxy.clone()).await?;
+    let rules = rule_providers::prepare(rule_providers, base, &rule_cache, proxy).await?;
     let fake_ip = dns
         .as_mut()
         .and_then(|settings| settings.fake_ip.take())
@@ -43,7 +51,9 @@ pub(super) async fn prepare(
         .map(proxy_core::dns::FakeIp::new)
         .transpose()?
         .map(Arc::new);
-    let router = Arc::new(Router::with_dns(routing, outbounds, dns, base, &data)?);
+    let router = Arc::new(Router::with_dns(
+        routing, outbounds, dns, base, &data, &rules.0,
+    )?);
     let (tunnels, listeners): (Vec<_>, Vec<_>) = inbounds
         .into_iter()
         .partition(|(_, spec)| spec.protocol == Protocol::Tun);
@@ -72,6 +82,7 @@ pub(super) async fn prepare(
         fake_ip,
         listeners,
         refresh: refresh.map(|refresh| (data, refresh)),
+        rules,
     })
 }
 

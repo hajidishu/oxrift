@@ -5,6 +5,7 @@ use panel_adapters::RoutingPolicy;
 use proxy_core::routing::{
     Router,
     geodata::{GeoData, MissingCategory},
+    rule_sets::RuleSets,
 };
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -124,6 +125,7 @@ async fn compile(policy: Option<RoutingPolicy>, data: &Arc<GeoData>) -> Result<A
             policy.dns,
             Path::new("."),
             &data,
+            &Arc::new(RuleSets::default()),
         )
         .map(Arc::new)
         .context("invalid assigned routing and DNS policy")

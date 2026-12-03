@@ -1,32 +1,50 @@
 # 规则提供者
 
-> 功能设计草案，待实现。
-
-`rule_providers` 从远程文件加载匹配条件。在[路由](routing.md)的 `match.rule_set` 引用其名称，路由规则的 `outbound` 决定命中后的去向。
+在代理配置文件的 `rule_providers` 中定义具名域名集合。DNS 规则用 `rule_set` 引用它，路由规则用 `match.rule_set` 引用同一个集合。
 
 ```yaml
 rule_providers:
-  work_sites:  # “work_sites”为可自定义的规则提供者名称
-    url: "https://config.example.net/work-sites.yaml"
+  work_sites:  # “work_sites”为可自定义的名称，改名时同步更新 rule_set
+    file: "./rules/work-sites.yaml"
+    format: native_yaml
+  extra_sites:  # “extra_sites”为可自定义的名称
+    url: "https://config.example.net/extra-sites.yaml"
     format: native_yaml
     refresh_interval: "1h"
 ```
 
 | 字段 | 说明 |
 | --- | --- |
-| `url` | 必填。规则文件的 HTTPS 地址。 |
-| `format` | 必填。填写 `native_yaml`。 |
-| `refresh_interval` | 必填。刷新间隔。 |
+| `file` | 本地文件路径，以声明它的代理配置文件为基准。每个提供者填写 `file` 或 `url`。 |
+| `url` | 远程 HTTPS 地址，也接受回环地址上的 HTTP。 |
+| `format` | 必填，填写 `native_yaml`。 |
+| `refresh_interval` | URL 的刷新间隔，默认 `"1h"`，最短 `"1s"`。 |
 
-## 远程规则文件
+## 规则文件
 
 ```yaml
 schema_version: 1
 rules:
-  - domain_suffixes: ["example.org"]
-  - ip_cidrs: ["192.0.2.0/24"]
+  - domain_suffixes: ["office.example.org"]
+  - domains: ["git.example.net"]
+  - domain_keywords: ["intranet"]
 ```
 
-每项填写一组匹配条件，任意一项命中即可。可用字段是 `domains`、`domain_suffixes`、`ip_cidrs` 和 `network`。
+任意一条规则命中即匹配这个集合。支持 `domains`、`domain_suffixes`、`domain_keywords`、`domain_wildcards` 和 `domain_regexes`。同一条规则填写多个字段时，所有字段都要满足。文件最大 2 MiB，最多填写 64 条同时使用多个字段的规则。
 
-刷新通过校验后用于新连接。刷新失败时保留上一份有效数据。首次启动时，被引用的规则需要下载成功或已有有效缓存。
+远程文件缓存到 `oxrift.yaml` 旁的 `.oxrift-cache/rule-providers/`，按代理配置实例隔离。首次加载需要下载成功或已有有效缓存。更新会先验证完整文件，下载或校验失败时继续使用上一版。
+
+## 引用规则集
+
+```yaml
+dns:
+  default_nameserver: os
+  nameserver:
+    os: system  # “os”为可自定义的上游名称
+    office: "udp://192.0.2.53"  # “office”为可自定义的上游名称
+  rules:
+    - rule_set: [work_sites]  # 引用上面定义的 work_sites
+      nameserver: office
+```
+
+在路由中，将 `rule_set: [work_sites]` 放进对应规则的 `match`。列表里任意一个集合命中即可。见 [DNS 规则](dns.md#dns-规则) 和 [路由](routing.md#匹配条件)。

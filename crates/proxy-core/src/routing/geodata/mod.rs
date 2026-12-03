@@ -1,5 +1,5 @@
 mod dat;
-mod domains;
+pub(super) mod domains;
 mod ips;
 
 use std::{
@@ -51,7 +51,7 @@ impl fmt::Display for MissingCategory {
 impl std::error::Error for MissingCategory {}
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Category {
+pub(crate) struct Category {
     kind: Kind,
     code: String,
     attributes: Vec<String>,
@@ -75,10 +75,10 @@ enum Matcher {
 }
 
 #[derive(Default)]
-pub(super) struct Snapshot(BTreeMap<Category, Arc<Matcher>>);
+pub(crate) struct Snapshot(BTreeMap<Category, Arc<Matcher>>);
 
 impl Snapshot {
-    pub(super) fn domain(&self, key: &Category, domain: &str) -> bool {
+    pub(crate) fn domain(&self, key: &Category, domain: &str) -> bool {
         matches!(self.0.get(key).map(Arc::as_ref), Some(Matcher::Site(matcher)) if matcher.contains(domain))
     }
 
@@ -121,7 +121,7 @@ impl GeoData {
         }
     }
 
-    pub(super) fn snapshot(&self) -> arc_swap::Guard<Arc<Snapshot>> {
+    pub(crate) fn snapshot(&self) -> arc_swap::Guard<Arc<Snapshot>> {
         self.current.load()
     }
 

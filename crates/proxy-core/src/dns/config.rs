@@ -4,19 +4,32 @@ use anyhow::{Context, Result, ensure};
 use hickory_proto::rr::Name;
 use proxy_config::{Dns, DnsNameserver, NameserverSelection, Outbound, Protocol};
 
-use crate::routing::matcher::DomainMatcher;
+use crate::routing::{
+    geodata::{Category, GeoData, Kind},
+    matcher::{DomainMatcher, geo_categories},
+    rule_sets::RuleSets,
+};
 
 use super::upstream::{Connectors, Endpoint, Upstream, domain_name};
 
 pub(super) struct Settings {
     pub upstreams: Vec<Nameserver>,
     pub node: Option<Arc<[usize]>>,
-    pub direct: Arc<[usize]>,
-    pub default: Arc<[usize]>,
+    direct: Arc<[usize]>,
+    default: Arc<[usize]>,
     pub bootstrap: Vec<Endpoint>,
     pub hosts: BTreeMap<Name, Arc<[IpAddr]>>,
-    pub rules: Vec<(DomainMatcher, Arc<[usize]>)>,
+    rules: Vec<Rule>,
+    geodata: Option<Arc<GeoData>>,
+    rule_sets: Option<Arc<RuleSets>>,
     pub connectors: Connectors,
+}
+
+struct Rule {
+    domains: DomainMatcher,
+    geosite: Vec<Arc<Category>>,
+    rule_set: Vec<String>,
+    nameservers: Arc<[usize]>,
 }
 
 pub(super) struct Nameserver {
@@ -26,7 +39,12 @@ pub(super) struct Nameserver {
 }
 
 impl Settings {
-    pub(super) fn new(config: Dns, outbounds: &BTreeMap<String, Outbound>) -> Result<Self> {
+    pub(super) fn new(
+        config: Dns,
+        outbounds: &BTreeMap<String, Outbound>,
+        geodata: &Arc<GeoData>,
+        rule_sets: &Arc<RuleSets>,
+    ) -> Result<Self> {
         ensure!(
             config.fake_ip.is_none(),
             "dns.fake_ip is only available for a local TUN configuration"
@@ -113,7 +131,7 @@ impl Settings {
                 "duplicate DNS host {name:?}"
             );
         }
-        let rules = config
+        let rules: Vec<_> = config
             .rules
             .into_iter()
             .enumerate()
@@ -126,8 +144,21 @@ impl Settings {
                         rule.domain_wildcards,
                         rule.domain_regexes,
                     )?;
-                    ensure!(!matcher.is_empty(), "rule requires a domain condition");
-                    Ok((matcher, resolve(&rule.nameserver).context("nameserver")?))
+                    let geosite =
+                        geo_categories(geodata, Kind::Site, &rule.geosite).context("geosite")?;
+                    rule_sets
+                        .validate_references(&rule.rule_set)
+                        .context("rule_set")?;
+                    ensure!(
+                        !matcher.is_empty() || !geosite.is_empty() || !rule.rule_set.is_empty(),
+                        "rule requires a domain condition"
+                    );
+                    Ok(Rule {
+                        domains: matcher,
+                        geosite,
+                        rule_set: rule.rule_set,
+                        nameservers: resolve(&rule.nameserver).context("nameserver")?,
+                    })
                 };
                 compile().with_context(|| format!("rules[{index}]"))
             })
@@ -139,9 +170,41 @@ impl Settings {
             default,
             bootstrap,
             hosts,
+            geodata: rules
+                .iter()
+                .any(|rule| !rule.geosite.is_empty())
+                .then(|| geodata.clone()),
+            rule_sets: rules
+                .iter()
+                .any(|rule| !rule.rule_set.is_empty())
+                .then(|| rule_sets.clone()),
             rules,
             connectors,
         })
+    }
+
+    pub(super) fn select(&self, domain: &str, direct: bool) -> &Arc<[usize]> {
+        let geo = self.geodata.as_ref().map(|data| data.snapshot());
+        let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
+        let fallback = if direct { &self.direct } else { &self.default };
+        self.rules
+            .iter()
+            .find(|rule| {
+                rule.domains.matches(domain)
+                    && (rule.geosite.is_empty()
+                        || rule.geosite.iter().any(|category| {
+                            geo.as_ref()
+                                .expect("compiled GeoSite rule")
+                                .domain(category, domain)
+                        }))
+                    && (rule.rule_set.is_empty()
+                        || rule.rule_set.iter().any(|name| {
+                            sets.as_ref()
+                                .expect("validated rule provider")
+                                .matches(name, domain)
+                        }))
+            })
+            .map_or(fallback, |rule| &rule.nameservers)
     }
 }
 

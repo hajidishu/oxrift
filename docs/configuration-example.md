@@ -136,6 +136,11 @@ geodata:
   geoip:
     url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
 
+# rule_providers:
+#   work_sites:  # “work_sites”为可自定义的规则集名称
+#     file: "./rules/work-sites.yaml"
+#     format: native_yaml
+
 routing:
   rules:  # 从上往下匹配，首条命中生效
     - match:
@@ -163,4 +168,5 @@ routing:
 | `transport`、`security` | [传输配置](transports/README.md) · [安全设置](security/README.md) |
 | `dns` | [DNS 上游与解析规则](dns.md) |
 | `geodata` | [GeoSite 和 GeoIP 数据源](geodata.md) |
+| `rule_providers` | [DNS 和路由共用的域名集合](rule-providers.md) |
 | `routing` | [路由规则与默认出站](routing.md) |

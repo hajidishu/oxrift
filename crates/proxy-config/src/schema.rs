@@ -415,6 +415,8 @@ pub struct ProxyConfig {
     pub user_sets: BTreeMap<String, UserSet>,
     pub routing: Option<Routing>,
     pub geodata: Option<crate::GeoData>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub rule_providers: BTreeMap<String, crate::RuleProvider>,
     pub dns: Option<crate::Dns>,
 }
 
@@ -468,6 +470,8 @@ pub struct Selector {
     pub source_ip_cidrs: Vec<String>,
     #[serde(default)]
     pub geosite: Vec<String>,
+    #[serde(default)]
+    pub rule_set: Vec<String>,
     #[serde(default)]
     pub geoip: Vec<String>,
     #[serde(default)]
