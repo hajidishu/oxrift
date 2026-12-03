@@ -12,6 +12,7 @@ use super::{
     fingerprint::{self, BrowserHello, NaiveChromeHello},
     shaped_io::TlsStream,
     switchable::{RecordSocket, Switchable},
+    trust_anchor_ids,
 };
 use crate::{Stream, transport::ProxyIo};
 
@@ -174,21 +175,30 @@ pub(crate) fn client_config(
     Ok(config.with_no_client_auth())
 }
 
-pub(super) fn shaped_client_config(
+pub(super) fn shaped_client_config_with_ids(
     builder: shaped_tls::ConfigBuilder<shaped_tls::ClientConfig, shaped_tls::WantsVerifier>,
     ca_file: Option<&Path>,
     pin: Option<CertificatePin>,
     base: &Path,
-) -> Result<shaped_tls::ClientConfig> {
-    let builder = match pin {
-        Some(pin) => builder
+    request_ids: bool,
+) -> Result<(shaped_tls::ClientConfig, Vec<u8>)> {
+    if let Some(pin) = pin {
+        let config = builder
             .dangerous()
-            .with_custom_certificate_verifier(Arc::new(PinnedCertificate { pin })),
-        None => builder.with_root_certificates(shaped_tls::RootCertStore {
-            roots: trust_roots(ca_file, base)?.roots,
-        }),
+            .with_custom_certificate_verifier(Arc::new(PinnedCertificate { pin }))
+            .with_no_client_auth();
+        return Ok((config, Vec::new()));
+    }
+    let roots = trust_roots(ca_file, base)?;
+    let ids = if request_ids {
+        trust_anchor_ids::requested(&roots)
+    } else {
+        Vec::new()
     };
-    Ok(builder.with_no_client_auth())
+    let config = builder
+        .with_root_certificates(shaped_tls::RootCertStore { roots: roots.roots })
+        .with_no_client_auth();
+    Ok((config, ids))
 }
 
 fn trust_roots(ca_file: Option<&Path>, base: &Path) -> Result<RootCertStore> {
@@ -251,20 +261,21 @@ fn connector_with_profile(
                     shaped_tls::crypto::aws_lc_rs::default_provider(),
                 ))
                 .with_safe_default_protocol_versions()?;
-                let mut config = shaped_client_config(
+                let naive_chrome = naive && fingerprint == Fingerprint::Chrome;
+                let (mut config, anchor_ids) = shaped_client_config_with_ids(
                     builder,
                     ca_file.as_deref(),
                     *pinned_peer_cert_sha256,
                     base,
+                    naive_chrome,
                 )?;
                 config.alpn_protocols = protocols;
                 fingerprint::configure(&mut config, fingerprint);
-                config.client_hello_customizer =
-                    Some(if naive && fingerprint == Fingerprint::Chrome {
-                        Arc::new(NaiveChromeHello)
-                    } else {
-                        Arc::new(BrowserHello(fingerprint))
-                    });
+                config.client_hello_customizer = Some(if naive_chrome {
+                    Arc::new(NaiveChromeHello(anchor_ids))
+                } else {
+                    Arc::new(BrowserHello(fingerprint))
+                });
                 Connector::Browser(Arc::new(config))
             };
             Ok((Some(connector), Some(name)))

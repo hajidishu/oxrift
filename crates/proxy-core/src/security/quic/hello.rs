@@ -1,3 +1,5 @@
+use super::super::trust_anchor_ids;
+
 use proxy_config::Fingerprint;
 use shaped_tls::{
     ClientConfig, Error,
@@ -37,14 +39,14 @@ const RENEGOTIATION_INFO: u16 = 0xff01;
 pub(super) struct BrowserHello(pub Fingerprint);
 
 #[derive(Debug)]
-pub(super) struct NaiveChromeHello;
+pub(super) struct NaiveChromeHello(pub Vec<u8>);
 
 impl ClientHelloCustomizer for NaiveChromeHello {
     fn build_client_hello_plan(
         &self,
         context: ClientHelloContext<'_>,
     ) -> Result<Option<ClientHelloPlan>, Error> {
-        chrome(context, true).map(Some)
+        chrome(context, true, &self.0).map(Some)
     }
 }
 
@@ -63,14 +65,18 @@ impl ClientHelloCustomizer for BrowserHello {
     ) -> Result<Option<ClientHelloPlan>, Error> {
         match self.0 {
             Fingerprint::Rustls => Ok(None),
-            Fingerprint::Chrome => chrome(context, false).map(Some),
+            Fingerprint::Chrome => chrome(context, false, &[]).map(Some),
             Fingerprint::Firefox => firefox().map(Some),
         }
     }
 }
 
 // Fields from Chromium 156 HTTP/3 initial handshakes with TLS Trust Anchor IDs disabled.
-fn chrome(context: ClientHelloContext<'_>, naive: bool) -> Result<ClientHelloPlan, Error> {
+fn chrome(
+    context: ClientHelloContext<'_>,
+    naive: bool,
+    anchor_ids: &[u8],
+) -> Result<ClientHelloPlan, Error> {
     let [size, config_id] = random_bytes::<2>()?;
     let mut order = vec![
         SERVER_NAME,
@@ -110,6 +116,10 @@ fn chrome(context: ClientHelloContext<'_>, naive: bool) -> Result<ClientHelloPla
     if naive {
         order.push(SERVER_PADDING);
         raw_extensions.push(server_padding()?);
+        if let Some(extension) = trust_anchor_ids::extension(anchor_ids)? {
+            order.push(trust_anchor_ids::EXTENSION);
+            raw_extensions.push(extension);
+        }
     }
     if !raw_extensions.is_empty() {
         plan = plan.with_raw_extensions(raw_extensions.try_into()?);

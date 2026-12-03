@@ -1,3 +1,5 @@
+use super::trust_anchor_ids;
+
 use proxy_config::Fingerprint;
 use ring::rand::{SecureRandom, SystemRandom};
 use shaped_tls::{
@@ -51,14 +53,14 @@ const FIREFOX_DELEGATED_SIGNATURES: &[u16] = &[0x0403, 0x0503, 0x0603, 0x0203];
 pub(super) struct BrowserHello(pub Fingerprint);
 
 #[derive(Debug)]
-pub(super) struct NaiveChromeHello;
+pub(super) struct NaiveChromeHello(pub Vec<u8>);
 
 impl ClientHelloCustomizer for NaiveChromeHello {
     fn build_client_hello_plan(
         &self,
         context: ClientHelloContext<'_>,
     ) -> Result<Option<ClientHelloPlan>, Error> {
-        chrome(context, true).map(Some)
+        chrome(context, true, &self.0).map(Some)
     }
 }
 
@@ -99,13 +101,17 @@ impl ClientHelloCustomizer for BrowserHello {
     ) -> Result<Option<ClientHelloPlan>, Error> {
         Ok(Some(match self.0 {
             Fingerprint::Rustls => ClientHelloPlan::new(),
-            Fingerprint::Chrome => chrome(context, false)?,
+            Fingerprint::Chrome => chrome(context, false, &[])?,
             Fingerprint::Firefox => firefox()?,
         }))
     }
 }
 
-fn chrome(context: ClientHelloContext<'_>, naive: bool) -> Result<ClientHelloPlan, Error> {
+fn chrome(
+    context: ClientHelloContext<'_>,
+    naive: bool,
+    anchor_ids: &[u8],
+) -> Result<ClientHelloPlan, Error> {
     use NamedGroup::*;
 
     let random = random_bytes::<{ 16 * 2 + 7 }>()?;
@@ -147,6 +153,10 @@ fn chrome(context: ClientHelloContext<'_>, naive: bool) -> Result<ClientHelloPla
     if naive {
         order.push(SERVER_PADDING);
         raw_extensions.push(server_padding()?);
+        if let Some(extension) = trust_anchor_ids::extension(anchor_ids)? {
+            order.push(trust_anchor_ids::EXTENSION);
+            raw_extensions.push(extension);
+        }
         let signature_grease = grease_value(random_bytes::<1>()?[0]);
         signatures.splice(..0, [signature_grease, 0x0904, 0x0905, 0x0906]);
     }

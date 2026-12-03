@@ -29,11 +29,13 @@ pub(crate) fn client_config(
     }
     let builder = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&TLS13])?;
-    let mut tls = tls::shaped_client_config(builder, ca_file, pin, base)?;
+    let naive_chrome = naive && fingerprint == Fingerprint::Chrome;
+    let (mut tls, anchor_ids) =
+        tls::shaped_client_config_with_ids(builder, ca_file, pin, base, naive_chrome)?;
     tls.alpn_protocols = alpn;
     hello::configure(&mut tls, fingerprint);
-    tls.client_hello_customizer = Some(if naive && fingerprint == Fingerprint::Chrome {
-        Arc::new(hello::NaiveChromeHello)
+    tls.client_hello_customizer = Some(if naive_chrome {
+        Arc::new(hello::NaiveChromeHello(anchor_ids))
     } else {
         Arc::new(hello::BrowserHello(fingerprint))
     });

@@ -48,7 +48,7 @@ security:
 
 流式 TLS 使用 Chrome 133 或 Firefox 148 的 uTLS 模板。QUIC 使用 Chromium 156（关闭 Trust Anchor IDs）或 Firefox 148 的 HTTP/3 ClientHello。QUIC 传输参数由 Quinn 生成，HTTP/3 帧由 Oxrift 的 HTTP/3 实现处理。Hysteria2 和 TUIC 使用各自的原生 QUIC 握手。
 
-NaïveProxy 出站的 `chrome` 指纹使用独立的握手配置。选择 H2 时可回退到 HTTP/1.1，选择 H3 时使用 NaïveProxy 的 QUIC 会话参数。
+NaïveProxy 出站的 `chrome` 指纹使用独立的握手配置。选择 H2 时可回退到 HTTP/1.1，选择 H3 时使用 NaïveProxy 的 QUIC 会话参数。Chrome 指纹会随握手发送已知且受信任的根证书标识。使用证书指纹校验时，按所填指纹验证。
 
 使用浏览器指纹时，RAW 和 mKCP 出站默认提供 `h2` 和 `http/1.1`，可用 `alpn` 自定义。QUIC 和 XHTTP 的 HTTP/3 模式使用各自的握手配置。
 
