@@ -13,11 +13,15 @@ use super::{
     geodata::{Category, GeoData, Kind, Snapshot},
     rule_sets::{RuleSets, Snapshot as RuleSnapshot},
 };
-use crate::protocol::{Destination, address::Host};
+use crate::{
+    dns::Resolver,
+    protocol::{Destination, address::Host},
+};
 
 pub(super) struct CompiledRouting {
-    rules: Vec<(Matcher, String)>,
-    default_outbound: String,
+    rules: Vec<(Matcher, Arc<str>)>,
+    default_outbound: Arc<str>,
+    resolve_destination: bool,
     geodata: Option<Arc<GeoData>>,
     rule_sets: Option<Arc<RuleSets>>,
 }
@@ -31,7 +35,7 @@ impl CompiledRouting {
             .map(|(index, rule)| {
                 let matcher = Matcher::new(rule.selector, 0, geodata, rule_sets)
                     .with_context(|| format!("routing.rules[{index}].match"))?;
-                Ok((matcher, rule.outbound))
+                Ok((matcher, rule.outbound.into()))
             })
             .collect::<Result<_>>()?;
         Ok(Self {
@@ -41,39 +45,143 @@ impl CompiledRouting {
                 .then(|| Arc::clone(geodata)),
             rule_sets: (!rule_sets.is_empty()).then(|| rule_sets.clone()),
             rules,
-            default_outbound: config.default_outbound,
+            default_outbound: config.default_outbound.into(),
+            resolve_destination: config.resolve_destination,
         })
     }
 
-    pub fn outbound(
+    pub async fn outbound(
         &self,
         inbound: &str,
         source: SocketAddr,
         target: &Destination,
         network: &str,
-    ) -> &str {
-        if self.rules.is_empty() {
-            return &self.default_outbound;
-        }
+        ipv4: Option<bool>,
+        resolver: &Resolver,
+    ) -> Choice<'_> {
         let geo = self.geodata.as_ref().map(|data| data.snapshot());
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
-        let mut request = Request::new(inbound, source, target, network);
+        let mut request = Request::new(inbound, source, target, network, self.resolve_destination);
         request.geodata = geo.as_deref().map(Arc::as_ref);
         request.rule_sets = sets.as_deref().map(Arc::as_ref);
-        self.rules
-            .iter()
-            .find(|(matcher, _)| matcher.matches(&request))
-            .map_or(self.default_outbound.as_str(), |(_, outbound)| {
-                outbound.as_str()
-            })
+        let mut resolved = None;
+        for (matcher, outbound) in &self.rules {
+            match matcher.matches(&request) {
+                Match::Yes => return Choice::unresolved(outbound),
+                Match::No => continue,
+                Match::NeedsAddress => {}
+            }
+            let addresses = match &resolved {
+                Some(addresses) => addresses,
+                None => {
+                    let Host::Domain(domain) = &target.host else {
+                        unreachable!("only a domain needs address resolution")
+                    };
+                    let mut addresses = resolver
+                        .routing_addresses(domain, target.port)
+                        .await
+                        .unwrap_or_default();
+                    if let Some(ipv4) = ipv4 {
+                        addresses.retain(|address| address.is_ipv4() == ipv4);
+                    }
+                    resolved.insert(addresses)
+                }
+            };
+            // Domain conditions and every IP condition in the rule see the same candidate.
+            let addresses: Vec<_> = addresses
+                .iter()
+                .copied()
+                .filter(|address| {
+                    let candidate = Request {
+                        address: Address::Known(address.ip().to_canonical()),
+                        ..request.borrowed()
+                    };
+                    matcher.matches(&candidate) == Match::Yes
+                })
+                .collect();
+            if !addresses.is_empty() {
+                return Choice {
+                    outbound,
+                    addresses,
+                };
+            }
+        }
+        Choice::unresolved(&self.default_outbound)
+    }
+}
+
+pub(super) struct Choice<'a> {
+    pub outbound: &'a Arc<str>,
+    pub addresses: Vec<SocketAddr>,
+}
+
+impl<'a> Choice<'a> {
+    fn unresolved(outbound: &'a Arc<str>) -> Self {
+        Self {
+            outbound,
+            addresses: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Address {
+    Absent,
+    Unknown,
+    Known(IpAddr),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Match {
+    No,
+    NeedsAddress,
+    Yes,
+}
+
+impl Match {
+    fn and(self, right: impl FnOnce() -> Self) -> Self {
+        match self {
+            Self::No => Self::No,
+            Self::Yes => right(),
+            Self::NeedsAddress => match right() {
+                Self::No => Self::No,
+                _ => Self::NeedsAddress,
+            },
+        }
+    }
+
+    fn or(self, right: impl FnOnce() -> Self) -> Self {
+        match self {
+            Self::Yes => Self::Yes,
+            Self::No => right(),
+            Self::NeedsAddress => match right() {
+                Self::Yes => Self::Yes,
+                _ => Self::NeedsAddress,
+            },
+        }
+    }
+
+    fn negate(self) -> Self {
+        match self {
+            Self::Yes => Self::No,
+            Self::No => Self::Yes,
+            Self::NeedsAddress => Self::NeedsAddress,
+        }
+    }
+}
+
+impl From<bool> for Match {
+    fn from(value: bool) -> Self {
+        if value { Self::Yes } else { Self::No }
     }
 }
 
 struct Request<'a> {
     inbound: &'a str,
     source: SocketAddr,
-    target: &'a Destination,
+    port: u16,
     domain: Option<Cow<'a, str>>,
+    address: Address,
     network: &'a str,
     geodata: Option<&'a Snapshot>,
     rule_sets: Option<&'a RuleSnapshot>,
@@ -85,19 +193,46 @@ impl<'a> Request<'a> {
         source: SocketAddr,
         target: &'a Destination,
         network: &'a str,
+        resolve_destination: bool,
     ) -> Self {
-        let domain = match &target.host {
-            Host::Domain(domain) => Some(normalize_domain(domain)),
-            Host::Ip(_) => None,
+        let (domain, address) = match &target.host {
+            Host::Domain(domain) => {
+                let address = if resolve_destination {
+                    Address::Unknown
+                } else {
+                    Address::Absent
+                };
+                (Some(normalize_domain(domain)), address)
+            }
+            Host::Ip(ip) => (None, Address::Known(*ip)),
         };
         Self {
             inbound,
             source,
-            target,
+            port: target.port,
             domain,
+            address,
             network,
             geodata: None,
             rule_sets: None,
+        }
+    }
+
+    fn borrowed(&self) -> Request<'_> {
+        Request {
+            domain: self.domain.as_deref().map(Cow::Borrowed),
+            ..*self
+        }
+    }
+
+    fn match_address<T>(&self, items: &[T], mut matches: impl FnMut(&T, IpAddr) -> bool) -> Match {
+        if items.is_empty() {
+            return Match::Yes;
+        }
+        match self.address {
+            Address::Absent => Match::No,
+            Address::Unknown => Match::NeedsAddress,
+            Address::Known(ip) => items.iter().any(|item| matches(item, ip)).into(),
         }
     }
 }
@@ -214,13 +349,14 @@ impl Matcher {
             || self.not.as_deref().is_some_and(Self::uses_geodata)
     }
 
-    fn matches(&self, request: &Request<'_>) -> bool {
-        self.network
+    fn matches(&self, request: &Request<'_>) -> Match {
+        let immediate = self
+            .network
             .as_deref()
             .is_none_or(|network| network == request.network)
             && optional_match(&self.inbounds, |name| name == request.inbound)
             && optional_match(&self.destination_ports, |range| {
-                range.contains(&request.target.port)
+                range.contains(&request.port)
             })
             && optional_match(&self.source_ports, |range| {
                 range.contains(&request.source.port())
@@ -228,36 +364,50 @@ impl Matcher {
             && optional_match(&self.source_ip_cidrs, |range| {
                 range.contains(request.source.ip().to_canonical())
             })
-            && self.matches_host(request)
-            && self.geodata.as_ref().is_none_or(|geo| geo.matches(request))
-            && self.and.iter().all(|matcher| matcher.matches(request))
-            && optional_match(&self.or, |matcher| matcher.matches(request))
-            && self
-                .not
-                .as_ref()
-                .is_none_or(|matcher| !matcher.matches(request))
-    }
-
-    fn matches_host(&self, request: &Request<'_>) -> bool {
-        match &request.target.host {
-            Host::Domain(_) => {
-                self.ip_cidrs.is_empty()
-                    && request.domain.as_deref().is_some_and(|domain| {
-                        self.domains.matches(domain)
-                            && optional_match(&self.rule_set, |name| {
-                                request
-                                    .rule_sets
-                                    .expect("validated rule provider")
-                                    .matches(name, domain)
-                            })
-                    })
-            }
-            Host::Ip(ip) => {
-                self.domains.is_empty()
-                    && self.rule_set.is_empty()
-                    && optional_match(&self.ip_cidrs, |range| range.contains(*ip))
+            && self.matches_domain(request);
+        if !immediate {
+            return Match::No;
+        }
+        let mut result = request.match_address(&self.ip_cidrs, |range, ip| range.contains(ip));
+        if let Some(geo) = &self.geodata {
+            result = result.and(|| geo.matches(request));
+        }
+        for matcher in &self.and {
+            result = result.and(|| matcher.matches(request));
+            if result == Match::No {
+                return Match::No;
             }
         }
+        if !self.or.is_empty() {
+            result = result.and(|| {
+                let mut any = Match::No;
+                for matcher in &self.or {
+                    any = any.or(|| matcher.matches(request));
+                    if any == Match::Yes {
+                        break;
+                    }
+                }
+                any
+            });
+        }
+        result.and(|| {
+            self.not
+                .as_ref()
+                .map_or(Match::Yes, |matcher| matcher.matches(request).negate())
+        })
+    }
+
+    fn matches_domain(&self, request: &Request<'_>) -> bool {
+        let Some(domain) = request.domain.as_deref() else {
+            return self.domains.is_empty() && self.rule_set.is_empty();
+        };
+        self.domains.matches(domain)
+            && optional_match(&self.rule_set, |name| {
+                request
+                    .rule_sets
+                    .expect("validated rule provider")
+                    .matches(name, domain)
+            })
     }
 }
 
@@ -268,17 +418,17 @@ struct GeoConditions {
 }
 
 impl GeoConditions {
-    fn matches(&self, request: &Request<'_>) -> bool {
+    fn matches(&self, request: &Request<'_>) -> Match {
         let snapshot = request.geodata.expect("Geo conditions require a snapshot");
-        optional_match(&self.sites, |key| {
-            request
-                .domain
-                .as_deref()
-                .is_some_and(|domain| snapshot.domain(key, domain))
-        }) && optional_match(
-            &self.targets,
-            |key| matches!(request.target.host, Host::Ip(ip) if snapshot.ip(key, ip)),
-        ) && optional_match(&self.sources, |key| snapshot.ip(key, request.source.ip()))
+        let immediate =
+            optional_match(&self.sites, |key| {
+                request
+                    .domain
+                    .as_deref()
+                    .is_some_and(|domain| snapshot.domain(key, domain))
+            }) && optional_match(&self.sources, |key| snapshot.ip(key, request.source.ip()));
+        Match::from(immediate)
+            .and(|| request.match_address(&self.targets, |key, ip| snapshot.ip(key, ip)))
     }
 }
 

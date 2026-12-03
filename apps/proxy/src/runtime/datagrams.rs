@@ -4,10 +4,11 @@ use anyhow::Result;
 use proxy_core::{
     protocol::{
         Destination,
-        datagram::{DatagramBuffer, DatagramLink, MAX_DATAGRAM},
+        datagram::{DatagramBuffer, MAX_DATAGRAM},
         shadowsocks::{PacketWindow, ServerDatagram, UdpReply, UdpServer},
     },
     relay::Flow,
+    routing::RoutedDatagrams,
     users::Session,
 };
 use tokio::{
@@ -147,12 +148,7 @@ pub async fn serve(
             let _ = sender.try_send(payload);
             continue;
         }
-        if !node.fresh()
-            || node
-                .router
-                .udp_route_name(&node.name, packet.peer, &packet.destination)
-                .is_err()
-        {
+        if !node.fresh() {
             continue;
         }
         let Ok(connection) = shared.permits.clone().try_acquire_owned() else {
@@ -210,7 +206,7 @@ async fn associate(
     destination: &Destination,
     mut packets: mpsc::Receiver<Packet>,
     session: Option<&Session>,
-    mut link: DatagramLink,
+    mut link: RoutedDatagrams,
 ) -> Result<()> {
     let idle = sleep(IDLE_LIMIT);
     tokio::pin!(idle);

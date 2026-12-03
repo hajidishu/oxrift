@@ -101,7 +101,7 @@ impl Resolver {
 
     pub(crate) async fn tcp(&self, target: &Destination, ipv4: Option<bool>) -> Result<TcpStream> {
         if let Host::Domain(host) = &target.host {
-            let mut addresses = self.target_addresses(host, target.port).await?;
+            let mut addresses = self.target_addresses(host, target.port, true).await?;
             if let Some(ipv4) = ipv4 {
                 addresses.retain(|addr| addr.is_ipv4() == ipv4);
             }
@@ -118,15 +118,7 @@ impl Resolver {
         self.udp_address_family(target, None).await
     }
 
-    pub(crate) async fn udp_family(
-        &self,
-        target: &Destination,
-        ipv4: Option<bool>,
-    ) -> Result<UdpSocket> {
-        connect_udp_address(self.udp_address_family(target, ipv4).await?).await
-    }
-
-    async fn udp_address_family(
+    pub(crate) async fn udp_address_family(
         &self,
         target: &Destination,
         ipv4: Option<bool>,
@@ -134,7 +126,7 @@ impl Resolver {
         match &target.host {
             Host::Ip(ip) => Ok(SocketAddr::new(*ip, target.port)),
             Host::Domain(host) => self
-                .target_addresses(host, target.port)
+                .target_addresses(host, target.port, true)
                 .await?
                 .into_iter()
                 .find(|addr| ipv4.is_none_or(|ipv4| addr.is_ipv4() == ipv4))
@@ -142,16 +134,21 @@ impl Resolver {
         }
     }
 
-    async fn target_addresses(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
-        match &self.state {
-            Some(state) => self.target(state, host, port).await,
-            None => system::lookup(host, port).await,
-        }
+    pub(crate) async fn routing_addresses(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+        self.target_addresses(host, port, false).await
     }
 
-    async fn target(&self, state: &Arc<State>, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
+    async fn target_addresses(
+        &self,
+        host: &str,
+        port: u16,
+        direct: bool,
+    ) -> Result<Vec<SocketAddr>> {
+        let Some(state) = &self.state else {
+            return system::lookup(host, port).await;
+        };
         let domain = normalize_domain(host);
-        let selection = state.settings.select(&domain, true);
+        let selection = state.settings.select(&domain, direct);
         state
             .addresses(
                 host,

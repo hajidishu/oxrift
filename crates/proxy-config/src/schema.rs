@@ -440,6 +440,8 @@ pub struct LocalUser {
 pub struct Routing {
     pub default_outbound: String,
     #[serde(default)]
+    pub resolve_destination: bool,
+    #[serde(default)]
     pub rules: Vec<Rule>,
 }
 

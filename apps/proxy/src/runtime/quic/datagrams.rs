@@ -1,4 +1,11 @@
-use std::{collections::HashMap, future::pending, io, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    future::pending,
+    io,
+    net::SocketAddr,
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::Result;
 use bytes::Bytes;
@@ -11,6 +18,7 @@ use proxy_core::{
         quic::{Packet, Reassembly, Wire},
     },
     relay::Flow,
+    routing::UdpRoute,
     users::Session,
 };
 use quinn::Connection;
@@ -25,6 +33,7 @@ use super::{NodeState, Shared};
 
 const MAX_SESSIONS: usize = 256;
 const MAX_PROXY_DESTINATIONS: usize = 16;
+const MAX_DIRECT_DESTINATIONS: usize = 8;
 
 struct Queued {
     packet: Packet,
@@ -182,7 +191,7 @@ async fn associate(
     let mut v4 = None;
     let mut v6 = None;
     let mut next_packet = 0u16;
-    let mut resolved = None;
+    let mut direct = VecDeque::<(Destination, SocketAddr)>::new();
     let (send_reply, mut replies) = mpsc::channel(8);
     let mut proxy_tasks = JoinSet::new();
     let mut proxies = HashMap::<Destination, mpsc::Sender<Queued>>::new();
@@ -193,48 +202,55 @@ async fn associate(
                 packet = incoming.recv() => {
                     let Some(queued) = packet else { return Ok::<_, anyhow::Error>(false); };
                     let target = &queued.packet.destination;
-                    let Ok(direct) = carrier.node.router.udp_is_direct(&carrier.node.name, carrier.peer, target) else {
-                        return Ok(true);
-                    };
-                    if !direct {
-                        if let Some(proxy) = proxies.get(target).filter(|proxy| !proxy.is_closed()) {
-                            let _ = proxy.try_send(queued);
-                            return Ok(true);
-                        }
-                        proxies.retain(|_, proxy| !proxy.is_closed());
-                        if proxies.len() == MAX_PROXY_DESTINATIONS || proxy_tasks.len() == MAX_PROXY_DESTINATIONS {
-                            return Ok(true);
-                        }
-                        let Ok(permit) = carrier.shared.permits.clone().try_acquire_owned() else {
-                            return Ok(true);
-                        };
-                        let (send, recv) = mpsc::channel(4);
-                        let target = target.clone();
-                        let _ = send.try_send(queued);
-                        proxies.insert(target.clone(), send);
-                        let node = carrier.node.clone();
-                        let shared = carrier.shared.clone();
-                        let session = carrier.session.clone();
-                        let send_reply = send_reply.clone();
-                        let peer = carrier.peer;
-                        proxy_tasks.spawn(async move {
-                            let _permit = permit;
-                            if let Err(error) = relay_proxy(&node, &shared, &session, peer, target, recv, send_reply).await {
-                                log::debug!("{} QUIC UDP outbound: {error:#}", node.label);
-                            }
-                        });
+                    if let Some(proxy) = proxies.get(target).filter(|proxy| !proxy.is_closed()) {
+                        let _ = proxy.try_send(queued);
                         return Ok(true);
                     }
-                    let Queued { packet, _budget } = queued;
-                    let target = if let Some((previous, address)) = &resolved
-                        && previous == &packet.destination
-                    {
+                    let target = if let Some((_, address)) = direct.iter().find(|(previous, _)| previous == target) {
                         *address
                     } else {
-                        let address = timeout(carrier.shared.connect, carrier.node.router.resolver().udp_address(&packet.destination)).await??;
-                        resolved = Some((packet.destination, address));
+                        let router = &carrier.node.router;
+                        let Ok(Ok(route)) = timeout(
+                            carrier.shared.connect,
+                            router.udp_route(&carrier.node.name, carrier.peer, target),
+                        ).await else {
+                            return Ok(true);
+                        };
+                        if !route.is_direct() {
+                            proxies.retain(|_, proxy| !proxy.is_closed());
+                            if proxies.len() == MAX_PROXY_DESTINATIONS || proxy_tasks.len() == MAX_PROXY_DESTINATIONS {
+                                return Ok(true);
+                            }
+                            let Ok(permit) = carrier.shared.permits.clone().try_acquire_owned() else {
+                                return Ok(true);
+                            };
+                            let (send, recv) = mpsc::channel(4);
+                            let target = target.clone();
+                            let _ = send.try_send(queued);
+                            proxies.insert(target.clone(), send);
+                            let node = carrier.node.clone();
+                            let shared = carrier.shared.clone();
+                            let session = carrier.session.clone();
+                            let send_reply = send_reply.clone();
+                            proxy_tasks.spawn(async move {
+                                let _permit = permit;
+                                if let Err(error) = relay_proxy(&node, &shared, &session, route, target, recv, send_reply).await {
+                                    log::debug!("{} QUIC UDP outbound: {error:#}", node.label);
+                                }
+                            });
+                            return Ok(true);
+                        }
+                        let address = timeout(
+                            carrier.shared.connect,
+                            route.direct_address(router.resolver(), target),
+                        ).await??;
+                        if direct.len() == MAX_DIRECT_DESTINATIONS {
+                            direct.pop_front();
+                        }
+                        direct.push_back((target.clone(), address));
                         address
                     };
+                    let Queued { packet, _budget } = queued;
                     let socket = if target.is_ipv4() { &mut v4 } else { &mut v6 };
                     if socket.is_none() {
                         *socket = Some(UdpSocket::bind(if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await?);
@@ -302,12 +318,12 @@ async fn relay_proxy(
     node: &NodeState,
     shared: &Shared,
     session: &Session,
-    peer: SocketAddr,
+    route: UdpRoute,
     target: Destination,
     mut incoming: mpsc::Receiver<Queued>,
     replies: mpsc::Sender<Reply>,
 ) -> Result<()> {
-    let mut link = timeout(shared.connect, node.router.udp(&node.name, peer, &target)).await??;
+    let mut link = timeout(shared.connect, node.router.open_udp(route, &target, None)).await??;
     let idle = shared.idle.min(Duration::from_secs(120));
     loop {
         let active = timeout(idle, async {

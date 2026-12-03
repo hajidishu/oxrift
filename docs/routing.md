@@ -19,6 +19,7 @@ routing:
 
 | 字段 | 说明 |
 | --- | --- |
+| `resolve_destination` | 可选，默认 `false`。开启后可[解析域名并按目标 IP 选路](#解析域名后按-ip-选路)。 |
 | `rules` | 可选，按顺序检查列表中的规则。 |
 | `rules[].match` | 必填，填写下方[匹配条件](#匹配条件)。 |
 | `rules[].outbound` | 必填，填写命中后使用的[出站键](outbounds/README.md)。 |
@@ -33,20 +34,43 @@ routing:
 | `domain_keywords` | 域名包含任一关键词即命中。 |
 | `domain_wildcards` | 对整个域名匹配。`*` 对应零个或多个字符，`?` 对应一个字符。 |
 | `domain_regexes` | Rust 正则表达式列表，默认忽略大小写。用 `^`、`$` 限定匹配范围。 |
-| `ip_cidrs` | 目标 IPv4 或 IPv6 地址及 CIDR 列表，只匹配请求直接提供的 IP。 |
+| `ip_cidrs` | 目标 IPv4 或 IPv6 地址及 CIDR 列表。可匹配请求提供的 IP，或开启解析后匹配 DNS 返回的 IP。 |
 | `source_ip_cidrs` | 连接到 Oxrift 的对端 IPv4 或 IPv6 地址及 CIDR 列表。 |
 | `rule_set` | [规则提供者](rule-providers.md)的名称列表，匹配目标域名。 |
 | `geosite` | [GeoSite 分类](geodata.md)，匹配目标域名。 |
-| `geoip` | [GeoIP 分类](geodata.md)，匹配请求直接提供的目标 IP。 |
+| `geoip` | [GeoIP 分类](geodata.md)，按库中的分类匹配目标 IP，解析方式同 `ip_cidrs`。 |
 | `source_geoip` | [GeoIP 分类](geodata.md)，匹配连接到 Oxrift 的对端 IP。 |
 | `destination_ports` | 目标端口列表。支持单个端口和闭区间，例如 `[443, "5000-5010"]`。 |
 | `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |
 | `inbounds` | 引用同一份代理配置的[入站名称](inbounds/README.md)。 |
 
-同一列表命中任意一项即可。一条规则里的多个条件需同时命中。域名匹配忽略 ASCII 大小写和末尾的点。域名条件和目标 IP 条件作用于不同的地址类型，任一满足即可的规则可用 `or` 组合。
+同一列表命中任意一项即可。一条规则里的多个条件需同时命中。域名匹配忽略 ASCII 大小写和末尾的点。开启目标解析后，域名和目标 IP 可以同时参与一条规则。任一满足即可的规则可用 `or` 组合。
 
 源地址和源端口取自 Oxrift 实际接收连接或数据报的地址。SOCKS5 UDP 使用数据报的来源，普通 VLESS UDP 和 XUDP 使用承载连接的来源，Hysteria2 和 TUIC UDP 使用该 UDP 会话建立时的 QUIC 对端地址。通过 NAT 或上游代理接入时，匹配的是 Oxrift 看到的对端地址。
+
+## 解析域名后按 IP 选路
+
+```yaml
+routing:
+  resolve_destination: true  # 需要目标 IP 时才解析域名
+  rules:
+    - match:
+        geosite: ["geolocation-!cn"]  # GeoSite 数据库里的境外域名分类
+      outbound: proxy  # 引用 outbounds 下自定义的 proxy 出站
+    - match:
+        geosite: ["cn"]  # GeoSite 数据库里的国内域名分类
+      outbound: direct  # 引用 outbounds 下自定义的 direct 出站
+    - match:
+        geoip: ["cn"]  # GeoIP 数据库里的中国大陆地址分类
+      outbound: direct
+  default_outbound: proxy
+```
+
+- 按规则顺序判断。规则需要目标 IP 时才查询 DNS。请求已有真实 IP 时直接匹配。TUN 收到 Fake-IP 时先恢复域名。
+- 解析使用当前配置的 `dns.hosts`、`dns.rules` 和 `default_nameserver`。使用默认上游时，`fallback_nameserver` 和 `fallback_filter` 照常生效。省略 `dns` 时使用系统解析器。`direct_nameserver` 用于选定直连后仍需解析域名的情况。
+- DNS 返回多个 IP 时，用每个候选 IP 分别判断整条规则。第一条有候选 IP 命中的规则生效。直连 TCP 可以尝试这条规则命中的多个 IP，代理出站和 UDP 使用首个命中的 IP。仅凭域名等已有信息命中的规则保留原目标。
+- 解析失败或没有可用地址时，依赖目标 IP 才能判断的规则会跳过。对目标 IP 条件使用 `not` 时同样需要可用的 IP。后续规则照常匹配，最后使用 `default_outbound`。
 
 ## 组合条件
 

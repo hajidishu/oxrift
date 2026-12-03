@@ -3,12 +3,9 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 use anyhow::{Result, ensure};
 use proxy_core::{
     Stream,
-    protocol::{
-        Destination,
-        datagram::{DatagramBuffer, DatagramLink},
-        xudp,
-    },
+    protocol::{Destination, datagram::DatagramBuffer, xudp},
     relay::Flow,
+    routing::RoutedDatagrams,
     users::Session,
 };
 use tokio::{
@@ -159,7 +156,7 @@ async fn receive_frames(
             continue;
         }
         if let Some(global_id) = global_id {
-            if let Ok(link) = carrier.attach(frame.id, global_id, &destination) {
+            if let Ok(link) = carrier.attach(frame.id, global_id, &destination).await {
                 link.send(payload);
                 targets.insert(key, Target::Global(link));
             }
@@ -200,7 +197,7 @@ async fn receive_frames(
 }
 
 async fn datagrams(
-    mut link: DatagramLink,
+    mut link: RoutedDatagrams,
     (id, destination): (u16, Destination),
     mut receive: mpsc::Receiver<Payload>,
     replies: mpsc::Sender<Reply>,

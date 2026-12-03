@@ -14,9 +14,10 @@ use proxy_core::{
     Stream,
     protocol::{
         Destination,
-        datagram::{DatagramBuffer, DatagramLink, receive_from},
+        datagram::{DatagramBuffer, receive_from},
         socks5,
     },
+    routing::RoutedDatagrams,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -131,7 +132,7 @@ async fn forward(
     socket: Arc<UdpSocket>,
     peer: SocketAddr,
     destination: Destination,
-    mut link: DatagramLink,
+    mut link: RoutedDatagrams,
     mut packets: mpsc::Receiver<Packet>,
     shutdown: CancellationToken,
 ) -> Result<()> {

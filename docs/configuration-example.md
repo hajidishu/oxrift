@@ -145,6 +145,7 @@ geodata:
 #     format: native_yaml
 
 routing:
+  resolve_destination: true  # 需要目标 IP 才解析域名，默认 false
   rules:  # 从上往下匹配，首条命中生效
     - match:
         geosite: ["category-ads-all"]  # 分类名由数据库提供
@@ -155,7 +156,7 @@ routing:
     - match:
         or:
           - geosite: ["cn"]  # 中国站点域名
-          - geoip: ["cn", "private"]  # 请求直接提供的中国或私有 IP
+          - geoip: ["cn", "private"]  # 中国大陆或私有 IP，支持域名解析结果
       outbound: direct
   default_outbound: proxy  # 剩余流量使用 outbounds 下的 proxy
 ```

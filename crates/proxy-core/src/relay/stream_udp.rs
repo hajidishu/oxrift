@@ -4,14 +4,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Stream,
-    protocol::{
-        Destination,
-        address::Host,
-        datagram::{DatagramBuffer, DatagramLink},
-        mieru, snell, trojan, uot,
-    },
+    protocol::{Destination, address::Host, datagram::DatagramBuffer, mieru, snell, trojan, uot},
     relay::{BufferBudget, Flow},
-    routing::Router,
+    routing::{RoutedDatagrams, Router},
     users::Session,
 };
 use anyhow::Result;
@@ -109,7 +104,7 @@ struct Packet {
 pub async fn forward(
     stream: Stream,
     framing: Framing,
-    mut link: Option<DatagramLink>,
+    mut link: Option<RoutedDatagrams>,
     context: Forward<'_>,
     account: Option<Arc<Session>>,
 ) -> Result<()> {
