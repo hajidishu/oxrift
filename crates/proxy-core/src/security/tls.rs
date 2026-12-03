@@ -9,7 +9,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{
     certificate_pin::PinnedCertificate,
-    fingerprint::{self, BrowserHello},
+    fingerprint::{self, BrowserHello, NaiveChromeHello},
     shaped_io::TlsStream,
     switchable::{RecordSocket, Switchable},
 };
@@ -27,27 +27,29 @@ impl Connector {
         name: ServerName<'static>,
         stream: impl ProxyIo + 'static,
     ) -> Result<Stream> {
-        self.connect_with_alpn(name, stream, None).await
+        self.connect_and_inspect(name, stream, |_| Ok(()))
+            .await
+            .map(|(stream, ())| stream)
     }
 
-    pub async fn connect_with_alpn(
+    pub async fn connect_and_inspect<T>(
         &self,
         name: ServerName<'static>,
         stream: impl ProxyIo + 'static,
-        required: Option<&[u8]>,
-    ) -> Result<Stream> {
+        inspect_alpn: impl FnOnce(Option<&[u8]>) -> Result<T>,
+    ) -> Result<(Stream, T)> {
         match self {
             Self::Rustls(connector) => {
                 let stream = connector.connect(name, stream).await?;
-                verify_alpn(stream.get_ref().1.alpn_protocol(), required)?;
-                Ok(Box::new(stream))
+                let negotiated = inspect_alpn(stream.get_ref().1.alpn_protocol())?;
+                Ok((Box::new(stream), negotiated))
             }
             Self::Browser(config) => {
                 let connection = ClientConnection::new(config.clone(), name)?;
                 let mut tls = TlsStream::new(stream, connection);
                 tls.handshake().await?;
-                verify_alpn(tls.connection().alpn_protocol(), required)?;
-                Ok(Box::new(tls))
+                let negotiated = inspect_alpn(tls.connection().alpn_protocol())?;
+                Ok((Box::new(tls), negotiated))
             }
         }
     }
@@ -70,18 +72,14 @@ impl Connector {
     }
 }
 
-fn verify_alpn(negotiated: Option<&[u8]>, required: Option<&[u8]>) -> Result<()> {
-    anyhow::ensure!(
-        required.is_none() || required == negotiated,
-        "peer did not negotiate required TLS ALPN"
-    );
-    Ok(())
+pub fn with_alpn(security: &Security, name: &str) -> Security {
+    with_alpn_protocols(security, &[name])
 }
 
-pub fn with_alpn(security: &Security, name: &str) -> Security {
+pub(crate) fn with_alpn_protocols(security: &Security, names: &[&str]) -> Security {
     let mut security = security.clone();
     if let Security::Tls { alpn, .. } = &mut security {
-        *alpn = vec![name.to_owned()];
+        *alpn = names.iter().map(|name| (*name).to_owned()).collect();
     }
     security
 }
@@ -210,6 +208,24 @@ pub(crate) fn connector(
     server: &str,
     base: &Path,
 ) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
+    connector_with_profile(security, transport, server, base, false)
+}
+
+pub(crate) fn naive_connector(
+    security: &Security,
+    server: &str,
+    base: &Path,
+) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
+    connector_with_profile(security, &Transport::Raw, server, base, true)
+}
+
+fn connector_with_profile(
+    security: &Security,
+    transport: &Transport,
+    server: &str,
+    base: &Path,
+    naive: bool,
+) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
     match security {
         Security::None => Ok((None, None)),
         Security::Reality { .. } => bail!("REALITY is not implemented"),
@@ -243,7 +259,12 @@ pub(crate) fn connector(
                 )?;
                 config.alpn_protocols = protocols;
                 fingerprint::configure(&mut config, fingerprint);
-                config.client_hello_customizer = Some(Arc::new(BrowserHello(fingerprint)));
+                config.client_hello_customizer =
+                    Some(if naive && fingerprint == Fingerprint::Chrome {
+                        Arc::new(NaiveChromeHello)
+                    } else {
+                        Arc::new(BrowserHello(fingerprint))
+                    });
                 Connector::Browser(Arc::new(config))
             };
             Ok((Some(connector), Some(name)))

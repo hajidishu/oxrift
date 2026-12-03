@@ -21,6 +21,7 @@ pub(crate) fn client_config(
     pin: Option<CertificatePin>,
     base: &Path,
     alpn: Vec<Vec<u8>>,
+    naive: bool,
 ) -> Result<Arc<dyn crypto::ClientConfig>> {
     let mut provider = aws_lc_rs::default_provider();
     if fingerprint == Fingerprint::Firefox {
@@ -31,7 +32,11 @@ pub(crate) fn client_config(
     let mut tls = tls::shaped_client_config(builder, ca_file, pin, base)?;
     tls.alpn_protocols = alpn;
     hello::configure(&mut tls, fingerprint);
-    tls.client_hello_customizer = Some(Arc::new(hello::BrowserHello(fingerprint)));
+    tls.client_hello_customizer = Some(if naive && fingerprint == Fingerprint::Chrome {
+        Arc::new(hello::NaiveChromeHello)
+    } else {
+        Arc::new(hello::BrowserHello(fingerprint))
+    });
     Ok(Arc::new(Client { tls: Arc::new(tls) }))
 }
 

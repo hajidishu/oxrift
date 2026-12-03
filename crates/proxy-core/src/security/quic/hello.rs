@@ -10,7 +10,10 @@ use shaped_tls::{
     compress::{BROTLI_DECOMPRESSOR, ZLIB_DECOMPRESSOR},
 };
 
-use super::super::fingerprint::{ZstdCertificate, base_plan, grease_ech, random_bytes, u16_vector};
+use super::super::fingerprint::{
+    SERVER_PADDING, ZstdCertificate, base_plan, grease_ech, random_bytes, server_padding,
+    u16_vector,
+};
 
 const SERVER_NAME: u16 = 0;
 const STATUS_REQUEST: u16 = 5;
@@ -33,6 +36,18 @@ const RENEGOTIATION_INFO: u16 = 0xff01;
 #[derive(Debug)]
 pub(super) struct BrowserHello(pub Fingerprint);
 
+#[derive(Debug)]
+pub(super) struct NaiveChromeHello;
+
+impl ClientHelloCustomizer for NaiveChromeHello {
+    fn build_client_hello_plan(
+        &self,
+        context: ClientHelloContext<'_>,
+    ) -> Result<Option<ClientHelloPlan>, Error> {
+        chrome(context, true).map(Some)
+    }
+}
+
 pub(super) fn configure(config: &mut ClientConfig, fingerprint: Fingerprint) {
     config.cert_decompressors = match fingerprint {
         Fingerprint::Chrome => vec![BROTLI_DECOMPRESSOR],
@@ -48,14 +63,14 @@ impl ClientHelloCustomizer for BrowserHello {
     ) -> Result<Option<ClientHelloPlan>, Error> {
         match self.0 {
             Fingerprint::Rustls => Ok(None),
-            Fingerprint::Chrome => chrome(context).map(Some),
+            Fingerprint::Chrome => chrome(context, false).map(Some),
             Fingerprint::Firefox => firefox().map(Some),
         }
     }
 }
 
 // Fields from Chromium 156 HTTP/3 initial handshakes with TLS Trust Anchor IDs disabled.
-fn chrome(context: ClientHelloContext<'_>) -> Result<ClientHelloPlan, Error> {
+fn chrome(context: ClientHelloContext<'_>, naive: bool) -> Result<ClientHelloPlan, Error> {
     let [size, config_id] = random_bytes::<2>()?;
     let mut order = vec![
         SERVER_NAME,
@@ -80,19 +95,24 @@ fn chrome(context: ClientHelloContext<'_>) -> Result<ClientHelloPlan, Error> {
     .with_supported_groups(vec![X25519MLKEM768, X25519, secp256r1, secp384r1].try_into()?)
     .with_key_share_plan(vec![X25519MLKEM768, X25519].try_into()?)
     .with_extensions(vec![STATUS_REQUEST, POINT_FORMATS, EXTENDED_MASTER_SECRET].try_into()?);
+    let mut raw_extensions = Vec::new();
     if context
         .alpn_protocols
         .iter()
         .any(|protocol| protocol == b"h3")
     {
         order.push(ALPS);
-        plan = plan.with_raw_extensions(
-            vec![ClientHelloRawExtension::new(
-                ALPS,
-                b"\x00\x03\x02h3".to_vec(),
-            )?]
-            .try_into()?,
-        );
+        raw_extensions.push(ClientHelloRawExtension::new(
+            ALPS,
+            b"\x00\x03\x02h3".to_vec(),
+        )?);
+    }
+    if naive {
+        order.push(SERVER_PADDING);
+        raw_extensions.push(server_padding()?);
+    }
+    if !raw_extensions.is_empty() {
+        plan = plan.with_raw_extensions(raw_extensions.try_into()?);
     }
     shuffle(&mut order)?;
     Ok(plan.with_extension_order(order.try_into()?))

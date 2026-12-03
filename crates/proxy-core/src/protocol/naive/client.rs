@@ -4,14 +4,14 @@ use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use http::{HeaderValue, Request, Response, header};
-use proxy_config::{Congestion, Outbound, Transport};
+use proxy_config::{Fingerprint, Outbound, Transport};
 use tokio::{sync::Mutex, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use crate::{Stream, dns::NodeResolver, protocol::quic, security::tls, transport::http2};
 
 use super::{
-    Destination, PADDING, authorization, h2 as http2_profile, h3, padding,
+    Destination, PADDING, authorization, h1, h2 as http2_profile, h3, padding,
     preamble::{ASSET_TIMEOUT, HOME_TIMEOUT, Preamble, USER_AGENT},
     request,
     site::{ASSET_LIMIT, HOME_LIMIT},
@@ -29,7 +29,8 @@ pub(crate) struct Client {
 }
 
 enum Carrier {
-    H2 {
+    HttpTls {
+        fallback: bool,
         connector: tls::Connector,
         name: rustls::pki_types::ServerName<'static>,
     },
@@ -47,6 +48,7 @@ struct Session {
 
 #[derive(Clone)]
 enum SessionKind {
+    H1(Arc<Mutex<Option<Stream>>>),
     H2(h2::client::SendRequest<Bytes>),
     H3(Arc<h3::Session>),
 }
@@ -71,19 +73,24 @@ impl Client {
             .context("password is required")?
             .read(base)?;
         let carrier = if h2 {
-            let (connector, name) = tls::connector(
-                &tls::with_alpn(&config.security, "h2"),
-                &Transport::Raw,
+            let fallback = config.security.fingerprint() == Fingerprint::Chrome;
+            let protocols: &[_] = if fallback {
+                &["h2", "http/1.1"]
+            } else {
+                &["h2"]
+            };
+            let (connector, name) = tls::naive_connector(
+                &tls::with_alpn_protocols(&config.security, protocols),
                 &server,
                 base,
             )?;
-            Carrier::H2 {
+            Carrier::HttpTls {
+                fallback,
                 connector: connector.context("Naive requires TLS")?,
                 name: name.context("Naive requires a TLS server name")?,
             }
         } else {
-            let (mut config, name) =
-                quic::client_config(&config.security, &server, base, false, Congestion::Cubic)?;
+            let (mut config, name) = quic::naive_client_config(&config.security, &server, base)?;
             config.transport_config(h3::transport(true));
             Carrier::H3 { config, name }
         };
@@ -123,12 +130,25 @@ impl Client {
         let closed = CancellationToken::new();
         let kind = timeout(Duration::from_secs(10), async {
             match &self.carrier {
-                Carrier::H2 { connector, name } => {
+                Carrier::HttpTls {
+                    fallback,
+                    connector,
+                    name,
+                } => {
                     let socket = self.resolver.tcp(&self.server, self.port).await?;
                     socket.set_nodelay(true)?;
-                    let stream = connector
-                        .connect_with_alpn(name.clone(), socket, Some(b"h2"))
+                    let (stream, http2) = connector
+                        .connect_and_inspect(name.clone(), socket, |alpn| match alpn {
+                            Some(b"h2") => Ok(true),
+                            Some(b"http/1.1") | None if *fallback => Ok(false),
+                            _ => anyhow::bail!(
+                                "Naive peer did not negotiate an offered HTTP protocol"
+                            ),
+                        })
                         .await?;
+                    if !http2 {
+                        return Ok(SessionKind::H1(Arc::new(Mutex::new(Some(stream)))));
+                    }
                     let (sender, driver) = http2_profile::start(stream).await?;
                     let completion = closed.clone();
                     tokio::spawn(async move {
@@ -154,6 +174,9 @@ impl Client {
         .await
         .context("Naive connection timed out")??;
         let session = Session { kind, closed };
+        if matches!(session.kind, SessionKind::H1(_)) {
+            return Ok((session, Vec::new()));
+        }
         let mut resources = Vec::new();
         if preamble
             && let Ok(Ok(response)) = timeout(
@@ -174,6 +197,7 @@ impl Session {
     fn usable(&self) -> bool {
         !self.closed.is_cancelled()
             && match &self.kind {
+                SessionKind::H1(_) => false,
                 SessionKind::H2(_) => true,
                 SessionKind::H3(session) => session.connection.close_reason().is_none(),
             }
@@ -181,6 +205,7 @@ impl Session {
 
     fn retire(&self, error: &anyhow::Error) -> bool {
         let retire = match &self.kind {
+            SessionKind::H1(_) => false,
             SessionKind::H2(_) => error.downcast_ref::<h2::Error>().is_some_and(|error| {
                 error.is_go_away()
                     || error.is_io()
@@ -197,6 +222,9 @@ impl Session {
 
     async fn get(&self, request: Request<()>, limit: usize) -> Result<Response<Vec<u8>>> {
         match &self.kind {
+            SessionKind::H1(_) => {
+                anyhow::bail!("Naive HTTP/1.1 fallbacks use a dedicated TCP tunnel")
+            }
             SessionKind::H2(sender) => {
                 let (response, _) = sender.clone().ready().await?.send_request(request, true)?;
                 let (parts, mut body) = response.await?.into_parts();
@@ -236,6 +264,14 @@ impl Session {
     async fn open(&self, mut request: Request<()>, resources: Vec<Request<()>>) -> Result<Stream> {
         let after_connect = || self.launch_resources(resources);
         match &self.kind {
+            SessionKind::H1(stream) => {
+                let stream = stream
+                    .lock()
+                    .await
+                    .take()
+                    .context("Naive HTTP/1.1 connection already opened")?;
+                h1::open(stream, request).await
+            }
             SessionKind::H2(sender) => {
                 request
                     .headers_mut()

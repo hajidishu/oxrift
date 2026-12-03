@@ -22,6 +22,6 @@ outbounds:
 | `port` | 可选。默认 `443`。 |
 | `username`、`password` | 必填。填服务端分配的凭据，用户名不能含有冒号。 |
 | `security` | 必填。使用 [TLS](../security/tls.md) 验证代理证书。未填 `server_name` 时从 `server` 取值。 |
-| `security.alpn` | 可选。默认 `[h2]`，通过 TCP 连接。填 `[h3]` 时通过 QUIC 连接。 |
+| `security.alpn` | 可选。默认 `[h2]`，通过 TCP 连接。填 `[h3]` 时通过 QUIC 连接。H2 搭配 `security.fingerprint: chrome` 时，远端也可选择 HTTP/1.1，每条隧道使用独立的 TLS 连接。 |
 
-每条新会话先请求代理站点首页，再在建立首条 CONNECT 时并发加载最多四项同源资源。网页请求失败时，出站继续建立隧道。CONNECT 建立时协商 NaïveProxy 填充。出站承载 TCP。选择 H3 时，服务器端口需能接收 UDP。
+每条新的 H2 或 H3 会话先请求代理站点首页，再在建立首条 CONNECT 时并发加载最多四项同源资源。网页请求失败时，出站继续建立隧道。CONNECT 建立时协商 NaïveProxy 填充。出站承载 TCP。选择 H3 时，服务器端口需能接收 UDP。

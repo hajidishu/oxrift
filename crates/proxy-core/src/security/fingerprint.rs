@@ -27,6 +27,7 @@ const PSK_MODES: u16 = 45;
 const KEY_SHARE: u16 = 51;
 const ALPS: u16 = 0x44cd;
 const ECH: u16 = 0xfe0d;
+pub(super) const SERVER_PADDING: u16 = 0x12e0;
 const RENEGOTIATION_INFO: u16 = 0xff01;
 
 // Matches the uTLS Chrome 133 and Firefox 148 templates.
@@ -48,6 +49,18 @@ const FIREFOX_DELEGATED_SIGNATURES: &[u16] = &[0x0403, 0x0503, 0x0603, 0x0203];
 
 #[derive(Debug)]
 pub(super) struct BrowserHello(pub Fingerprint);
+
+#[derive(Debug)]
+pub(super) struct NaiveChromeHello;
+
+impl ClientHelloCustomizer for NaiveChromeHello {
+    fn build_client_hello_plan(
+        &self,
+        context: ClientHelloContext<'_>,
+    ) -> Result<Option<ClientHelloPlan>, Error> {
+        chrome(context, true).map(Some)
+    }
+}
 
 pub(super) fn configure(config: &mut ClientConfig, fingerprint: Fingerprint) {
     config.cert_decompressors = match fingerprint {
@@ -86,13 +99,13 @@ impl ClientHelloCustomizer for BrowserHello {
     ) -> Result<Option<ClientHelloPlan>, Error> {
         Ok(Some(match self.0 {
             Fingerprint::Rustls => ClientHelloPlan::new(),
-            Fingerprint::Chrome => chrome(context)?,
+            Fingerprint::Chrome => chrome(context, false)?,
             Fingerprint::Firefox => firefox()?,
         }))
     }
 }
 
-fn chrome(context: ClientHelloContext<'_>) -> Result<ClientHelloPlan, Error> {
+fn chrome(context: ClientHelloContext<'_>, naive: bool) -> Result<ClientHelloPlan, Error> {
     use NamedGroup::*;
 
     let random = random_bytes::<{ 16 * 2 + 7 }>()?;
@@ -122,8 +135,20 @@ fn chrome(context: ClientHelloContext<'_>) -> Result<ClientHelloPlan, Error> {
         ECH,
     ];
     let advertises_h2 = context.alpn_protocols.iter().any(|name| name == b"h2");
+    let mut raw_extensions = Vec::new();
     if advertises_h2 {
         order.push(ALPS);
+        raw_extensions.push(ClientHelloRawExtension::new(
+            ALPS,
+            b"\x00\x03\x02h2".to_vec(),
+        )?);
+    }
+    let mut signatures = Vec::from(CHROME_SIGNATURES);
+    if naive {
+        order.push(SERVER_PADDING);
+        raw_extensions.push(server_padding()?);
+        let signature_grease = grease_value(random_bytes::<1>()?[0]);
+        signatures.splice(..0, [signature_grease, 0x0904, 0x0905, 0x0906]);
     }
     // Chrome permutes the regular extensions between two fixed GREASE slots.
     for (index, sample) in (1..order.len()).rev().zip(random[7..].chunks_exact(2)) {
@@ -144,7 +169,7 @@ fn chrome(context: ClientHelloContext<'_>) -> Result<ClientHelloPlan, Error> {
         )?)?;
     let mut plan = base_plan(
         CHROME_CIPHERS,
-        CHROME_SIGNATURES,
+        &signatures,
         vec![
             ProtocolVersion::from(version),
             ProtocolVersion::TLSv1_3,
@@ -174,16 +199,15 @@ fn chrome(context: ClientHelloContext<'_>) -> Result<ClientHelloPlan, Error> {
     .with_forced_extensions(forced_extensions().with_signed_certificate_timestamp_empty())
     .with_extension_order(order.try_into()?)
     .with_grease(grease);
-    if advertises_h2 {
-        plan = plan.with_raw_extensions(
-            vec![ClientHelloRawExtension::new(
-                ALPS,
-                b"\x00\x03\x02h2".to_vec(),
-            )?]
-            .try_into()?,
-        );
+    if !raw_extensions.is_empty() {
+        plan = plan.with_raw_extensions(raw_extensions.try_into()?);
     }
     Ok(plan)
+}
+
+// Chrome 158 requests zero bytes in the server padding extension.
+pub(super) fn server_padding() -> Result<ClientHelloRawExtension, Error> {
+    ClientHelloRawExtension::new(SERVER_PADDING, 0u16.to_be_bytes().to_vec())
 }
 
 fn firefox() -> Result<ClientHelloPlan, Error> {

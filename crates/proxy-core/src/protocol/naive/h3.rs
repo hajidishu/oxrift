@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Stream, dns::NodeResolver, protocol::quic};
 
-use super::{HEADER_LIMIT, PADDING, STREAM_LIMIT, padding};
+use super::{PADDING, STREAM_LIMIT, padding};
 
 const CHUNK: usize = 8 * 1024;
 type Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
@@ -52,7 +52,7 @@ impl Session {
             .connect_with(config.clone(), address, name)?
             .await?;
         let (mut driver, sender) = h3::client::builder()
-            .max_field_section_size(HEADER_LIMIT as u64)
+            .max_field_section_size(256 * 1024)
             .build(h3_quinn::Connection::new(connection.clone()))
             .await?;
         tokio::spawn(async move {
@@ -132,15 +132,16 @@ pub(super) fn retire(error: &anyhow::Error) -> bool {
 pub(super) fn transport(client: bool) -> Arc<quinn::TransportConfig> {
     let mut transport = quinn::TransportConfig::default();
     transport
-        .max_concurrent_bidi_streams((if client { 0 } else { STREAM_LIMIT }).into())
-        .max_concurrent_uni_streams(8u32.into())
+        .max_concurrent_bidi_streams((if client { 100 } else { STREAM_LIMIT }).into())
+        .max_concurrent_uni_streams((if client { 103u32 } else { 8 }).into())
         .max_idle_timeout(Some(
-            Duration::from_secs(45)
+            Duration::from_secs(if client { 30 } else { 45 })
                 .try_into()
                 .expect("valid idle timeout"),
         ))
-        .stream_receive_window((1024 * 1024u32).into())
-        .receive_window((4 * 1024 * 1024u32).into())
+        .initial_mtu(if client { 1250 } else { 1200 })
+        .stream_receive_window(((if client { 6u32 } else { 1 }) * 1024 * 1024).into())
+        .receive_window(((if client { 15u32 } else { 4 }) * 1024 * 1024).into())
         .send_window(4 * 1024 * 1024)
         .datagram_receive_buffer_size(None)
         .datagram_send_buffer_size(0);
