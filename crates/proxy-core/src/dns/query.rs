@@ -17,7 +17,9 @@ use crate::protocol::address::Host;
 use super::{
     BOOTSTRAP_TIMEOUT, ProxyOutbounds, QUERY_TIMEOUT, State,
     cache::{Answer, Group, Key, Query as CacheQuery, Reply, Work},
-    combine, socket_addresses, system,
+    combine,
+    config::Selection,
+    socket_addresses, system,
     upstream::{Endpoint, ProxyDial, Upstream, domain_name},
 };
 
@@ -29,7 +31,7 @@ impl State {
         self: &Arc<Self>,
         host: &str,
         port: u16,
-        group: Option<&Arc<[usize]>>,
+        selection: Option<Selection<'_>>,
         work: Work,
         proxies: Option<ProxyOutbounds>,
     ) -> Result<Vec<SocketAddr>> {
@@ -37,25 +39,79 @@ impl State {
         if let Some(ips) = self.settings.hosts.get(&name) {
             return Ok(socket_addresses(ips.iter().copied(), port));
         }
-        let Some(group) = group else {
+        let Some(selection) = selection else {
             return system::lookup(host, port).await;
         };
-        if let [id] = group.as_ref()
+        let system_addresses = if let [id] = selection.primary.as_ref()
             && matches!(self.settings.upstreams[*id].upstream, Upstream::System)
         {
-            return system::lookup(host, port).await;
-        }
+            let addresses = system::lookup(host, port).await?;
+            if selection.fallback.is_none() {
+                return Ok(addresses);
+            }
+            Some(addresses)
+        } else {
+            None
+        };
         let (v4, v6) = tokio::join!(
-            self.lookup(
-                group.clone(),
+            self.lookup_selected(
+                selection,
                 name.clone(),
                 RecordType::A,
                 work,
-                proxies.clone()
+                proxies.clone(),
+                system_addresses.as_deref()
             ),
-            self.lookup(group.clone(), name, RecordType::AAAA, work, proxies),
+            self.lookup_selected(
+                selection,
+                name,
+                RecordType::AAAA,
+                work,
+                proxies,
+                system_addresses.as_deref()
+            ),
         );
         combine(v4, v6, port).with_context(|| format!("resolve {host:?} with configured DNS"))
+    }
+
+    async fn lookup_selected(
+        self: &Arc<Self>,
+        selection: Selection<'_>,
+        name: Name,
+        kind: RecordType,
+        work: Work,
+        proxies: Option<ProxyOutbounds>,
+        system_addresses: Option<&[SocketAddr]>,
+    ) -> Result<Arc<[IpAddr]>> {
+        let Some(fallback) = selection.fallback else {
+            return self
+                .lookup(selection.primary.clone(), name, kind, work, proxies)
+                .await;
+        };
+        let addresses = match system_addresses {
+            Some(addresses) => addresses
+                .iter()
+                .map(SocketAddr::ip)
+                .filter(|ip| ip.is_ipv4() == (kind == RecordType::A))
+                .collect(),
+            None => {
+                self.lookup(
+                    selection.primary.clone(),
+                    name.clone(),
+                    kind,
+                    work,
+                    proxies.clone(),
+                )
+                .await?
+            }
+        };
+        if let Some(backup) = fallback.select_if(|matches| addresses.iter().copied().any(matches)) {
+            return self
+                .lookup(backup.clone(), name, kind, work, proxies)
+                .await
+                .context("fallback_nameserver");
+        }
+        Ok(addresses)
     }
 
     async fn lookup(
@@ -201,6 +257,39 @@ impl State {
 
     pub(super) async fn exchange(
         self: &Arc<Self>,
+        selection: Selection<'_>,
+        request: Message,
+        proxies: Option<ProxyOutbounds>,
+    ) -> Result<(Message, u32)> {
+        let question = &request.queries[0];
+        let fallback = selection
+            .fallback
+            .filter(|_| matches!(question.query_type(), RecordType::A | RecordType::AAAA));
+        let Some(fallback) = fallback else {
+            return self
+                .exchange_group(selection.primary, request, proxies)
+                .await;
+        };
+        let (reply, age) = self
+            .exchange_group(selection.primary, request.clone(), proxies.clone())
+            .await?;
+        if let Some(backup) = fallback.select_if(|matches| {
+            answer_matches(&reply, question, |data| match data {
+                RData::A(ip) => matches(ip.0.into()),
+                RData::AAAA(ip) => matches(ip.0.into()),
+                _ => false,
+            })
+        }) {
+            return self
+                .exchange_group(backup, request, proxies)
+                .await
+                .context("fallback_nameserver");
+        }
+        Ok((reply, age))
+    }
+
+    async fn exchange_group(
+        self: &Arc<Self>,
         ids: &Arc<[usize]>,
         request: Message,
         proxies: Option<ProxyOutbounds>,
@@ -315,6 +404,14 @@ async fn first_answer<T>(
 }
 
 pub(super) fn has_answer(reply: &Message, question: &Query) -> bool {
+    answer_matches(reply, question, |_| true)
+}
+
+fn answer_matches(
+    reply: &Message,
+    question: &Query,
+    mut matches: impl FnMut(&RData) -> bool,
+) -> bool {
     if reply.metadata.response_code != ResponseCode::NoError {
         return false;
     }
@@ -325,8 +422,9 @@ pub(super) fn has_answer(reply: &Message, question: &Query) -> bool {
             if record.dns_class != DNSClass::IN || &record.name != name {
                 continue;
             }
-            if record.data.record_type() == question.query_type()
-                || question.query_type() == RecordType::ANY
+            if (record.data.record_type() == question.query_type()
+                || question.query_type() == RecordType::ANY)
+                && matches(&record.data)
             {
                 return true;
             }

@@ -403,13 +403,13 @@ pub(super) fn wildcard_regex(pattern: &str) -> String {
     regex
 }
 
-enum IpRange {
+pub(crate) enum IpRange {
     V4 { network: u32, mask: u32 },
     V6 { network: u128, mask: u128 },
 }
 
 impl IpRange {
-    fn list(entries: Vec<String>) -> Result<Vec<Self>> {
+    pub(crate) fn list(entries: Vec<String>) -> Result<Vec<Self>> {
         entries
             .into_iter()
             .map(|text| Self::parse(&text).with_context(|| format!("invalid IP or CIDR {text}")))
@@ -445,7 +445,7 @@ impl IpRange {
         }
     }
 
-    fn contains(&self, ip: IpAddr) -> bool {
+    pub(crate) fn contains(&self, ip: IpAddr) -> bool {
         match (self, ip) {
             (Self::V4 { network, mask }, IpAddr::V4(ip)) => u32::from(ip) & mask == *network,
             (Self::V6 { network, mask }, IpAddr::V6(ip)) => u128::from(ip) & mask == *network,

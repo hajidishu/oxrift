@@ -8,6 +8,8 @@ use crate::named::unique_map;
 #[serde(deny_unknown_fields)]
 pub struct Dns {
     pub default_nameserver: NameserverSelection,
+    pub fallback_nameserver: Option<NameserverSelection>,
+    pub fallback_filter: Option<DnsFallbackFilter>,
     pub proxy_server_nameserver: Option<NameserverSelection>,
     pub direct_nameserver: Option<NameserverSelection>,
     #[serde(default)]
@@ -21,6 +23,15 @@ pub struct Dns {
     #[serde(default)]
     pub cache: DnsCache,
     pub fake_ip: Option<FakeIp>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsFallbackFilter {
+    #[serde(default)]
+    pub ip_cidrs: Vec<String>,
+    #[serde(default)]
+    pub geoip: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

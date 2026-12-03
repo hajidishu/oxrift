@@ -82,7 +82,7 @@ impl Snapshot {
         matches!(self.0.get(key).map(Arc::as_ref), Some(Matcher::Site(matcher)) if matcher.contains(domain))
     }
 
-    pub(super) fn ip(&self, key: &Category, ip: IpAddr) -> bool {
+    pub(crate) fn ip(&self, key: &Category, ip: IpAddr) -> bool {
         matches!(self.0.get(key).map(Arc::as_ref), Some(Matcher::Ip(matcher)) if matcher.contains(ip))
     }
 }

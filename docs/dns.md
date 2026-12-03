@@ -24,7 +24,7 @@ dns:
     max_entries: 4096
 ```
 
-把示例地址换成实际的 DNS 服务地址。`nameserver` 下的上游名可以自定，在同一份配置中须唯一。改名时，同步更新 `default_nameserver`、`direct_nameserver`、`proxy_server_nameserver` 和 DNS 规则里的相关引用。
+把示例地址换成实际的 DNS 服务地址。`nameserver` 下的上游名可以自定，在同一份配置中须唯一。改名时，同步更新 `default_nameserver`、`fallback_nameserver`、`direct_nameserver`、`proxy_server_nameserver` 和 DNS 规则里的相关引用。
 
 ## 字段
 
@@ -32,6 +32,8 @@ dns:
 | --- | --- |
 | `nameserver` | 必填。定义具名 DNS 上游，可填[地址字符串或带 `via` 的对象](#上游地址)。 |
 | `default_nameserver` | 必填。填写一个上游名或一组上游名，供未命中规则的普通查询使用。 |
+| `fallback_nameserver` | 可选。填写一个或一组备用上游名，和 `fallback_filter` 一起使用。备用组须与默认组不同。 |
+| `fallback_filter` | 可选。[按默认 DNS 应答的 IP 触发备用查询](#根据应答切换上游)。 |
 | `proxy_server_nameserver` | 可选。填写一个或多个直连上游名，供解析代理节点自身的地址。省略时使用系统解析器。 |
 | `direct_nameserver` | 可选。填写直连目标未命中 DNS 规则时使用的上游名称或列表，默认继承 `default_nameserver`。 |
 | `bootstrap_nameserver` | 可选。解析 DNS 上游自身的域名。填写以 IP 为主机的 `udp://` 或 `tcp://` 地址列表，最多 8 个，并发查询。省略时使用系统解析器。 |
@@ -45,6 +47,26 @@ dns:
 上游列表可填 1 到 8 个不同的名称。一次查询会并发发给这组上游，采用第一个包含所请求记录的有效应答。A 和 AAAA 独立选结果，可能来自不同上游。先收到域名不存在或没有该类型记录的应答时，会等其他上游完成或超时，再使用已有的有效否定应答。所有上游都失败时，应用收到 `SERVFAIL`。
 
 同组上游都可能看到查询的域名。内网域名可用单独的 DNS 规则指定内网上游。命中规则后，查询只会发送到该规则配置的上游。
+
+## 根据应答切换上游
+
+```yaml
+dns:
+  default_nameserver: primary  # 引用下面定义的 primary
+  fallback_nameserver: backup  # 引用下面定义的 backup
+  fallback_filter:
+    ip_cidrs: ["127.0.0.0/8", "::1/128"]
+    # geoip: ["private"]  # 可选，引用 geodata.geoip 的分类名
+  nameserver:
+    primary: "udp://192.0.2.53:53"  # “primary”为可自定义的上游名
+    backup: "https://dns.example.net/dns-query"  # “backup”为可自定义的上游名
+```
+
+默认上游返回的 A 或 AAAA 记录中，只要有一个地址命中 `ip_cidrs` 或 `geoip`，Oxrift 就会用备用上游重新查询同一个域名和记录类型，并采用整份备用应答。上例中，`127.0.0.1` 会命中 `127.0.0.0/8`。`ip_cidrs` 可以填写单个 IP 或 CIDR。使用 `geoip` 时，需要配置 [GeoIP 数据源](geodata.md)。
+
+备用查询只在命中条件后发起。多个备用上游按[并发查询](#并发查询)处理。若备用查询失败，TUN DNS 返回 `SERVFAIL`，内部地址解析把该类型视为失败。A 和 AAAA 分别判断，另一种类型的有效地址仍可使用。
+
+此策略用于选中 `default_nameserver` 的查询。直连目标在省略 `direct_nameserver` 时继承这套策略。命中 `hosts` 或 DNS 规则时，优先使用对应的配置。
 
 ## 上游地址
 

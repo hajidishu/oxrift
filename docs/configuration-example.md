@@ -112,8 +112,11 @@ dns:
   nameserver:
     os: system  # “os”为可自定义的上游名，改名时同步更新引用
     public: "https://dns.google/dns-query"  # “public”为可自定义的上游名
+    backup: "https://cloudflare-dns.com/dns-query"  # “backup”为可自定义的上游名
   default_nameserver: public  # 引用上面定义的 public
-  direct_nameserver: public  # 直连目标的默认 DNS 上游
+  fallback_nameserver: backup  # 默认应答命中条件时用 backup 重查
+  fallback_filter:
+    ip_cidrs: ["127.0.0.0/8", "::1/128"]  # 命中任一地址范围就重查
   proxy_server_nameserver: os  # 用 os 解析远程代理节点的域名
   bootstrap_nameserver: ["udp://8.8.8.8:53"]  # 解析 DNS 上游自身的域名
   hosts:

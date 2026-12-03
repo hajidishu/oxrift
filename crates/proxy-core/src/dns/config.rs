@@ -1,12 +1,12 @@
 use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use hickory_proto::rr::Name;
 use proxy_config::{Dns, DnsNameserver, NameserverSelection, Outbound, Protocol};
 
 use crate::routing::{
     geodata::{Category, GeoData, Kind},
-    matcher::{DomainMatcher, geo_categories},
+    matcher::{DomainMatcher, IpRange, geo_categories},
     rule_sets::RuleSets,
 };
 
@@ -15,14 +15,49 @@ use super::upstream::{Connectors, Endpoint, Upstream, domain_name};
 pub(super) struct Settings {
     pub upstreams: Vec<Nameserver>,
     pub node: Option<Arc<[usize]>>,
-    direct: Arc<[usize]>,
+    direct: Option<Arc<[usize]>>,
     default: Arc<[usize]>,
+    fallback: Option<Fallback>,
     pub bootstrap: Vec<Endpoint>,
     pub hosts: BTreeMap<Name, Arc<[IpAddr]>>,
     rules: Vec<Rule>,
     geodata: Option<Arc<GeoData>>,
     rule_sets: Option<Arc<RuleSets>>,
     pub connectors: Connectors,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Selection<'a> {
+    pub primary: &'a Arc<[usize]>,
+    pub fallback: Option<&'a Fallback>,
+}
+
+pub(super) struct Fallback {
+    nameservers: Arc<[usize]>,
+    ip_cidrs: Vec<IpRange>,
+    geoip: Vec<Arc<Category>>,
+    geodata: Option<Arc<GeoData>>,
+}
+
+impl Fallback {
+    pub(super) fn select_if(
+        &self,
+        matches_response: impl FnOnce(&dyn Fn(IpAddr) -> bool) -> bool,
+    ) -> Option<&Arc<[usize]>> {
+        let geo = self.geodata.as_ref().map(|data| data.snapshot());
+        let matches_ip = |ip: IpAddr| {
+            let canonical = ip.to_canonical();
+            self.ip_cidrs
+                .iter()
+                .any(|cidr| cidr.contains(ip) || (canonical != ip && cidr.contains(canonical)))
+                || self.geoip.iter().any(|category| {
+                    geo.as_ref()
+                        .expect("compiled fallback GeoIP category")
+                        .ip(category, ip)
+                })
+        };
+        matches_response(&matches_ip).then_some(&self.nameservers)
+    }
 }
 
 struct Rule {
@@ -93,8 +128,32 @@ impl Settings {
             .as_ref()
             .map(resolve)
             .transpose()
-            .context("direct_nameserver")?
-            .unwrap_or_else(|| Arc::clone(&default));
+            .context("direct_nameserver")?;
+        let fallback = match (config.fallback_nameserver, config.fallback_filter) {
+            (Some(selection), Some(filter)) => {
+                let nameservers = resolve(&selection).context("fallback_nameserver")?;
+                ensure!(
+                    nameservers != default,
+                    "fallback_nameserver must differ from default_nameserver"
+                );
+                let ip_cidrs =
+                    IpRange::list(filter.ip_cidrs).context("fallback_filter.ip_cidrs")?;
+                let geoip = geo_categories(geodata, Kind::Ip, &filter.geoip)
+                    .context("fallback_filter.geoip")?;
+                ensure!(
+                    !ip_cidrs.is_empty() || !geoip.is_empty(),
+                    "fallback_filter requires ip_cidrs or geoip"
+                );
+                Some(Fallback {
+                    nameservers,
+                    ip_cidrs,
+                    geodata: (!geoip.is_empty()).then(|| geodata.clone()),
+                    geoip,
+                })
+            }
+            (None, None) => None,
+            _ => bail!("fallback_nameserver and fallback_filter must be configured together"),
+        };
         let node = config
             .proxy_server_nameserver
             .as_ref()
@@ -168,6 +227,7 @@ impl Settings {
             node,
             direct,
             default,
+            fallback,
             bootstrap,
             hosts,
             geodata: rules
@@ -183,28 +243,35 @@ impl Settings {
         })
     }
 
-    pub(super) fn select(&self, domain: &str, direct: bool) -> &Arc<[usize]> {
+    pub(super) fn select(&self, domain: &str, direct: bool) -> Selection<'_> {
         let geo = self.geodata.as_ref().map(|data| data.snapshot());
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
-        let fallback = if direct { &self.direct } else { &self.default };
-        self.rules
-            .iter()
-            .find(|rule| {
-                rule.domains.matches(domain)
-                    && (rule.geosite.is_empty()
-                        || rule.geosite.iter().any(|category| {
-                            geo.as_ref()
-                                .expect("compiled GeoSite rule")
-                                .domain(category, domain)
-                        }))
-                    && (rule.rule_set.is_empty()
-                        || rule.rule_set.iter().any(|name| {
-                            sets.as_ref()
-                                .expect("validated rule provider")
-                                .matches(name, domain)
-                        }))
-            })
-            .map_or(fallback, |rule| &rule.nameservers)
+        let rule = self.rules.iter().find(|rule| {
+            rule.domains.matches(domain)
+                && (rule.geosite.is_empty()
+                    || rule.geosite.iter().any(|category| {
+                        geo.as_ref()
+                            .expect("compiled GeoSite rule")
+                            .domain(category, domain)
+                    }))
+                && (rule.rule_set.is_empty()
+                    || rule.rule_set.iter().any(|name| {
+                        sets.as_ref()
+                            .expect("validated rule provider")
+                            .matches(name, domain)
+                    }))
+        });
+        let direct = self.direct.as_ref().filter(|_| direct);
+        match rule.map(|rule| &rule.nameservers).or(direct) {
+            Some(primary) => Selection {
+                primary,
+                fallback: None,
+            },
+            None => Selection {
+                primary: &self.default,
+                fallback: self.fallback.as_ref(),
+            },
+        }
     }
 }
 

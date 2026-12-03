@@ -16,8 +16,8 @@ mod xhttp;
 
 pub use certificate_pin::CertificatePin;
 pub use dns::{
-    Dns, DnsCache, DnsNameserver, DnsNameserverOptions, DnsRule, FakeIp, FakeIpExclude,
-    NameserverSelection,
+    Dns, DnsCache, DnsFallbackFilter, DnsNameserver, DnsNameserverOptions, DnsRule, FakeIp,
+    FakeIpExclude, NameserverSelection,
 };
 pub use geodata::{GeoData, GeoSource};
 pub use http_upgrade::HttpUpgrade;

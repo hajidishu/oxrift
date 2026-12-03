@@ -35,7 +35,7 @@ use crate::{
 
 use self::{
     cache::{Cache, Work},
-    config::Settings,
+    config::{Selection, Settings},
     upstream::domain_name,
 };
 
@@ -151,9 +151,15 @@ impl Resolver {
 
     async fn target(&self, state: &Arc<State>, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
         let domain = normalize_domain(host);
-        let group = state.settings.select(&domain, true);
+        let selection = state.settings.select(&domain, true);
         state
-            .addresses(host, port, Some(group), Work::Target, self.proxy.clone())
+            .addresses(
+                host,
+                port,
+                Some(selection),
+                Work::Target,
+                self.proxy.clone(),
+            )
             .await
     }
 }
@@ -194,7 +200,16 @@ impl NodeResolver {
         }
         if let Some(state) = &self.0 {
             return state
-                .addresses(host, port, state.settings.node.as_ref(), Work::Node, None)
+                .addresses(
+                    host,
+                    port,
+                    state.settings.node.as_ref().map(|primary| Selection {
+                        primary,
+                        fallback: None,
+                    }),
+                    Work::Node,
+                    None,
+                )
                 .await;
         }
         system::lookup(host, port).await
