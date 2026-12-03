@@ -1,14 +1,13 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use bytes::Bytes;
 use futures_util::{StreamExt, stream};
 use http::{HeaderValue, Request, Response, header};
 use proxy_config::{Fingerprint, Outbound, Transport};
 use tokio::{sync::Mutex, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Stream, dns::NodeResolver, protocol::quic, security::tls, transport::http2};
+use crate::{Stream, dns::NodeResolver, protocol::quic, security::tls};
 
 use super::{
     Destination, PADDING, authorization, h1, h2 as http2_profile, h3, padding,
@@ -49,7 +48,7 @@ struct Session {
 #[derive(Clone)]
 enum SessionKind {
     H1(Arc<Mutex<Option<Stream>>>),
-    H2(h2::client::SendRequest<Bytes>),
+    H2(http2_profile::Session),
     H3(Arc<h3::Session>),
 }
 
@@ -149,13 +148,13 @@ impl Client {
                     if !http2 {
                         return Ok(SessionKind::H1(Arc::new(Mutex::new(Some(stream)))));
                     }
-                    let (sender, driver) = http2_profile::start(stream).await?;
+                    let (session, driver) = http2_profile::start(stream).await?;
                     let completion = closed.clone();
                     tokio::spawn(async move {
                         let _ = driver.await;
                         completion.cancel();
                     });
-                    Ok::<_, anyhow::Error>(SessionKind::H2(sender))
+                    Ok::<_, anyhow::Error>(SessionKind::H2(session))
                 }
                 Carrier::H3 { config, name } => {
                     let session = h3::Session::new(
@@ -225,8 +224,13 @@ impl Session {
             SessionKind::H1(_) => {
                 anyhow::bail!("Naive HTTP/1.1 fallbacks use a dedicated TCP tunnel")
             }
-            SessionKind::H2(sender) => {
-                let (response, _) = sender.clone().ready().await?.send_request(request, true)?;
+            SessionKind::H2(session) => {
+                let (response, _) = session
+                    .sender
+                    .clone()
+                    .ready()
+                    .await?
+                    .send_request(request, true)?;
                 let (parts, mut body) = response.await?.into_parts();
                 let mut page = Vec::new();
                 if parts.status.is_success() {
@@ -272,12 +276,16 @@ impl Session {
                     .context("Naive HTTP/1.1 connection already opened")?;
                 h1::open(stream, request).await
             }
-            SessionKind::H2(sender) => {
+            SessionKind::H2(session) => {
                 request
                     .headers_mut()
                     .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
-                let (response, output) =
-                    sender.clone().ready().await?.send_request(request, false)?;
+                let (response, output) = session
+                    .sender
+                    .clone()
+                    .ready()
+                    .await?
+                    .send_request(request, false)?;
                 after_connect();
                 let response = response.await?;
                 ensure!(
@@ -290,7 +298,7 @@ impl Session {
                     .get(PADDING)
                     .is_some_and(|value| !value.is_empty());
                 Ok(padding::wrap(
-                    http2::accepted_stream(response.into_body(), output),
+                    session.tunnel(response.into_body(), output),
                     enabled,
                 ))
             }

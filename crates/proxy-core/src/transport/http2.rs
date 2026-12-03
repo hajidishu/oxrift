@@ -176,9 +176,12 @@ impl Framing {
     }
 }
 
+type CancelStream = Box<dyn FnOnce(SendStream<Bytes>) + Send>;
+
 struct HttpStream {
     body_reader: Body,
-    writer: SendStream<Bytes>,
+    writer: Option<SendStream<Bytes>>,
+    on_cancel: Option<CancelStream>,
     format: Framing,
     input: Bytes,
     buffer: BytesMut,
@@ -207,11 +210,33 @@ pub(crate) fn accepted_stream(reader: RecvStream, writer: SendStream<Bytes>) -> 
     Box::new(HttpStream::new(Body::Ready(reader), writer, Framing::Raw))
 }
 
+pub(crate) fn cancellable_stream(
+    reader: RecvStream,
+    writer: SendStream<Bytes>,
+    on_cancel: impl FnOnce(SendStream<Bytes>) + Send + 'static,
+) -> Stream {
+    let mut stream = HttpStream::new(Body::Ready(reader), writer, Framing::Raw);
+    stream.on_cancel = Some(Box::new(on_cancel));
+    Box::new(stream)
+}
+
+impl Drop for HttpStream {
+    fn drop(&mut self) {
+        if !self.output_done
+            && let Some(cancel) = self.on_cancel.take()
+            && let Some(writer) = self.writer.take()
+        {
+            cancel(writer);
+        }
+    }
+}
+
 impl HttpStream {
     fn new(body_reader: Body, writer: SendStream<Bytes>, format: Framing) -> Self {
         Self {
             body_reader,
-            writer,
+            writer: Some(writer),
+            on_cancel: None,
             format,
             input: Bytes::new(),
             buffer: BytesMut::new(),
@@ -333,13 +358,14 @@ impl AsyncWrite for HttpStream {
         if input.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let extra = if self.format.is_grpc() { 9 } else { 0 };
-        self.writer
-            .reserve_capacity(input.len().min(MAX_CHUNK) + extra);
-        let capacity = if self.writer.capacity() > extra {
-            self.writer.capacity()
+        let grpc = self.format.is_grpc();
+        let extra = if grpc { 9 } else { 0 };
+        let writer = self.writer.as_mut().expect("HTTP/2 writer");
+        writer.reserve_capacity(input.len().min(MAX_CHUNK) + extra);
+        let capacity = if writer.capacity() > extra {
+            writer.capacity()
         } else {
-            match ready!(self.writer.poll_capacity(cx)) {
+            match ready!(writer.poll_capacity(cx)) {
                 Some(Ok(value)) if value > extra => value,
                 Some(Ok(_)) => {
                     cx.waker().wake_by_ref();
@@ -355,14 +381,12 @@ impl AsyncWrite for HttpStream {
             }
         };
         let length = input.len().min(MAX_CHUNK).min(capacity - extra);
-        let data = if self.format.is_grpc() {
+        let data = if grpc {
             encode_message(&input[..length])
         } else {
             Bytes::copy_from_slice(&input[..length])
         };
-        self.writer
-            .send_data(data, false)
-            .map_err(io::Error::other)?;
+        writer.send_data(data, false).map_err(io::Error::other)?;
         Poll::Ready(Ok(length))
     }
 
@@ -376,10 +400,14 @@ impl AsyncWrite for HttpStream {
                 let mut trailers = HeaderMap::new();
                 trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
                 self.writer
+                    .as_mut()
+                    .expect("HTTP/2 writer")
                     .send_trailers(trailers)
                     .map_err(io::Error::other)?;
             } else {
                 self.writer
+                    .as_mut()
+                    .expect("HTTP/2 writer")
                     .send_data(Bytes::new(), true)
                     .map_err(io::Error::other)?;
             }

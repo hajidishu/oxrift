@@ -1,6 +1,7 @@
 mod client;
 mod h1;
 mod h2;
+mod h2_cancel;
 mod h3;
 mod padding;
 mod preamble;
