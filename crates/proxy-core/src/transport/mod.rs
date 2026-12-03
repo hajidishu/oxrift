@@ -1,3 +1,4 @@
+pub(crate) mod h3_datagram;
 pub(crate) mod http2;
 mod http_upgrade;
 mod mkcp;

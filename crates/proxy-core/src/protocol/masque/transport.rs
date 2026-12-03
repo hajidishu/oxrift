@@ -1,12 +1,12 @@
 use std::future::poll_fn;
 
 use anyhow::{Context, Result, ensure};
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use h3::ConnectionState;
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri};
 use tokio::{sync::mpsc, task::JoinSet};
 
-use crate::Stream;
+use crate::{Stream, transport::h3_datagram::Datagrams};
 
 use super::capsules::{self, Capsule, Decoder};
 
@@ -192,15 +192,14 @@ pub(super) async fn dial_h3(
     });
     let mut stream = sender.send_request(request).await?;
     check_response(&stream.recv_response().await?)?;
-    let index = stream.id().index();
+    let datagrams = Datagrams::new(connection, stream.id().index())?;
     let (mut send, mut receive) = stream.split();
     let (pipe, mut io) = pipes();
     tasks.spawn(async move {
         let upload = async {
             while let Some(frame) = io.read.recv().await {
                 if let Some(frame) = datagram_or_capsule(
-                    &connection,
-                    index,
+                    &datagrams,
                     send.settings().enable_datagram(),
                     frame,
                 )? {
@@ -217,7 +216,11 @@ pub(super) async fn dial_h3(
                         Some(data) => ingest(&mut decoder, data, &io.write).await?,
                         None => return Ok::<_, anyhow::Error>(()),
                     },
-                    data = connection.read_datagram() => datagram_from(data?, index, &io.write)?,
+                    data = datagrams.receive() => {
+                        if let Some(payload) = data? && let Some(packet) = capsules::packet(payload)? {
+                            let _ = io.write.try_send(Capsule::Packet(packet));
+                        }
+                    },
                 }
             }
         };
@@ -250,7 +253,7 @@ pub(super) async fn accept_h3(
         stream.finish().await?;
         anyhow::bail!("MASQUE request rejected with {status}");
     }
-    let index = stream.id().index();
+    let datagrams = Datagrams::new(connection, stream.id().index())?;
     let (mut send, mut receive) = stream.split();
     let (pipe, mut io) = pipes();
     let mut tasks = JoinSet::new();
@@ -268,8 +271,7 @@ pub(super) async fn accept_h3(
         let upload = async {
             while let Some(frame) = io.read.recv().await {
                 if let Some(frame) = datagram_or_capsule(
-                    &connection,
-                    index,
+                    &datagrams,
                     send.settings().enable_datagram(),
                     frame,
                 )? {
@@ -286,7 +288,11 @@ pub(super) async fn accept_h3(
                         Some(data) => ingest(&mut decoder, data, &io.write).await?,
                         None => return Ok::<_, anyhow::Error>(()),
                     },
-                    data = connection.read_datagram() => datagram_from(data?, index, &io.write)?,
+                    data = datagrams.receive() => {
+                        if let Some(payload) = data? && let Some(packet) = capsules::packet(payload)? {
+                            let _ = io.write.try_send(Capsule::Packet(packet));
+                        }
+                    },
                 }
             }
         };
@@ -296,41 +302,18 @@ pub(super) async fn accept_h3(
 }
 
 fn datagram_or_capsule(
-    connection: &quinn::Connection,
-    index: u64,
+    datagrams: &Datagrams,
     datagrams_negotiated: bool,
     frame: Capsule,
 ) -> Result<Option<Bytes>> {
     let Capsule::Packet(packet) = frame else {
         return Ok(Some(frame.encode()));
     };
-    let mut payload = BytesMut::with_capacity(packet.len() + 9);
-    capsules::put_varint(&mut payload, index);
-    capsules::put_varint(&mut payload, 0);
-    if !datagrams_negotiated
-        || connection
-            .max_datagram_size()
-            .is_none_or(|size| payload.len() + packet.len() > size)
-    {
-        // IPv6 endpoints must be able to send 1280-byte IP packets even on a small QUIC path.
-        return Ok(Some(Capsule::Packet(packet).encode()));
+    if datagrams.send(datagrams_negotiated, &[0], &packet)? {
+        return Ok(None);
     }
-    payload.extend_from_slice(&packet);
-    connection.send_datagram(payload.freeze())?;
-    Ok(None)
-}
-
-fn datagram_from(mut data: Bytes, index: u64, output: &mpsc::Sender<Capsule>) -> Result<()> {
-    let mut head = &data[..];
-    if capsules::varint(&mut head).context("truncated MASQUE HTTP/3 datagram")? != index {
-        return Ok(());
-    }
-    let length = data.len() - head.len();
-    data.advance(length);
-    if let Some(packet) = capsules::packet(data)? {
-        let _ = output.try_send(Capsule::Packet(packet));
-    }
-    Ok(())
+    // IPv6 endpoints must be able to send 1280-byte IP packets even on a small QUIC path.
+    Ok(Some(Capsule::Packet(packet).encode()))
 }
 
 async fn ingest(
