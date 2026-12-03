@@ -66,5 +66,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 ## Git and local testing
 
 - Commit each verified implementation step separately.
+- Keep incremental compilation and debug information disabled in the development profile by default. Use cargo check for compile-only validation and build executables when runtime testing requires them.
+- Reuse workspace build directories and dependency caches. Check available disk space before downloading large fixtures, peer binaries, or toolchains. Keep one reusable copy and remove task-generated duplicate archives and build directories after verification.
 - Publish one standalone release asset named licenses containing the Oxrift license and the deduplicated third-party notices for all release targets. Include it in SHA256SUMS.
 - Keep test scripts, fixtures, test reports, logs, credentials, and generated keys in ignored local paths or outside the worktree. Stage only files intended for publication.

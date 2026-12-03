@@ -67,6 +67,10 @@ yamux = "=0.14.1"
 zeroize = "1"
 zstd-safe = { version = "7", default-features = false, features = ["std"] }
 
+[profile.dev]
+incremental = false
+debug = 0
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
