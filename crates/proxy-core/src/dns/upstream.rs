@@ -300,6 +300,7 @@ impl Endpoint {
         edns.set_max_payload(UDP_PAYLOAD);
         request.set_edns(edns);
         let (response, age) = self.query(addresses, request, connectors, via).await?;
+        ensure!(!response.metadata.truncation, "truncated DNS response");
         ensure!(
             matches!(
                 response.metadata.response_code,

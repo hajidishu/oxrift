@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
 use hickory_proto::rr::Name;
-use proxy_config::{Dns, DnsNameserver, Outbound, Protocol};
+use proxy_config::{Dns, DnsNameserver, NameserverSelection, Outbound, Protocol};
 
 use crate::routing::matcher::DomainMatcher;
 
@@ -10,12 +10,12 @@ use super::upstream::{Connectors, Endpoint, Upstream, domain_name};
 
 pub(super) struct Settings {
     pub upstreams: Vec<Nameserver>,
-    pub node: Option<usize>,
-    pub direct: usize,
-    pub default: usize,
+    pub node: Option<Arc<[usize]>>,
+    pub direct: Arc<[usize]>,
+    pub default: Arc<[usize]>,
     pub bootstrap: Vec<Endpoint>,
     pub hosts: BTreeMap<Name, Arc<[IpAddr]>>,
-    pub rules: Vec<(DomainMatcher, usize)>,
+    pub rules: Vec<(DomainMatcher, Arc<[usize]>)>,
     pub connectors: Connectors,
 }
 
@@ -52,33 +52,49 @@ impl Settings {
                 Ok(nameserver)
             })
             .collect::<Result<Vec<_>>>()?;
-        let resolve = |name: &str| {
-            ids.get(name)
-                .copied()
-                .with_context(|| format!("unknown DNS nameserver {name:?}"))
+        let resolve = |selection: &NameserverSelection| -> Result<Arc<[usize]>> {
+            let names = selection.names();
+            ensure!(
+                (1..=8).contains(&names.len()),
+                "select 1 through 8 nameservers"
+            );
+            let mut group = Vec::with_capacity(names.len());
+            for name in names {
+                let id = *ids
+                    .get(name)
+                    .with_context(|| format!("unknown DNS nameserver {name:?}"))?;
+                ensure!(!group.contains(&id), "duplicate DNS nameserver {name:?}");
+                group.push(id);
+            }
+            group.sort_unstable();
+            Ok(group.into())
         };
         let default = resolve(&config.default_nameserver).context("default_nameserver")?;
         let direct = config
             .direct_nameserver
-            .as_deref()
+            .as_ref()
             .map(resolve)
             .transpose()
             .context("direct_nameserver")?
-            .unwrap_or(default);
+            .unwrap_or_else(|| Arc::clone(&default));
         let node = config
             .proxy_server_nameserver
-            .as_deref()
+            .as_ref()
             .map(resolve)
             .transpose()
             .context("proxy_server_nameserver")?;
-        if let Some(id) = node
-            && let Some(outbound) = &upstreams[id].via
-        {
-            anyhow::bail!(
-                "proxy_server_nameserver must be direct: nameserver.{} uses outbounds.{outbound}.server, which needs proxy_server_nameserver",
-                upstreams[id].name
-            );
+        for &id in node.iter().flat_map(|group| group.iter()) {
+            if let Some(outbound) = &upstreams[id].via {
+                anyhow::bail!(
+                    "proxy_server_nameserver must be direct: nameserver.{} uses outbounds.{outbound}.server, which needs proxy_server_nameserver",
+                    upstreams[id].name
+                );
+            }
         }
+        ensure!(
+            config.bootstrap_nameserver.len() <= 8,
+            "bootstrap_nameserver accepts up to 8 addresses"
+        );
         let bootstrap = config
             .bootstrap_nameserver
             .iter()

@@ -4,7 +4,7 @@
 
 ```yaml
 dns:
-  default_nameserver: public  # 引用下面定义的 public
+  default_nameserver: [public, public_doq]  # 并发查询下面定义的两个上游
   direct_nameserver: public  # 直连目标的默认 DNS 上游
   proxy_server_nameserver: os  # 引用下面定义的 os
   nameserver:
@@ -31,14 +31,20 @@ dns:
 | 字段 | 说明 |
 | --- | --- |
 | `nameserver` | 必填。定义具名 DNS 上游，可填[地址字符串或带 `via` 的对象](#上游地址)。 |
-| `default_nameserver` | 必填。引用 `nameserver` 中的名称，供未命中规则的普通查询使用。 |
-| `proxy_server_nameserver` | 可选。解析代理节点自身的地址。引用一个直连上游，省略时使用系统解析器。 |
-| `direct_nameserver` | 可选。直连目标未命中 DNS 规则时使用的上游，默认继承 `default_nameserver`。 |
-| `bootstrap_nameserver` | 可选。解析 DNS 上游自身的域名。填写以 IP 为主机的 `udp://` 或 `tcp://` 地址列表，按顺序尝试。省略时使用系统解析器。 |
+| `default_nameserver` | 必填。填写一个上游名或一组上游名，供未命中规则的普通查询使用。 |
+| `proxy_server_nameserver` | 可选。填写一个或多个直连上游名，供解析代理节点自身的地址。省略时使用系统解析器。 |
+| `direct_nameserver` | 可选。填写直连目标未命中 DNS 规则时使用的上游名称或列表，默认继承 `default_nameserver`。 |
+| `bootstrap_nameserver` | 可选。解析 DNS 上游自身的域名。填写以 IP 为主机的 `udp://` 或 `tcp://` 地址列表，最多 8 个，并发查询。省略时使用系统解析器。 |
 | `hosts` | 可选。按完整域名指定一个或多个 IPv4 或 IPv6 地址。也可用于代理节点和 DNS 上游的域名。 |
-| `rules` | 可选。普通查询从上到下匹配，使用第一条命中规则的 `nameserver`。支持 `domains`、`domain_suffixes`、`domain_keywords`、`domain_wildcards` 和 `domain_regexes`，写法见[路由匹配条件](routing.md#匹配条件)。 |
+| `rules` | 可选。普通查询从上到下匹配，使用第一条命中规则的 `nameserver`，可填一个上游名或一组上游名。支持 `domains`、`domain_suffixes`、`domain_keywords`、`domain_wildcards` 和 `domain_regexes`，写法见[路由匹配条件](routing.md#匹配条件)。 |
 | `fake_ip` | 可选。为 [TUN 下的应用查询](#tun-dns-和-fake-ip) 分配临时地址。 |
-| `cache.max_entries` | 当前 DNS 配置的缓存上限，默认 `4096`，最大 `65536`。填 `0` 可关闭 Oxrift 缓存。同一个上游的 A 和 AAAA 各占一条，按 DNS 响应的 TTL 过期，最长保留一天。 |
+| `cache.max_entries` | 当前 DNS 配置的缓存上限，默认 `4096`，最大 `65536`。填 `0` 可关闭 Oxrift 缓存。同一组上游的 A 和 AAAA 各占一条，按 DNS 响应的 TTL 过期，最长保留一天。 |
+
+## 并发查询
+
+上游列表可填 1 到 8 个不同的名称。一次查询会并发发给这组上游，采用第一个包含所请求记录的有效应答。A 和 AAAA 独立选结果，可能来自不同上游。先收到域名不存在或没有该类型记录的应答时，会等其他上游完成或超时，再使用已有的有效否定应答。所有上游都失败时，应用收到 `SERVFAIL`。
+
+同组上游都可能看到查询的域名。内网域名可用单独的 DNS 规则指定内网上游。命中规则后，查询只会发送到该规则配置的上游。
 
 ## 上游地址
 

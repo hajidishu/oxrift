@@ -14,7 +14,10 @@ pub mod vless_encryption;
 mod xhttp;
 
 pub use certificate_pin::CertificatePin;
-pub use dns::{Dns, DnsCache, DnsNameserver, DnsNameserverOptions, DnsRule, FakeIp, FakeIpExclude};
+pub use dns::{
+    Dns, DnsCache, DnsNameserver, DnsNameserverOptions, DnsRule, FakeIp, FakeIpExclude,
+    NameserverSelection,
+};
 pub use geodata::{GeoData, GeoSource};
 pub use http_upgrade::HttpUpgrade;
 pub use load::{load, load_proxy, parse_duration, validate_inbound_layers, validate_layers};

@@ -4,6 +4,7 @@ mod doh;
 mod doh3;
 mod doq;
 mod fake_ip;
+mod query;
 mod quic;
 mod service;
 pub mod system;
@@ -20,7 +21,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use hickory_proto::rr::{Name, RecordType};
+use hickory_proto::rr::RecordType;
 use proxy_config::{Dns, Outbound};
 use tokio::net::{TcpStream, UdpSocket};
 
@@ -33,9 +34,9 @@ use crate::{
 };
 
 use self::{
-    cache::{Cache, Key, Work},
+    cache::{Cache, Work},
     config::Settings,
-    upstream::{Upstream, domain_name},
+    upstream::domain_name,
 };
 
 pub(crate) use upstream::ProxyDial;
@@ -43,10 +44,12 @@ pub(crate) use upstream::ProxyDial;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(1);
 
+type ProxyOutbounds = Arc<BTreeMap<String, Arc<dyn ProxyDial>>>;
+
 #[derive(Clone, Default)]
 pub struct Resolver {
     state: Option<Arc<State>>,
-    proxy: Option<Arc<BTreeMap<String, Arc<dyn ProxyDial>>>>,
+    proxy: Option<ProxyOutbounds>,
 }
 
 #[derive(Clone, Default)]
@@ -143,24 +146,13 @@ impl Resolver {
     async fn target(&self, state: &Arc<State>, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
         let domain = normalize_domain(host);
         let settings = &state.settings;
-        let id = settings
+        let group = settings
             .rules
             .iter()
             .find(|(rule, _)| rule.matches(&domain))
-            .map_or(settings.direct, |(_, id)| *id);
-        let via = settings.upstreams[id]
-            .via
-            .as_ref()
-            .map(|name| {
-                self.proxy
-                    .as_ref()
-                    .and_then(|proxies| proxies.get(name))
-                    .cloned()
-                    .with_context(|| format!("DNS proxy outbound {name:?} is unavailable"))
-            })
-            .transpose()?;
+            .map_or(&settings.direct, |(_, group)| group);
         state
-            .addresses(host, port, Some(id), Work::Target, via)
+            .addresses(host, port, Some(group), Work::Target, self.proxy.clone())
             .await
     }
 }
@@ -201,7 +193,7 @@ impl NodeResolver {
         }
         if let Some(state) = &self.0 {
             return state
-                .addresses(host, port, state.settings.node, Work::Node, None)
+                .addresses(host, port, state.settings.node.as_ref(), Work::Node, None)
                 .await;
         }
         system::lookup(host, port).await
@@ -220,129 +212,6 @@ impl NodeResolver {
             .into_iter()
             .next()
             .context("UDP peer not resolved")
-    }
-}
-
-impl State {
-    async fn addresses(
-        self: &Arc<Self>,
-        host: &str,
-        port: u16,
-        id: Option<usize>,
-        work: Work,
-        via: Option<Arc<dyn ProxyDial>>,
-    ) -> Result<Vec<SocketAddr>> {
-        let name = domain_name(host).with_context(|| format!("invalid DNS name {host:?}"))?;
-        if let Some(ips) = self.settings.hosts.get(&name) {
-            return Ok(socket_addresses(ips.iter().copied(), port));
-        }
-        let Some(id) =
-            id.filter(|&id| matches!(self.settings.upstreams[id].upstream, Upstream::Network(_)))
-        else {
-            return system::lookup(host, port).await;
-        };
-        let nameserver = &self.settings.upstreams[id];
-        let (v4, v6) = tokio::join!(
-            self.query(id, name.clone(), RecordType::A, work, via.clone()),
-            self.query(id, name, RecordType::AAAA, work, via),
-        );
-        combine(v4, v6, port)
-            .with_context(|| format!("resolve {host:?} with dns.nameserver.{}", nameserver.name))
-    }
-
-    async fn query(
-        self: &Arc<Self>,
-        id: usize,
-        name: Name,
-        kind: RecordType,
-        work: Work,
-        via: Option<Arc<dyn ProxyDial>>,
-    ) -> Result<Arc<[IpAddr]>> {
-        let state = self.clone();
-        let key = Key {
-            upstream: id,
-            name: name.clone(),
-            kind,
-        };
-        self.cache
-            .lookup(key, work, QUERY_TIMEOUT, move || async move {
-                let Upstream::Network(endpoint) = &state.settings.upstreams[id].upstream else {
-                    unreachable!("system resolver does not issue wire queries");
-                };
-                let addresses = match &endpoint.host {
-                    Host::Ip(ip) => vec![SocketAddr::new(*ip, endpoint.port)],
-                    Host::Domain(host) => state.bootstrap(host, endpoint.port).await?,
-                };
-                endpoint
-                    .lookup(
-                        &addresses,
-                        name,
-                        kind,
-                        &state.settings.connectors,
-                        via.as_deref(),
-                    )
-                    .await
-            })
-            .await
-    }
-
-    async fn bootstrap(self: &Arc<Self>, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
-        let name = domain_name(host)?;
-        if let Some(ips) = self.settings.hosts.get(&name) {
-            return Ok(socket_addresses(ips.iter().copied(), port));
-        }
-        if self.settings.bootstrap.is_empty() {
-            return system::lookup(host, port).await;
-        }
-        let mut last = None;
-        for index in 0..self.settings.bootstrap.len() {
-            let (v4, v6) = tokio::join!(
-                self.bootstrap_query(index, name.clone(), RecordType::A),
-                self.bootstrap_query(index, name.clone(), RecordType::AAAA),
-            );
-            match combine(v4, v6, port) {
-                Ok(addresses) => return Ok(addresses),
-                Err(error) => last = Some(error),
-            }
-        }
-        Err(last.expect("nonempty bootstrap list"))
-            .with_context(|| format!("bootstrap DNS host {host:?}"))
-    }
-
-    async fn bootstrap_query(
-        self: &Arc<Self>,
-        index: usize,
-        name: Name,
-        kind: RecordType,
-    ) -> Result<Arc<[IpAddr]>> {
-        let state = self.clone();
-        let key = Key {
-            upstream: self.settings.upstreams.len() + index,
-            name: name.clone(),
-            kind,
-        };
-        self.cache
-            .lookup(
-                key,
-                Work::Bootstrap,
-                BOOTSTRAP_TIMEOUT,
-                move || async move {
-                    let endpoint = &state.settings.bootstrap[index];
-                    let Host::Ip(ip) = endpoint.host else {
-                        unreachable!("bootstrap has an IP address")
-                    };
-                    endpoint
-                        .lookup(
-                            &[SocketAddr::new(ip, endpoint.port)],
-                            name,
-                            kind,
-                            &state.settings.connectors,
-                            None,
-                        )
-                        .await
-                },
-            )
-            .await
     }
 }
 

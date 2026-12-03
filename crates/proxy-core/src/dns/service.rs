@@ -1,9 +1,6 @@
-use std::{
-    net::{IpAddr, SocketAddr},
-    sync::Arc,
-};
+use std::{net::IpAddr, sync::Arc};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use hickory_proto::{
     op::{Message, MessageType, OpCode, ResponseCode},
     rr::{
@@ -13,9 +10,13 @@ use hickory_proto::{
 };
 use tokio::time::timeout;
 
-use crate::{protocol::address::Host, routing::matcher::normalize_domain};
+use crate::routing::matcher::normalize_domain;
 
-use super::{FakeIp, QUERY_TIMEOUT, Resolver, system, upstream::Upstream};
+use super::{
+    FakeIp, QUERY_TIMEOUT, Resolver,
+    query::{age_records, has_answer},
+    system,
+};
 
 pub struct Service {
     resolver: Resolver,
@@ -36,8 +37,8 @@ impl Service {
                 && request.queries[0].query_class() == DNSClass::IN,
             "unsupported TUN DNS query"
         );
-        let mut response = match timeout(QUERY_TIMEOUT, self.response(&request)).await {
-            Ok(Ok(response)) => response,
+        let mut response = match self.response(&request).await {
+            Ok(response) => response,
             _ => empty(&request, ResponseCode::ServFail),
         };
         let mut packet = response.to_vec()?;
@@ -94,22 +95,13 @@ impl Service {
         reply.metadata.id = client.metadata.id;
         reply.metadata.recursion_desired = client.metadata.recursion_desired;
         reply.queries.clone_from(&client.queries);
-        if age != 0 {
-            for record in reply
-                .answers
-                .iter_mut()
-                .chain(&mut reply.authorities)
-                .chain(&mut reply.additionals)
-            {
-                record.ttl = record.ttl.saturating_sub(age);
-            }
-        }
+        age_records(&mut reply, age);
         if let Some(fake) = &self.fake
             && !dnssec
             && matches!(kind, RecordType::A | RecordType::AAAA)
             && fake.uses(&domain, kind == RecordType::A)
             && reply.metadata.response_code == ResponseCode::NoError
-            && has_address(&reply, name, kind)
+            && has_answer(&reply, question)
         {
             let (address, ttl) = fake.allocate(&domain, kind == RecordType::A)?;
             let mut synthetic = empty(client, ResponseCode::NoError);
@@ -123,36 +115,16 @@ impl Service {
 
     async fn upstream(&self, domain: &str, request: Message) -> Result<(Message, u32)> {
         let Some(state) = &self.resolver.state else {
-            return Ok((system::exchange(request).await?, 0));
+            return Ok((timeout(QUERY_TIMEOUT, system::exchange(request)).await??, 0));
         };
         let settings = &state.settings;
-        let id = settings
+        let group = settings
             .rules
             .iter()
             .find(|(rule, _)| rule.matches(domain))
-            .map_or(settings.default, |(_, id)| *id);
-        let selected = &settings.upstreams[id];
-        let Upstream::Network(endpoint) = &selected.upstream else {
-            return Ok((system::exchange(request).await?, 0));
-        };
-        let via = selected
-            .via
-            .as_ref()
-            .map(|name| {
-                self.resolver
-                    .proxy
-                    .as_ref()
-                    .and_then(|outbounds| outbounds.get(name))
-                    .map(Arc::as_ref)
-                    .with_context(|| format!("DNS outbound {name:?} is unavailable"))
-            })
-            .transpose()?;
-        let addresses = match &endpoint.host {
-            Host::Ip(ip) => vec![SocketAddr::new(*ip, endpoint.port)],
-            Host::Domain(host) => state.bootstrap(host, endpoint.port).await?,
-        };
-        endpoint
-            .query(&addresses, request, &settings.connectors, via)
+            .map_or(&settings.default, |(_, group)| group);
+        state
+            .exchange(group, request, self.resolver.proxy.clone())
             .await
     }
 }
@@ -172,24 +144,4 @@ fn address_record(name: Name, address: IpAddr, ttl: u32) -> Record {
         IpAddr::V6(ip) => RData::AAAA(AAAA(ip)),
     };
     Record::from_rdata(name, ttl, data)
-}
-
-fn has_address<'a>(reply: &'a Message, mut name: &'a Name, kind: RecordType) -> bool {
-    for _ in 0..16 {
-        let mut alias = None;
-        for record in &reply.answers {
-            if record.dns_class != DNSClass::IN || record.name != *name {
-                continue;
-            }
-            match &record.data {
-                RData::A(_) if kind == RecordType::A => return true,
-                RData::AAAA(_) if kind == RecordType::AAAA => return true,
-                RData::CNAME(target) => alias = Some(&target.0),
-                _ => {}
-            }
-        }
-        let Some(next) = alias else { break };
-        name = next;
-    }
-    false
 }

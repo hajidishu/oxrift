@@ -7,15 +7,40 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use hickory_proto::rr::{Name, RecordType};
+use hickory_proto::{
+    op::Message,
+    rr::{Name, RecordType},
+};
 use lru::LruCache;
-use tokio::{sync::watch, time::timeout};
+use tokio::sync::watch;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(super) struct Key {
-    pub upstream: usize,
+    pub group: Group,
     pub name: Name,
     pub kind: RecordType,
+    pub query: Query,
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(super) enum Group {
+    Configured(Arc<[usize]>),
+    Bootstrap,
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum Query {
+    Address,
+    Wire {
+        dnssec: bool,
+        checking_disabled: bool,
+    },
+}
+
+#[derive(Clone)]
+pub(super) enum Reply {
+    Addresses(Arc<[IpAddr]>),
+    Wire(Arc<Message>, Instant),
 }
 
 pub(super) struct Answer {
@@ -41,7 +66,7 @@ impl Work {
     }
 }
 
-type Outcome = Result<Arc<[IpAddr]>, Arc<str>>;
+type Outcome = Result<Reply, Arc<str>>;
 type Pending = watch::Receiver<Option<Outcome>>;
 
 pub(super) struct Cache {
@@ -50,13 +75,14 @@ pub(super) struct Cache {
 
 struct Entry {
     expires: Instant,
-    addresses: Arc<[IpAddr]>,
+    reply: Reply,
 }
 
 struct State {
     capacity: usize,
     answers: LruCache<Key, Entry>,
     pending: HashMap<Key, Pending>,
+    active_requests: usize,
 }
 
 impl Cache {
@@ -66,6 +92,7 @@ impl Cache {
                 capacity,
                 answers: LruCache::unbounded(),
                 pending: HashMap::new(),
+                active_requests: 0,
             }),
         }
     }
@@ -74,17 +101,17 @@ impl Cache {
         self: &Arc<Self>,
         key: Key,
         work: Work,
-        deadline: Duration,
+        requests: usize,
         fetch: impl FnOnce() -> F + Send + 'static,
-    ) -> Result<Arc<[IpAddr]>>
+    ) -> Result<Reply>
     where
-        F: Future<Output = Result<Answer>> + Send + 'static,
+        F: Future<Output = Result<(Reply, u32)>> + Send + 'static,
     {
         let mut pending = {
             let mut state = self.state.lock().expect("DNS cache lock poisoned");
             if let Some(entry) = state.answers.get(&key) {
                 if entry.expires > Instant::now() {
-                    return Ok(entry.addresses.clone());
+                    return Ok(entry.reply.clone());
                 }
                 state.answers.pop(&key);
             }
@@ -92,37 +119,36 @@ impl Cache {
                 pending.clone()
             } else {
                 ensure!(
-                    state.pending.len() < work.limit(),
+                    state.active_requests + requests <= work.limit(),
                     "DNS query capacity reached"
                 );
                 let (publish, pending) = watch::channel(None);
                 state.pending.insert(key.clone(), pending.clone());
+                state.active_requests += requests;
                 let cache = self.clone();
                 tokio::spawn(async move {
                     // Construct the upstream future in its task. Callers only hold a factory.
-                    let result = timeout(deadline, fetch())
-                        .await
-                        .context("DNS query timed out")
-                        .and_then(|result| result);
+                    let result = fetch().await;
                     let mut state = cache.state.lock().expect("DNS cache lock poisoned");
                     state.pending.remove(&key);
+                    state.active_requests -= requests;
                     let outcome = match result {
-                        Ok(answer) => {
-                            if answer.ttl != 0 && state.capacity != 0 {
+                        Ok((reply, ttl)) => {
+                            if ttl != 0 && state.capacity != 0 {
                                 if state.answers.len() == state.capacity {
                                     state.answers.pop_lru();
                                 }
-                                let expires = Instant::now()
-                                    + Duration::from_secs(u64::from(answer.ttl.min(86400)));
+                                let expires =
+                                    Instant::now() + Duration::from_secs(u64::from(ttl.min(86400)));
                                 state.answers.put(
                                     key,
                                     Entry {
                                         expires,
-                                        addresses: answer.addresses.clone(),
+                                        reply: reply.clone(),
                                     },
                                 );
                             }
-                            Ok(answer.addresses)
+                            Ok(reply)
                         }
                         Err(error) => Err(Arc::from(format!("{error:#}"))),
                     };
