@@ -1,4 +1,5 @@
 mod client;
+mod h2;
 mod h3;
 mod padding;
 mod preamble;

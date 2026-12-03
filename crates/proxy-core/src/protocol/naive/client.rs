@@ -3,7 +3,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
 use futures_util::{StreamExt, stream};
-use http::{HeaderValue, Request, Response};
+use http::{HeaderValue, Request, Response, header};
 use proxy_config::{Congestion, Outbound, Transport};
 use tokio::{sync::Mutex, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -11,8 +11,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{Stream, dns::NodeResolver, protocol::quic, security::tls, transport::http2};
 
 use super::{
-    Destination, HEADER_LIMIT, PADDING, authorization, h3, padding,
-    preamble::{ASSET_TIMEOUT, HOME_TIMEOUT, Preamble},
+    Destination, PADDING, authorization, h2 as http2_profile, h3, padding,
+    preamble::{ASSET_TIMEOUT, HOME_TIMEOUT, Preamble, USER_AGENT},
     request,
     site::{ASSET_LIMIT, HOME_LIMIT},
     versions,
@@ -129,10 +129,7 @@ impl Client {
                     let stream = connector
                         .connect_with_alpn(name.clone(), socket, Some(b"h2"))
                         .await?;
-                    let (sender, driver) = h2::client::Builder::new()
-                        .max_header_list_size(HEADER_LIMIT as u32)
-                        .handshake::<_, Bytes>(stream)
-                        .await?;
+                    let (sender, driver) = http2_profile::start(stream).await?;
                     let completion = closed.clone();
                     tokio::spawn(async move {
                         let _ = driver.await;
@@ -236,10 +233,13 @@ impl Session {
         });
     }
 
-    async fn open(&self, request: Request<()>, resources: Vec<Request<()>>) -> Result<Stream> {
+    async fn open(&self, mut request: Request<()>, resources: Vec<Request<()>>) -> Result<Stream> {
         let after_connect = || self.launch_resources(resources);
         match &self.kind {
             SessionKind::H2(sender) => {
+                request
+                    .headers_mut()
+                    .insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
                 let (response, output) =
                     sender.clone().ready().await?.send_request(request, false)?;
                 after_connect();
