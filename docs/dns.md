@@ -97,7 +97,7 @@ dns:
       via: upstream_proxy  # 引用 outbounds 下的同名出站
 ```
 
-示例中的 `via` 引用上面定义的 [SOCKS5 出站](outbounds/socks5.md)。省略 `via` 时直接连接 DNS 上游。解析该代理节点地址时，使用 `proxy_server_nameserver` 或系统解析器。
+示例中的 `via` 引用上面定义的 [SOCKS5 出站](outbounds/socks5.md)。省略 `via` 时直接连接 DNS 上游。解析该代理节点地址时，使用 `proxy_server_nameserver` 或系统解析器。[HTTP CONNECT 出站](outbounds/http.md)可作为 TCP、DoT 和 DoH 上游的 `via`。
 
 | 上游对象字段 | 说明 |
 | --- | --- |

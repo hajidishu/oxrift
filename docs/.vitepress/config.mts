@@ -69,6 +69,7 @@ export default defineConfig({
         collapsed: true,
         items: [
           { text: '通用字段', link: '/outbounds/README' },
+          { text: 'HTTP', link: '/outbounds/http' },
           { text: '直连', link: '/outbounds/direct' },
           { text: '拒绝', link: '/outbounds/reject' },
           ...protocols.map(([text, name]) => ({ text, link: `/outbounds/${name}` })),

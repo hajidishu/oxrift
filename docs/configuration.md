@@ -156,7 +156,8 @@ outbounds:
 
 | 协议 | 在通用字段之外可配置的选项 |
 | --- | --- |
-| TUN、REDIRECT、TPROXY、HTTP | `tun` 管网卡、地址、MTU、自动路由、排除网段和 DNS。`tproxy.network` 选 TCP 或 UDP。HTTP 入站可用 `user_set` 启用 Basic 认证。[TUN](inbounds/tun.md) · [REDIRECT](inbounds/redirect.md) · [TPROXY](inbounds/tproxy.md) · [HTTP](inbounds/http.md) |
+| TUN、REDIRECT、TPROXY | `tun` 管网卡、地址、MTU、自动路由、排除网段和 DNS。`tproxy.network` 选 TCP 或 UDP。[TUN](inbounds/tun.md) · [REDIRECT](inbounds/redirect.md) · [TPROXY](inbounds/tproxy.md) |
+| HTTP | 入站用 `user_set` 启用 Basic 认证。出站通过 CONNECT 转发 TCP，可用 `username`、`password` 认证，并可启用 TLS。[入站](inbounds/http.md) · [出站](outbounds/http.md) |
 | SOCKS5 | `udp_over_tcp` 两端可选。入站通过 `user_set` 认证，出站可用 `username`、`password` 认证。[入站](inbounds/socks5.md) · [出站](outbounds/socks5.md) |
 | VLESS | 入站 `decryption`、出站 `encryption` 配置协议加密。`flow`、`packet_encoding` 控制 Vision 和 UDP 封装，两端均可配置 `multiplex`、`udp_over_tcp`。[入站](inbounds/vless.md) · [出站](outbounds/vless.md) |
 | VMess | 出站 `cipher`、`packet_encoding`，两端均可配置 `multiplex`、`udp_over_tcp`。[入站](inbounds/vmess.md) · [出站](outbounds/vmess.md) |

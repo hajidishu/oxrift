@@ -73,6 +73,7 @@ enum RouteOutbound {
     Direct,
     Reject,
     Socks5(Box<socks5::Client>, Option<uot::Version>),
+    Http(Box<crate::protocol::http_proxy::Client>),
     Snell(Box<crate::protocol::snell::Client>),
     Masque(Box<crate::protocol::masque::Client>),
     Naive(Box<crate::protocol::naive::Client>, Option<uot::Version>),
@@ -417,6 +418,7 @@ impl RouteOutbound {
     async fn connect_tcp(&self, target: &Destination) -> Result<Stream> {
         match self {
             Self::Socks5(client, _) => client.connect(target).await,
+            Self::Http(client) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
             Self::Masque(client) => client.connect(target).await,
             Self::Naive(client, _) => client.connect(target).await,
@@ -474,6 +476,7 @@ impl RouteOutbound {
             )))),
             Self::Vless(outbound, None) => outbound.udp(target, association).await,
             Self::Naive(_, None) => bail!("Naive UDP requires udp_over_tcp"),
+            Self::Http(_) => bail!("HTTP CONNECT supports only TCP"),
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
         }
     }
@@ -575,7 +578,10 @@ impl RouteOutbound {
                     resolver,
                 )?)))
             }
-            Protocol::Http | Protocol::Tun | Protocol::Redirect | Protocol::Tproxy => {
+            Protocol::Http => Ok(Self::Http(Box::new(
+                crate::protocol::http_proxy::Client::new(config, base, resolver)?,
+            ))),
+            Protocol::Tun | Protocol::Redirect | Protocol::Tproxy => {
                 bail!("protocol is only supported for inbounds")
             }
             Protocol::Direct => Ok(Self::Direct),

@@ -48,6 +48,7 @@ UoT 通过可靠流传递 UDP，底层丢包重传可能增加后续报文的延
 - [VLESS](vless.md)
 - [VMess](vmess.md)
 - [Trojan](trojan.md)
+- [HTTP](http.md)
 - [SOCKS5](socks5.md)
 - [AnyTLS](anytls.md)
 - [Mieru](mieru.md)

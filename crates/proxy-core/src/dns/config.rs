@@ -320,6 +320,11 @@ impl Nameserver {
                     || !matches!(&upstream, Upstream::Network(endpoint) if endpoint.needs_udp()),
                 "this DNS nameserver needs a UDP outbound; Naive supports TCP only"
             );
+            ensure!(
+                outbound.protocol != Protocol::Http
+                    || !matches!(&upstream, Upstream::Network(endpoint) if endpoint.needs_udp()),
+                "this DNS nameserver needs a UDP outbound; HTTP CONNECT supports TCP only"
+            );
             (outbound.protocol != Protocol::Direct).then_some(via)
         } else {
             None
