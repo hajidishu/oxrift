@@ -46,7 +46,7 @@ user_sets:
 | 用户字段 | 说明 |
 | --- | --- |
 | `uuid` | VLESS、VMess 和 TUIC 的用户 UUID。 |
-| `password` | Trojan、AnyTLS、Hysteria2、TUIC、NaïveProxy 和 Mieru 的用户密码。 |
+| `password` | HTTP、SOCKS5、Trojan、AnyTLS、Hysteria2、TUIC、NaïveProxy 和 Mieru 的用户密码。 |
 | `key` | Shadowsocks AEAD-2022 AES 多用户的 Base64 用户密钥。 |
 | `flow` | 仅 VLESS 用户可填，`xtls-rprx-vision` 表示启用 Vision。 |
 | `speed_limit` | 可选，带单位的速率上限，例如 `"100Mbps"`。 |

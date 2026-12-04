@@ -154,6 +154,7 @@ fn prepare_node(
         "naive settings require the Naive protocol"
     );
     let mut tproxy = None;
+    let mut credentials = None;
     match spec.protocol {
         Protocol::Redirect | Protocol::Tproxy => {
             ensure!(
@@ -182,13 +183,28 @@ fn prepare_node(
                 tproxy = Some((address, settings));
             }
         }
-        Protocol::Http => ensure!(
-            spec.user_set.is_none()
-                && address.ip().is_loopback()
-                && matches!(spec.transport, Transport::Raw)
-                && matches!(spec.security, Security::None),
-            "HTTP requires a no-auth loopback TCP listener"
-        ),
+        Protocol::Http | Protocol::Socks5 => {
+            if spec.protocol == Protocol::Http {
+                ensure!(
+                    matches!(spec.transport, Transport::Raw)
+                        && matches!(spec.security, Security::None),
+                    "HTTP uses a plain TCP listener"
+                );
+            }
+            if let Some(group) = &spec.user_set {
+                let group = groups.get(group).context("unknown proxy user_set")?;
+                credentials = Some(passwords::Named::new(
+                    &group.0,
+                    spec.protocol,
+                    &users,
+                    base,
+                )?);
+            }
+            ensure!(
+                credentials.is_some() || address.ip().is_loopback(),
+                "HTTP and SOCKS5 listeners outside loopback require user_set"
+            );
+        }
         Protocol::Naive => {
             ensure!(
                 matches!(spec.transport, Transport::Raw),
@@ -262,10 +278,6 @@ fn prepare_node(
             let settings = spec.mieru.unwrap_or_default();
             mieru = Some(mieru::local(&users, group, base, settings)?);
         }
-        Protocol::Socks5 => ensure!(
-            spec.user_set.is_none() && address.ip().is_loopback(),
-            "SOCKS5 no-auth listener must use a loopback address"
-        ),
         Protocol::Hysteria2 | Protocol::Tuic => {
             let group = spec
                 .user_set
@@ -447,6 +459,7 @@ fn prepare_node(
     };
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
     state.udp_over_tcp = spec.udp_over_tcp;
+    state.credentials = credentials;
     state.shadowsocks = shadowsocks;
     state.tproxy = tproxy;
     state.quic = quic;

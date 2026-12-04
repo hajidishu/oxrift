@@ -16,7 +16,7 @@ use proxy_core::{
     relay::{self, BufferBudget},
     routing::Router,
     transport::Ingress,
-    users::Users,
+    users::{Session, Users},
 };
 use tokio::{
     io::AsyncWriteExt,
@@ -58,6 +58,7 @@ pub struct NodeState {
     pub(super) multiplex: super::multiplex::Policy,
     pub(super) xudp: Arc<super::xudp::Registry>,
     pub(super) udp_over_tcp: bool,
+    pub(super) credentials: Option<super::passwords::Named>,
     pub staleness: Option<(Arc<Mutex<Instant>>, Duration)>,
 }
 
@@ -98,21 +99,37 @@ impl NodeState {
             multiplex: Default::default(),
             xudp: Default::default(),
             udp_over_tcp: false,
+            credentials: None,
             staleness: None,
         }
     }
 }
 
-pub async fn connection(
+pub(super) struct Peer {
+    pub remote: SocketAddr,
+    pub local: Option<SocketAddr>,
+}
+
+impl From<SocketAddr> for Peer {
+    fn from(remote: SocketAddr) -> Self {
+        Self {
+            remote,
+            local: None,
+        }
+    }
+}
+
+pub(super) async fn connection(
     node: Arc<NodeState>,
     shared: Arc<Shared>,
     mut stream: Stream,
-    peer: SocketAddr,
+    addresses: Peer,
     cancellation: CancellationToken,
     _permit: OwnedSemaphorePermit,
     authenticated: impl FnOnce(),
 ) -> Result<()> {
     ensure!(node.fresh(), "panel user data is stale");
+    let peer = addresses.remote;
     match node.protocol {
         Protocol::Naive => {
             let server = node
@@ -150,13 +167,30 @@ pub async fn connection(
             super::http::serve(stream, &node, &shared, peer, &cancellation, None).await?;
         }
         Protocol::Socks5 => {
-            let request = timeout(shared.handshake, socks5::request(&mut stream)).await??;
+            let verify = node.credentials.as_ref().map(|credentials| {
+                let users = &node.users;
+                move |name: &[u8], password: &[u8]| {
+                    let uuid = credentials
+                        .authenticate(name, password)
+                        .context("invalid SOCKS5 credentials")?;
+                    users.connect_exact(uuid, peer.ip().to_canonical())
+                }
+            });
+            let (request, account) =
+                timeout(shared.handshake, socks5::request(&mut stream, verify)).await??;
             authenticated();
             let destination = match request {
                 socks5::Request::Connect(destination) => destination,
                 socks5::Request::Associate => {
-                    return super::socks_udp::serve(stream, peer.ip(), node, shared, cancellation)
-                        .await;
+                    return super::socks_udp::serve(
+                        stream,
+                        addresses,
+                        node,
+                        shared,
+                        cancellation,
+                        account.map(Arc::new),
+                    )
+                    .await;
                 }
             };
             if let Some(version) = uot::version(&destination) {
@@ -166,7 +200,7 @@ pub async fn connection(
                 }
                 socks5::respond(&mut stream, 0).await?;
                 return super::stream_udp::context(&node, &shared, peer)
-                    .uot(stream, version, None, &cancellation)
+                    .uot(stream, version, account.map(Arc::new), &cancellation)
                     .await;
             }
             let connection = timeout(
@@ -187,7 +221,15 @@ pub async fn connection(
             };
             socks5::respond(&mut stream, 0).await?;
             tokio::select! {
-                result = relay::relay_streams(&mut *stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
+                result = relay::relay_streams(
+                    &mut *stream, &mut *target, &shared.budget, shared.idle,
+                    account.as_ref().and_then(Session::rate),
+                    |flow, size| {
+                        if let Some(account) = &account {
+                            account.count(flow, size);
+                        }
+                    },
+                ) => result?,
                 _ = cancellation.cancelled() => {}
             }
         }

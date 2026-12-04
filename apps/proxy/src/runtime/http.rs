@@ -1,6 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use http::{HeaderMap, Method, Request, Response, StatusCode, Uri, header};
 use http_body_util::{BodyExt, Empty, combinators::UnsyncBoxBody};
@@ -10,6 +11,7 @@ use proxy_core::{
     Stream,
     protocol::{Destination, address::Host},
     relay,
+    users::Session,
 };
 use tokio::{sync::mpsc, time::timeout};
 use tokio_util::sync::CancellationToken;
@@ -17,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use super::connections::{NodeState, Shared};
 
 type Body = UnsyncBoxBody<Bytes, hyper::Error>;
-type Tunnel = (OnUpgrade, Stream);
+type Tunnel = (OnUpgrade, Stream, Option<Session>);
 
 pub(super) async fn serve(
     stream: Stream,
@@ -39,27 +41,16 @@ pub(super) async fn serve(
         .serve_connection(
             TokioIo::new(stream),
             service_fn(|request: Request<Incoming>| async {
-                if let Some(expected) = authorization
-                    && !request
-                        .headers()
-                        .get(header::PROXY_AUTHORIZATION)
-                        .is_some_and(|value| {
-                            aws_lc_rs::constant_time::verify_slices_are_equal(
-                                value.as_bytes(),
-                                expected.as_bytes(),
-                            )
-                            .is_ok()
-                        })
-                {
+                let Ok(account) = authorize(request.headers(), node, peer, authorization) else {
                     let mut denied = response(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
                     denied.headers_mut().insert(
                         header::PROXY_AUTHENTICATE,
                         http::HeaderValue::from_static(r#"Basic realm="Oxrift""#),
                     );
                     return Ok(denied);
-                }
+                };
                 Ok::<_, std::convert::Infallible>(
-                    forward(request, node, shared, peer, &tunnels, &upstreams).await,
+                    forward(request, node, shared, peer, &tunnels, &upstreams, account).await,
                 )
             }),
         )
@@ -68,8 +59,14 @@ pub(super) async fn serve(
         _ = cancellation.cancelled() => return Ok(()),
         result = session => result?,
     }
-    if let Ok((upgrade, mut remote)) = tunnel.try_recv() {
+    if let Ok((upgrade, mut remote, account)) = tunnel.try_recv() {
         let upgrade = upgrade.await?;
+        let rate = account.as_ref().and_then(Session::rate);
+        let count = |flow, size| {
+            if let Some(account) = &account {
+                account.count(flow, size);
+            }
+        };
         let forward = async {
             if shared.budget.splice_enabled() {
                 let parts = upgrade
@@ -81,8 +78,8 @@ pub(super) async fn serve(
                     &mut *remote,
                     &shared.budget,
                     shared.idle,
-                    None,
-                    |_, _| {},
+                    rate,
+                    count,
                 )
                 .await?;
             } else {
@@ -92,8 +89,8 @@ pub(super) async fn serve(
                     &mut *remote,
                     &shared.budget,
                     shared.idle,
-                    None,
-                    |_, _| {},
+                    rate,
+                    count,
                 )
                 .await?;
             }
@@ -107,6 +104,55 @@ pub(super) async fn serve(
     Ok(())
 }
 
+fn authorize(
+    headers: &HeaderMap,
+    node: &NodeState,
+    peer: SocketAddr,
+    internal: Option<&http::HeaderValue>,
+) -> Result<Option<Session>> {
+    if let Some(expected) = internal {
+        let supplied = headers
+            .get(header::PROXY_AUTHORIZATION)
+            .context("missing proxy authorization")?;
+        ensure!(
+            aws_lc_rs::constant_time::verify_slices_are_equal(
+                supplied.as_bytes(),
+                expected.as_bytes()
+            )
+            .is_ok(),
+            "invalid proxy authorization"
+        );
+        return Ok(None);
+    }
+    let Some(accounts) = &node.credentials else {
+        return Ok(None);
+    };
+    let values = headers.get_all(header::PROXY_AUTHORIZATION);
+    let mut values = values.iter();
+    let supplied = values.next().context("missing proxy authorization")?;
+    ensure!(values.next().is_none(), "duplicate proxy authorization");
+    let mut fields = supplied.to_str()?.split_ascii_whitespace();
+    ensure!(
+        fields
+            .next()
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("Basic")),
+        "expected Basic proxy authentication"
+    );
+    let encoded = fields.next().context("missing Basic credentials")?;
+    ensure!(fields.next().is_none(), "invalid Basic credentials");
+    let value = STANDARD.decode(encoded)?;
+    let split = value
+        .iter()
+        .position(|byte| *byte == b':')
+        .context("invalid Basic credentials")?;
+    let uuid = accounts
+        .authenticate(&value[..split], &value[split + 1..])
+        .context("invalid proxy credentials")?;
+    Ok(Some(
+        node.users.connect_exact(uuid, peer.ip().to_canonical())?,
+    ))
+}
+
 async fn forward(
     mut request: Request<Incoming>,
     node: &NodeState,
@@ -114,6 +160,7 @@ async fn forward(
     peer: SocketAddr,
     tunnels: &mpsc::Sender<Tunnel>,
     cancellation: &CancellationToken,
+    account: Option<Session>,
 ) -> Response<Body> {
     let connect = request.method() == Method::CONNECT;
     let Ok(destination) = destination(request.uri(), connect) else {
@@ -134,7 +181,7 @@ async fn forward(
     };
     if connect {
         return if tunnels
-            .try_send((hyper::upgrade::on(&mut request), remote))
+            .try_send((hyper::upgrade::on(&mut request), remote, account))
             .is_ok()
         {
             response(StatusCode::OK)
@@ -165,6 +212,13 @@ async fn forward(
         .headers_mut()
         .insert(header::CONNECTION, http::HeaderValue::from_static("close"));
 
+    let (remote, account) = match account {
+        Some(account) if account.rate().is_some() => (
+            limited_upstream(remote, account, shared, cancellation.clone()),
+            None,
+        ),
+        account => (remote, account),
+    };
     let (mut sender, connection) =
         match hyper::client::conn::http1::handshake(TokioIo::new(remote)).await {
             Ok(value) => value,
@@ -172,6 +226,7 @@ async fn forward(
         };
     let cancellation = cancellation.clone();
     tokio::spawn(async move {
+        let _account = account;
         tokio::select! {
             _ = cancellation.cancelled() => {},
             result = connection => {
@@ -193,6 +248,24 @@ async fn forward(
         Ok(_) => response(StatusCode::BAD_GATEWAY),
         Err(_) => response(StatusCode::GATEWAY_TIMEOUT),
     }
+}
+
+fn limited_upstream(
+    mut remote: Stream,
+    account: Session,
+    shared: &Shared,
+    cancellation: CancellationToken,
+) -> Stream {
+    let (local, mut stream) = tokio::io::duplex(8192);
+    let budget = shared.budget.clone();
+    let idle = shared.idle;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = cancellation.cancelled() => {}
+            _ = relay::relay(&mut stream, &mut *remote, &budget, idle, account.rate(), |flow, size| account.count(flow, size)) => {}
+        }
+    });
+    Box::new(local)
 }
 
 fn destination(uri: &Uri, connect: bool) -> Result<Destination> {

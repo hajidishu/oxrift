@@ -61,7 +61,7 @@ pub(super) async fn serve(
                             };
                             drop(handshake);
                             let Ok(Ok(stream)) = stream else { return; };
-                            if let Err(error) = connection(node, shared, stream, peer, cancellation, permit, || {}).await {
+                            if let Err(error) = connection(node, shared, stream, peer.into(), cancellation, permit, || {}).await {
                                     log::debug!("mKCP connection from {peer}: {error:#}");
                                 }
                         });

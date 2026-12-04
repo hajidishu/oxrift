@@ -56,7 +56,7 @@ pub(super) async fn serve(
                                             authenticate();
                                         }
                                     };
-                                    if let Err(error) = connection(node, shared.clone(), stream.stream, peer, cancellation, permit, on_auth).await {
+                                    if let Err(error) = connection(node, shared.clone(), stream.stream, peer.into(), cancellation, permit, on_auth).await {
                                         log::debug!("QUIC stream from {peer}: {error:#}");
                                     }
                                 });

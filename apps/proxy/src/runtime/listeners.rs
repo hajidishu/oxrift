@@ -11,7 +11,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::connections::{NodeState, Shared, connection};
+use super::connections::{NodeState, Peer, Shared, connection};
 
 pub(super) enum Bound {
     Tcp(TcpListener),
@@ -234,6 +234,9 @@ async fn serve_tcp(
                         carriers.spawn(async move {
                             let node = states.borrow().clone();
                             let Some(ingress) = &node.ingress else { return; };
+                            let local = (node.protocol == proxy_config::Protocol::Socks5)
+                                .then(|| socket.local_addr().ok())
+                                .flatten();
                             let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
                             match accepted {
                                 Ok(Ok(Incoming::One(stream))) if node.mieru.is_some() => {
@@ -249,7 +252,7 @@ async fn serve_tcp(
                                     }
                                 }
                                 Ok(Ok(Incoming::One(stream))) => {
-                                    if let Err(error) = connection(node, shared, stream, peer, cancellation, carrier, move || drop(handshake)).await {
+                                    if let Err(error) = connection(node, shared, stream, Peer { remote: peer, local }, cancellation, carrier, move || drop(handshake)).await {
                                         log::debug!("connection from {peer}: {error:#}");
                                     }
                                 }
@@ -296,7 +299,7 @@ async fn serve_tcp(
                                                             authenticate();
                                                         }
                                                     };
-                                                    if let Err(error) = connection(node, shared, stream.stream, peer, cancellation, permit, on_auth).await {
+                                                    if let Err(error) = connection(node, shared, stream.stream, Peer { remote: peer, local }, cancellation, permit, on_auth).await {
                                                         log::debug!("connection from {peer}: {error:#}");
                                                     }
                                                 });

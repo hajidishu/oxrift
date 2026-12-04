@@ -438,6 +438,7 @@ async fn apply(
         multiplex: Default::default(),
         xudp: Default::default(),
         udp_over_tcp: false,
+        credentials: None,
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     };
     if let Some(current) = running.as_mut().filter(|current| {

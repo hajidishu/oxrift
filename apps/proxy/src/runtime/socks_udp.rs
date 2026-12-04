@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io::Cursor,
-    net::{IpAddr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use proxy_core::{
     Stream,
     protocol::{
@@ -17,6 +17,8 @@ use proxy_core::{
         datagram::{DatagramBuffer, DatagramLink, receive_from},
         socks5,
     },
+    relay::Flow,
+    users::Session,
 };
 use tokio::{
     io::AsyncReadExt,
@@ -27,7 +29,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::connections::{NodeState, Shared};
+use super::connections::{NodeState, Peer, Shared};
 
 static NEXT_ASSOCIATION: AtomicU64 = AtomicU64::new(0);
 
@@ -38,16 +40,27 @@ struct Packet {
 
 pub(super) async fn serve(
     mut control: Stream,
-    client: IpAddr,
+    peer: Peer,
     node: Arc<NodeState>,
     shared: Arc<Shared>,
     cancellation: CancellationToken,
+    account: Option<Arc<Session>>,
 ) -> Result<()> {
-    let listen = if client.is_ipv4() {
-        "127.0.0.1:0"
+    let client = peer.remote.ip().to_canonical();
+    let mut listen = if client.is_loopback() {
+        if client.is_ipv4() {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0))
+        } else {
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 0))
+        }
     } else {
-        "[::1]:0"
+        peer.local
+            .context("missing local address for SOCKS5 UDP relay")?
     };
+    listen.set_port(0);
+    if listen.is_ipv6() && listen.ip().to_canonical().is_ipv4() {
+        listen = SocketAddr::new(listen.ip().to_canonical(), 0);
+    }
     let socket = Arc::new(UdpSocket::bind(listen).await?);
     let association = NEXT_ASSOCIATION.fetch_add(1, Ordering::Relaxed);
     socks5::respond_at(&mut control, 0, socket.local_addr()?).await?;
@@ -72,7 +85,7 @@ pub(super) async fn serve(
             }
             packet = receive_from(&socket) => packet?,
         };
-        if peer.ip() != client
+        if peer.ip().to_canonical() != client
             || client_endpoint.is_some_and(|endpoint| endpoint != peer)
             || data.get(..3) != Some(&[0, 0, 0])
         {
@@ -111,6 +124,7 @@ pub(super) async fn serve(
         let node = node.clone();
         let shutdown = shutdown.clone();
         let duration = shared.connect;
+        let account = account.clone();
         jobs.spawn(async move {
             let _permit = permit;
             let link = tokio::select! {
@@ -118,7 +132,7 @@ pub(super) async fn serve(
                 link = timeout(duration, node.router.udp_for_association(&node.name, peer, &destination, Some(association))) => link,
             };
             if let Ok(Ok(link)) = link {
-                let _ = forward(server, peer, destination, link, receive, shutdown).await;
+                let _ = forward(server, peer, destination, link, receive, shutdown, account).await;
             }
         });
     }
@@ -134,6 +148,7 @@ async fn forward(
     mut link: DatagramLink,
     mut packets: mpsc::Receiver<Packet>,
     shutdown: CancellationToken,
+    account: Option<Arc<Session>>,
 ) -> Result<()> {
     let mut header = vec![0, 0, 0];
     destination.write_socks(&mut header);
@@ -145,15 +160,33 @@ async fn forward(
             _ = &mut idle => return Ok(()),
             packet = packets.recv() => {
                 let Some(packet) = packet else { return Ok(()); };
+                if let Some(rate) = account.as_deref().and_then(Session::rate) {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return Ok(()),
+                        _ = rate.wait(packet.data.len()) => {}
+                    }
+                }
                 link.send(&destination, &packet.data).await?;
+                if let Some(account) = &account {
+                    account.count(Flow::Upload, packet.data.len());
+                }
             }
             packet = link.receive() => {
                 let packet = packet?;
+                if let Some(rate) = account.as_deref().and_then(Session::rate) {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return Ok(()),
+                        _ = rate.wait(packet.len()) => {}
+                    }
+                }
                 let mut output = DatagramBuffer::new(header.len() + packet.len());
                 let (prefix, payload) = output.split_at_mut(header.len());
                 prefix.copy_from_slice(&header);
                 payload.copy_from_slice(&packet);
                 socket.send_to(&output, peer).await?;
+                if let Some(account) = &account {
+                    account.count(Flow::Download, packet.len());
+                }
             }
         }
         idle.as_mut()
