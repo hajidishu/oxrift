@@ -163,4 +163,9 @@ jobs:
             gh release create "$TAG" --verify-tag --draft --title "Oxrift $TAG" --generate-notes
           fi
           gh release upload "$TAG" dist/* --clobber
-          gh release edit "$TAG" --draft=false
+          notes=".github/release-notes/$TAG.md"
+          if [[ -f "$notes" ]]; then
+            gh release edit "$TAG" --notes-file "$notes" --draft=false
+          else
+            gh release edit "$TAG" --draft=false
+          fi
