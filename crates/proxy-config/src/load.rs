@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     Config, Fingerprint, Inbound, Outbound, ProxyConfig, RemoteConfig, Routing, SecretReference,
-    SecretValue, Security, Selector, Transport,
+    SecretValue, Security, Selector, Transport, XboardMode,
 };
 
 pub fn load(path: &Path) -> Result<Config> {
@@ -46,9 +46,9 @@ pub fn load(path: &Path) -> Result<Config> {
         }
     }
     for (name, remote) in &config.remote_configs {
-        match remote {
+        let field = format!("remote_configs.{name}");
+        let max_user_staleness = match remote {
             RemoteConfig::V2node(panel) => {
-                let field = format!("remote_configs.{name}");
                 let mut ids = HashSet::new();
                 ensure!(!panel.node_ids.is_empty(), "{field}.node_ids is empty");
                 for &id in &panel.node_ids {
@@ -57,10 +57,22 @@ pub fn load(path: &Path) -> Result<Config> {
                         "invalid or duplicate ID in {field}.node_ids"
                     );
                 }
-                if let Some(value) = &panel.max_user_staleness {
-                    parse_duration(value).with_context(|| format!("{field}.max_user_staleness"))?;
-                }
+                &panel.max_user_staleness
             }
+            RemoteConfig::Xbnode(XboardMode::Machine(panel)) => {
+                ensure!(panel.machine_id > 0, "{field}.machine_id must be positive");
+                for id in panel.tls_certificates.keys() {
+                    ensure!(
+                        id.parse::<u64>()
+                            .is_ok_and(|value| value > 0 && value.to_string() == *id),
+                        "{field}.tls_certificates keys must be positive node IDs"
+                    );
+                }
+                &panel.max_user_staleness
+            }
+        };
+        if let Some(value) = max_user_staleness {
+            parse_duration(value).with_context(|| format!("{field}.max_user_staleness"))?;
         }
     }
     Ok(config)

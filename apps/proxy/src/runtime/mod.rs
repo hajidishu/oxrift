@@ -30,8 +30,7 @@ mod xudp;
 use std::{collections::HashMap, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use panel_adapters::V2Node;
-use proxy_config::{Config, RemoteConfig};
+use proxy_config::Config;
 use proxy_core::relay::BufferBudget;
 use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
@@ -41,7 +40,7 @@ use self::connections::Shared;
 pub struct Prepared {
     shared: Arc<Shared>,
     local: Vec<local::Prepared>,
-    panels: Vec<managed::Binding>,
+    panels: managed::Sources,
     system_proxy: Option<SocketAddr>,
     tun: Option<tun::Selected>,
     #[cfg(target_os = "linux")]
@@ -108,40 +107,7 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
     let proxy = control_egress
         .as_ref()
         .map(control_egress::ControlEgress::proxy);
-    let mut panels = Vec::new();
-    for (name, remote) in config.remote_configs {
-        match remote {
-            RemoteConfig::V2node(binding) => {
-                let field = format!("remote_configs.{name}");
-                let token = binding
-                    .token
-                    .read(base)
-                    .with_context(|| format!("{field}.token"))?;
-                let panel = Arc::new(
-                    V2Node::new(&binding.url, token, proxy.clone())
-                        .with_context(|| format!("{field}.url"))?,
-                );
-                let max_staleness =
-                    duration(&binding.max_user_staleness, Duration::from_secs(30 * 60))?;
-                let origin = panel.origin();
-                for id in binding.node_ids {
-                    let name = format!("v2node/{name}/{id}");
-                    let geo_cache =
-                        config_source::cache_directory(path, "geodata", "remote", &name);
-                    panels.push(managed::Binding {
-                        traffic_cache: managed::traffic_cache(path, &name, &origin),
-                        certificate_dir: managed::certificate_directory(path, &name, &origin),
-                        name,
-                        geo_cache,
-                        proxy: proxy.clone(),
-                        adapter: panel.clone(),
-                        id,
-                        max_staleness,
-                    });
-                }
-            }
-        }
-    }
+    let panels = managed::Sources::prepare(config.remote_configs, path, proxy.clone())?;
     let mut local = Vec::new();
     for (name, file, settings) in local_configs {
         local.push(
@@ -376,9 +342,7 @@ pub async fn run(prepared: Prepared) -> Result<()> {
             shared.shutdown.child_token(),
         )));
     }
-    for binding in prepared.panels {
-        tasks.push(tokio::spawn(managed::run(binding, shared.clone())));
-    }
+    tasks.extend(prepared.panels.start(&shared));
     for (data, refresh) in refreshes {
         tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
     }

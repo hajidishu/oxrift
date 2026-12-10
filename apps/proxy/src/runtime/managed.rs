@@ -1,6 +1,10 @@
 mod certificates;
 mod policy;
 mod reporting;
+mod sources;
+mod xbnode;
+
+pub(super) use sources::Sources;
 
 use std::{
     borrow::Cow,
@@ -89,7 +93,12 @@ struct Accounts {
     password_overrides: Arc<HashMap<Uuid, String>>,
 }
 
-pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
+async fn run(
+    binding: Binding,
+    shared: Arc<Shared>,
+    stop: CancellationToken,
+    refresh: Option<Arc<tokio::sync::Notify>>,
+) {
     let users = Arc::new(Users::managed());
     let mut accounts = Accounts {
         users: users.clone(),
@@ -108,7 +117,7 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
     let mut pull_interval = Duration::from_secs(5);
     loop {
         let update = tokio::select! {
-            _ = shared.shutdown.cancelled() => break,
+            _ = stop.cancelled() => break,
             result = sync(&binding, &shared, &mut accounts, &last_sync, &mut state) => result
         };
         state.geodata.release_unused();
@@ -128,8 +137,15 @@ pub(super) async fn run(binding: Binding, shared: Arc<Shared>) {
             Err(error) => log::warn!("{}: {error:#}", binding.name),
         }
         tokio::select! {
-            _ = shared.shutdown.cancelled() => break,
-            _ = sleep(pull_interval) => {}
+            _ = stop.cancelled() => break,
+            _ = sleep(pull_interval) => {},
+            _ = async {
+                if let Some(refresh) = &refresh {
+                    refresh.notified().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
         }
     }
 

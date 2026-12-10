@@ -52,6 +52,7 @@ pub struct TunSelection {
 #[serde(tag = "interface", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RemoteConfig {
     V2node(PanelBinding),
+    Xbnode(XboardMode),
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -95,6 +96,30 @@ pub struct PanelBinding {
     pub token: SecretValue,
     pub node_ids: Vec<u64>,
     pub max_user_staleness: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XboardBinding {
+    pub url: String,
+    pub machine_id: u64,
+    pub token: SecretValue,
+    pub max_user_staleness: Option<String>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub tls_certificates: BTreeMap<String, XboardCertificate>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum XboardMode {
+    Machine(XboardBinding),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XboardCertificate {
+    pub certificate_file: PathBuf,
+    pub private_key_file: PathBuf,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

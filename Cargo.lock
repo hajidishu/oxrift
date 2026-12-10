@@ -1808,6 +1808,7 @@ name = "panel-adapters"
 version = "0.0.3"
 dependencies = [
  "anyhow",
+ "futures-util",
  "proxy-config",
  "proxy-core",
  "reqwest",
@@ -1815,6 +1816,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "uuid",
 ]
 

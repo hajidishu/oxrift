@@ -42,6 +42,7 @@ export default defineConfig({
           { text: '系统代理', link: '/system-proxy' },
           { text: '推荐配置示例', link: '/configuration-example' },
           { text: 'V2Node 面板接入', link: '/panels/v2node' },
+          { text: 'Xboard 机器模式', link: '/panels/xbnode' },
         ],
       },
       {

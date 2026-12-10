@@ -1,4 +1,8 @@
+mod http;
+mod node;
+mod users;
 mod v2node;
+mod xbnode;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -17,6 +21,7 @@ use proxy_core::users::UserSpec;
 use uuid::Uuid;
 
 pub use v2node::V2Node;
+pub use xbnode::{MachineNodes, MachineStatus, Usage, Xboard, XboardEvent};
 
 pub enum Update<T> {
     Unchanged,

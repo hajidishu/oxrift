@@ -41,6 +41,14 @@ remote_configs:
     token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
     node_ids: [12, 13]
     max_user_staleness: "30m"  # 可选，旧用户名单可用时长
+  xboard_hk:  # “xboard_hk”为可自定义的连接名
+    interface: xbnode
+    mode: machine
+    url: https://xboard.example.com
+    machine_id: 7
+    token: "填入 Xboard 的机器 Token"
+    # max_user_staleness: "30m"
+    # tls_certificates: {}  # 按 Xboard 节点 ID 配置本地证书
 ```
 
 | 字段 | 说明 |
@@ -60,10 +68,13 @@ remote_configs:
 | `tun.config`、`tun.inbound` | 启用时必填，分别引用本地实例和其中的 TUN 入站。 |
 | `tun.wintun_dll` | 可选，Windows DLL 路径。省略时使用 `oxrift.exe` 同目录下的 `wintun.dll`。 |
 | `remote_configs` | 可选，键为自定义连接名，每项填写接口和连接参数。 |
-| `remote_configs.<连接名>.interface` | 必填，接口标识。`v2node` 的配置见 [V2Node](panels/v2node.md)。 |
-| `remote_configs.<连接名>.url` | V2Node 面板的 HTTPS 基础地址。 |
-| `remote_configs.<连接名>.token` | V2Node 节点通讯密钥。 |
-| `remote_configs.<连接名>.node_ids` | 此面板分配给本机的节点 ID 列表。 |
+| `remote_configs.<连接名>.interface` | 必填，接口标识。`v2node` 和 `xbnode` 的配置见 [V2Node](panels/v2node.md) 和 [Xboard 机器模式](panels/xbnode.md)。 |
+| `remote_configs.<连接名>.url` | 面板的 HTTPS 基础地址。 |
+| `remote_configs.<连接名>.token` | V2Node 节点通讯密钥或 Xboard 机器 Token。 |
+| `remote_configs.<连接名>.node_ids` | V2Node 分配给本机的节点 ID 列表。 |
+| `remote_configs.<连接名>.mode` | Xboard 必填，填 `machine`。 |
+| `remote_configs.<连接名>.machine_id` | Xboard 服务器管理里的机器 ID，节点由面板分配。 |
+| `remote_configs.<连接名>.tls_certificates` | Xboard 可选，键是节点 ID，配置本机证书和私钥路径。见 [Xboard 机器模式](panels/xbnode.md#协议与-tls)。 |
 | `remote_configs.<连接名>.max_user_staleness` | 可选，面板同步中断后，旧用户列表还能用于接受新连接的最长时间。 |
 
 `config_files` 和 `remote_configs` 可以分别填写，也可以同时使用。两项均省略或为空时，Oxrift 记录一条 WARN 并继续运行。每张表内的名称须唯一。
