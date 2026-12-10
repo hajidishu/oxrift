@@ -127,7 +127,12 @@ pub(super) async fn serve(
     )
     .await??;
     drop(handshake);
-    let account = Arc::new(initial.users.connect_exact(accepted.user, peer.ip())?);
+    let account = Arc::new(
+        initial
+            .users
+            .connect_managed(accepted.user, peer.ip(), true)
+            .await?,
+    );
     let (incoming, mut streams) = mpsc::channel(16);
     let carrier = accepted.serve(incoming, shared.idle);
     tokio::pin!(carrier);
@@ -192,12 +197,17 @@ pub(super) async fn serve_udp(
                 let node = states.borrow().clone();
                 if !node.fresh() { continue; }
                 let Ok(permit) = shared.permits.clone().try_acquire_owned() else { continue; };
-                let Ok(user) = node.users.connect_exact(accepted.user, accepted.peer.ip()) else { continue; };
-                let user = Arc::new(user);
                 let shared = shared.clone();
                 let cancellation = cancellation.clone();
                 jobs.spawn(async move {
                     let _permit = permit;
+                    let user = tokio::select! {
+                        _ = cancellation.cancelled() => return,
+                        session = node.users.connect_managed(accepted.user, accepted.peer.ip(), true) => {
+                            let Ok(session) = session else { return; };
+                            Arc::new(session)
+                        }
+                    };
                     tokio::select! {
                         _ = cancellation.cancelled() => {}
                         _ = user.cancel().cancelled() => {}

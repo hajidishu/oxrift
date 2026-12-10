@@ -134,11 +134,11 @@ async fn authenticate(connection: &Connection, node: &NodeState) -> Result<Authe
         Authentication::Hysteria2 { managed, bandwidth } => {
             let (http, user) = hysteria2::server_auth(connection, *bandwidth, |password| {
                 let id = if *managed {
-                    password.parse().ok()?
+                    password.parse().ok()
                 } else {
-                    password_id(password)
+                    Some(password_id(password))
                 };
-                node.users.connect_exact(id, ip).ok()
+                async move { node.users.connect_managed(id?, ip, true).await.ok() }
             })
             .await?;
             (Wire::Hysteria2, user, Some(http))
@@ -158,7 +158,7 @@ async fn authenticate(connection: &Connection, node: &NodeState) -> Result<Authe
                             token,
                         )?;
                     }
-                    let session = node.users.connect_exact(uuid, ip)?;
+                    let session = node.users.connect_managed(uuid, ip, true).await?;
                     break (Wire::Tuic, session, None);
                 }
                 command if pending.len() < MAX_PENDING_AUTH_DATAGRAMS => pending.push_back(command),

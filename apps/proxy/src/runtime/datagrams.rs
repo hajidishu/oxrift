@@ -153,13 +153,6 @@ pub async fn serve(
         let Ok(connection) = shared.permits.clone().try_acquire_owned() else {
             continue;
         };
-        let Ok(session) = packet
-            .user
-            .map(|id| node.users.connect_exact(id, packet.peer.ip()))
-            .transpose()
-        else {
-            continue;
-        };
         let (sender, receiver) = mpsc::channel(4);
         if sender.try_send(payload).is_err() {
             continue;
@@ -172,8 +165,19 @@ pub async fn serve(
         let timeout = shared.connect;
         let router = node.router.clone();
         let inbound = node.name.clone();
+        let users = node.users.clone();
         jobs.spawn(async move {
             let _connection = connection;
+            let session = match packet.user {
+                Some(id) => tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    result = users.connect_managed(id, packet.peer.ip(), true) => {
+                        let Ok(session) = result else { return; };
+                        Some(session)
+                    }
+                },
+                None => None,
+            };
             let result = async {
                 let link = tokio::time::timeout(
                     timeout,

@@ -240,7 +240,11 @@ pub(super) async fn connection(
                 .context("VMess listener was not configured")?;
             let (request, command) =
                 timeout(shared.handshake, server.request(&mut stream)).await??;
-            let account = Arc::new(node.users.connect_exact(request.user, peer.ip())?);
+            let account = Arc::new(
+                node.users
+                    .connect_managed(request.user, peer.ip(), true)
+                    .await?,
+            );
             authenticated();
             let forward = async {
                 match command {
@@ -336,7 +340,7 @@ pub(super) async fn connection(
                 trojan::read_request(&mut stream, passwords),
             )
             .await??;
-            let account = Arc::new(node.users.connect_exact(user, peer.ip())?);
+            let account = Arc::new(node.users.connect_managed(user, peer.ip(), true).await?);
             authenticated();
             let forward = async {
                 match request {
@@ -387,7 +391,10 @@ pub(super) async fn connection(
                 Ok::<_, anyhow::Error>((stream, request))
             })
             .await??;
-            let session = node.users.connect(request.user, peer.ip())?;
+            let session = node
+                .users
+                .connect_managed(request.user, peer.ip(), false)
+                .await?;
             let flow = node.vless_flow.or(session.vless_flow());
             ensure!(
                 request.flow.is_none() || request.flow == flow,
@@ -491,9 +498,10 @@ pub(super) async fn connection(
                 .ok_or_else(|| anyhow::anyhow!("Shadowsocks listener was not configured"))?;
             let (mut stream, destination, uid) =
                 timeout(shared.handshake, server.accept(stream, peer.ip())).await??;
-            let session = uid
-                .map(|id| node.users.connect_exact(id, peer.ip()))
-                .transpose()?;
+            let session = match uid {
+                Some(id) => Some(node.users.connect_managed(id, peer.ip(), true).await?),
+                None => None,
+            };
             authenticated();
             if let Some(version) = uot::version(&destination) {
                 ensure!(

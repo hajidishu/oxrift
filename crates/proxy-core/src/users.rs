@@ -2,7 +2,9 @@ mod reporting;
 
 use std::{
     collections::{HashMap, hash_map::Entry},
+    future::Future,
     net::IpAddr,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -27,11 +29,16 @@ pub struct UserSpec {
     pub device_limit: usize,
 }
 
+pub trait DeviceAdmission: Send + Sync {
+    fn admit(&self, uid: u64, ip: IpAddr) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
+}
+
 #[derive(Default)]
 pub struct Users {
     active: ArcSwap<HashMap<Uuid, Arc<User>>>,
     refresh: Mutex<()>,
     reports: Option<Arc<Reports>>,
+    admission: Option<Arc<dyn DeviceAdmission>>,
 }
 
 pub struct User {
@@ -55,6 +62,11 @@ impl Users {
             reports: Some(Arc::default()),
             ..Self::default()
         }
+    }
+
+    pub fn with_device_admission(mut self, admission: Option<Arc<dyn DeviceAdmission>>) -> Self {
+        self.admission = admission;
+        self
     }
 
     pub fn replace(&self, specs: Vec<UserSpec>) -> Result<()> {
@@ -92,14 +104,30 @@ impl Users {
         self.connect_with_key(uuid, ip, true)
     }
 
+    pub async fn connect_managed(&self, uuid: Uuid, ip: IpAddr, exact: bool) -> Result<Session> {
+        let user = self.find(uuid, exact)?;
+        if user.spec.device_limit > 0
+            && let Some(admission) = &self.admission
+        {
+            admission.admit(user.spec.uid, ip.to_canonical()).await?;
+        }
+        self.open(user, ip)
+    }
+
     fn connect_with_key(&self, uuid: Uuid, ip: IpAddr, exact: bool) -> Result<Session> {
-        let user = self
-            .active
+        self.open(self.find(uuid, exact)?, ip)
+    }
+
+    fn find(&self, uuid: Uuid, exact: bool) -> Result<Arc<User>> {
+        self.active
             .load()
             .get(&user_key(uuid))
             .filter(|user| !exact || user.spec.uuid == uuid)
             .cloned()
-            .context("unknown user")?;
+            .context("unknown user")
+    }
+
+    fn open(&self, user: Arc<User>, ip: IpAddr) -> Result<Session> {
         ensure!(!user.removed.is_cancelled(), "user removed");
         let cap = user.spec.device_limit;
         if cap != 0 || self.reports.is_some() {
