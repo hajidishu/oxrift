@@ -72,7 +72,7 @@ pub(crate) struct BaseConfig {
     pub pull_interval: u64,
     pub push_interval: u64,
     #[serde(default)]
-    node_report_min_traffic: u64,
+    pub(crate) node_report_min_traffic: u64,
 }
 
 fn decode_anytls_padding(value: Value) -> Result<Option<String>> {

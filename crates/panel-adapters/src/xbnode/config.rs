@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use proxy_config::{
-    MultiplexInbound, MultiplexProtocol, XboardCertificate, vless_encryption::EncryptionProfile,
+    MultiplexInbound, MultiplexProtocol, PanelCertificateFiles, vless_encryption::EncryptionProfile,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -71,7 +71,7 @@ struct Brutal {
 }
 
 impl NodeResponse {
-    pub(super) async fn decode(mut self, local: Option<&XboardCertificate>) -> Result<Node> {
+    pub(super) async fn decode(mut self, local: Option<&PanelCertificateFiles>) -> Result<Node> {
         for (name, rules) in [
             ("routes", &self.routes),
             ("custom_routes", &self.custom_routes),
@@ -231,7 +231,7 @@ impl NodeResponse {
         Ok(())
     }
 
-    async fn certificate(&self, local: Option<&XboardCertificate>) -> Result<TlsIdentity> {
+    async fn certificate(&self, local: Option<&PanelCertificateFiles>) -> Result<TlsIdentity> {
         if let Some(files) = local {
             let certificate = tokio::fs::read_to_string(&files.certificate_file)
                 .await

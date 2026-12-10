@@ -6,13 +6,15 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use panel_adapters::{Panel, V2Node, Xboard};
+use panel_adapters::{Panel, V2Node, Xboard, ppanel::Ppanel};
 use proxy_config::{RemoteConfig, XboardMode};
 use tokio::task::JoinHandle;
 
 use super::{
     super::{config_source, connections::Shared},
-    Binding, certificate_directory, traffic_cache,
+    Binding, certificate_directory,
+    ppanel::Server,
+    traffic_cache,
     xbnode::Machine,
 };
 
@@ -20,6 +22,7 @@ use super::{
 pub(crate) struct Sources {
     nodes: Vec<Binding>,
     machines: Vec<Machine>,
+    ppanel_servers: Vec<Server>,
 }
 
 pub(super) struct NodeSource {
@@ -51,7 +54,11 @@ impl NodeSource {
     }
 
     pub(super) fn binding(&self, id: u64, adapter: Arc<dyn Panel>) -> Binding {
-        let name = format!("{}/{id}", self.name);
+        self.scoped_binding(&id.to_string(), id, adapter)
+    }
+
+    pub(super) fn scoped_binding(&self, scope: &str, id: u64, adapter: Arc<dyn Panel>) -> Binding {
+        let name = format!("{}/{scope}", self.name);
         Binding {
             traffic_cache: traffic_cache(&self.config, &name, &self.url),
             certificate_dir: certificate_directory(&self.config, &name, &self.url),
@@ -61,7 +68,17 @@ impl NodeSource {
             adapter,
             id,
             max_staleness: self.max_staleness,
+            admission: None,
+            applied: None,
         }
+    }
+
+    pub(super) fn state_directory(&self, category: &str) -> PathBuf {
+        super::node_directory(&self.config, &self.name, &self.url, category)
+    }
+
+    pub(super) fn certificate_directory(&self, slot: &str) -> PathBuf {
+        certificate_directory(&self.config, &format!("{}/{slot}", self.name), &self.url)
     }
 
     pub(super) fn config_path(&self) -> &Path {
@@ -81,6 +98,7 @@ impl Sources {
     ) -> Result<Self> {
         let mut sources = Self::default();
         let mut machines = HashSet::new();
+        let mut ppanel_servers = HashSet::new();
         let directory = path.parent().unwrap_or_else(|| Path::new("."));
         for (name, binding) in bindings {
             let field = format!("remote_configs.{name}");
@@ -104,6 +122,42 @@ impl Sources {
                     .with_context(|| format!("{field}.max_user_staleness"))?;
                     for id in binding.node_ids {
                         sources.nodes.push(source.binding(id, panel.clone()));
+                    }
+                }
+                RemoteConfig::Ppanel(mut binding) => {
+                    let secret = binding
+                        .secret_key
+                        .read(directory)
+                        .with_context(|| format!("{field}.secret_key"))?;
+                    for files in binding.tls_certificates.values_mut() {
+                        files.certificate_file = directory.join(&files.certificate_file);
+                        files.private_key_file = directory.join(&files.private_key_file);
+                    }
+                    let panel = Arc::new(
+                        Ppanel::new(
+                            &binding.url,
+                            secret,
+                            proxy.clone(),
+                            binding.tls_certificates,
+                        )
+                        .with_context(|| format!("{field}.url"))?,
+                    );
+                    for id in binding.server_ids {
+                        ensure!(
+                            ppanel_servers.insert((panel.url().to_owned(), id)),
+                            "{field} duplicates a PPanel server binding"
+                        );
+                        let source = NodeSource::new(
+                            path,
+                            format!("ppanel/{name}/{id}"),
+                            panel.url().to_owned(),
+                            proxy.clone(),
+                            binding.max_user_staleness.as_deref(),
+                        )
+                        .with_context(|| format!("{field}.max_user_staleness"))?;
+                        sources
+                            .ppanel_servers
+                            .push(Server::new(panel.clone(), source, id));
                     }
                 }
                 RemoteConfig::Xbnode(XboardMode::Machine(mut binding)) => {
@@ -147,11 +201,12 @@ impl Sources {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.machines.is_empty()
+        self.nodes.is_empty() && self.machines.is_empty() && self.ppanel_servers.is_empty()
     }
 
     pub(crate) fn start(self, shared: &Arc<Shared>) -> Vec<JoinHandle<()>> {
-        let mut tasks = Vec::with_capacity(self.nodes.len() + self.machines.len());
+        let mut tasks =
+            Vec::with_capacity(self.nodes.len() + self.machines.len() + self.ppanel_servers.len());
         for binding in self.nodes {
             tasks.push(tokio::spawn(super::run(
                 binding,
@@ -162,6 +217,9 @@ impl Sources {
         }
         for machine in self.machines {
             tasks.push(tokio::spawn(machine.run(shared.clone())));
+        }
+        for server in self.ppanel_servers {
+            tasks.push(tokio::spawn(server.run(shared.clone())));
         }
         tasks
     }

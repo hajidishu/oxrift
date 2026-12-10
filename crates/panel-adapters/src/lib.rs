@@ -1,5 +1,6 @@
 mod http;
 mod node;
+pub mod ppanel;
 mod users;
 mod v2node;
 mod xbnode;
@@ -122,5 +123,16 @@ pub trait Panel: Send + Sync {
         id: u64,
         data: &'a BTreeMap<u64, [u64; 2]>,
     ) -> PanelFuture<'a, (), TrafficError>;
+    fn traffic_limits(&self) -> Option<(usize, u64)> {
+        None
+    }
+
+    fn spool_traffic<'a>(
+        &'a self,
+        _data: &'a BTreeMap<u64, [u64; 2]>,
+    ) -> Option<PanelFuture<'a, ()>> {
+        None
+    }
+
     fn online<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()>;
 }

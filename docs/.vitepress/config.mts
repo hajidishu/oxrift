@@ -43,6 +43,7 @@ export default defineConfig({
           { text: '推荐配置示例', link: '/configuration-example' },
           { text: 'V2Node 面板接入', link: '/panels/v2node' },
           { text: 'Xboard 机器模式', link: '/panels/xbnode' },
+          { text: 'PPanel 接入', link: '/panels/ppanel' },
         ],
       },
       {

@@ -23,6 +23,8 @@ proxy-core = { path = "../../crates/proxy-core" }
 quinn.workspace = true
 rcgen.workspace = true
 reqwest.workspace = true
+rustls-pemfile.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
@@ -38,5 +40,4 @@ libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
 
 [target.'cfg(windows)'.dependencies]
-serde.workspace = true
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinInet", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }

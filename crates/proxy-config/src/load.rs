@@ -59,6 +59,32 @@ pub fn load(path: &Path) -> Result<Config> {
                 }
                 &panel.max_user_staleness
             }
+            RemoteConfig::Ppanel(panel) => {
+                let mut ids = HashSet::new();
+                ensure!(!panel.server_ids.is_empty(), "{field}.server_ids is empty");
+                for &id in &panel.server_ids {
+                    ensure!(
+                        id > 0 && id <= i64::MAX as u64 && ids.insert(id),
+                        "invalid or duplicate ID in {field}.server_ids"
+                    );
+                }
+                for key in panel.tls_certificates.keys() {
+                    let (server, listener) = key.split_once('/').with_context(|| {
+                        format!("{field}.tls_certificates keys require server_id/listener")
+                    })?;
+                    ensure!(
+                        server
+                            .parse::<u64>()
+                            .is_ok_and(|id| ids.contains(&id) && id.to_string() == server)
+                            && !listener.is_empty()
+                            && listener
+                                .bytes()
+                                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+                        "invalid {field}.tls_certificates key {key:?}"
+                    );
+                }
+                &panel.max_user_staleness
+            }
             RemoteConfig::Xbnode(XboardMode::Machine(panel)) => {
                 ensure!(panel.machine_id > 0, "{field}.machine_id must be positive");
                 for id in panel.tls_certificates.keys() {

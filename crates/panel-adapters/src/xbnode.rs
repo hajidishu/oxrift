@@ -10,7 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use proxy_config::XboardCertificate;
+use proxy_config::PanelCertificateFiles;
 use reqwest::{Client, Method, Proxy, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tokio::sync::Semaphore;
@@ -32,7 +32,7 @@ pub struct Xboard {
     base: Url,
     machine_id: u64,
     token: String,
-    certificates: BTreeMap<String, XboardCertificate>,
+    certificates: BTreeMap<String, PanelCertificateFiles>,
     client: Client,
     pulls: Semaphore,
 }
@@ -110,7 +110,7 @@ impl Xboard {
         url: &str,
         machine_id: u64,
         token: String,
-        certificates: BTreeMap<String, XboardCertificate>,
+        certificates: BTreeMap<String, PanelCertificateFiles>,
         proxy: Option<Proxy>,
     ) -> Result<Self> {
         let base =

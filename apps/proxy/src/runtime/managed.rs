@@ -1,7 +1,9 @@
 mod certificates;
 mod policy;
+mod ppanel;
 mod reporting;
 mod sources;
+mod system_status;
 mod xbnode;
 
 pub(super) use sources::Sources;
@@ -19,7 +21,10 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use panel_adapters::{Node, NodeProtocol, NodeSecurity, Panel, TlsIdentity, Update};
 use proxy_config::Protocol;
 use proxy_core::{
-    protocol::shadowsocks::UdpServer, routing::Router, transport::Ingress, users::Users,
+    protocol::shadowsocks::UdpServer,
+    routing::Router,
+    transport::Ingress,
+    users::{DeviceAdmission, Users},
 };
 use tokio::{sync::watch, task::JoinHandle, time::sleep};
 use tokio_util::sync::CancellationToken;
@@ -42,6 +47,14 @@ pub struct Binding {
     pub adapter: Arc<dyn Panel>,
     pub id: u64,
     pub max_staleness: Duration,
+    pub admission: Option<Arc<dyn DeviceAdmission>>,
+    pub applied: Option<Arc<Mutex<Applied>>>,
+}
+
+#[derive(Default)]
+pub(super) struct Applied {
+    ready: bool,
+    pin: Option<String>,
 }
 
 pub(super) fn traffic_cache(app: &Path, binding: &str, url: &str) -> PathBuf {
@@ -99,7 +112,7 @@ async fn run(
     stop: CancellationToken,
     refresh: Option<Arc<tokio::sync::Notify>>,
 ) {
-    let users = Arc::new(Users::managed());
+    let users = Arc::new(Users::managed().with_device_admission(binding.admission.clone()));
     let mut accounts = Accounts {
         users: users.clone(),
         ..Default::default()
@@ -276,6 +289,23 @@ async fn apply(
             Some(Cow::Owned(pem))
         }
         _ => None,
+    };
+    let pin = if binding.applied.is_some()
+        && matches!(
+            node.security,
+            NodeSecurity::Tls(TlsIdentity::SelfSigned { .. })
+        ) {
+        tls.as_ref()
+            .map(|identity| certificates::fingerprint(&identity.certificate))
+            .transpose()?
+    } else {
+        None
+    };
+    let applied = || {
+        if let Some(result) = &binding.applied {
+            *result.lock().expect("listener activation lock poisoned") =
+                Applied { ready: true, pin };
+        }
     };
     let quic = quic::panel_config(&node.protocol, tls.as_deref())?;
     let xhttp_h3 = node.transport.is_xhttp_h3();
@@ -502,6 +532,7 @@ async fn apply(
             let _ = task.await;
         }
         current.config = node;
+        applied();
         return Ok(());
     }
     let listener = listeners::Bound::bind(node.listen, &state)
@@ -527,6 +558,7 @@ async fn apply(
     }) {
         previous.cancellation.cancel();
     }
+    applied();
     Ok(())
 }
 

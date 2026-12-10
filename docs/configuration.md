@@ -49,6 +49,12 @@ remote_configs:
     token: "填入 Xboard 的机器 Token"
     # max_user_staleness: "30m"
     # tls_certificates: {}  # 按 Xboard 节点 ID 配置本地证书
+  ppanel_hk:  # “ppanel_hk”为可自定义的连接名
+    interface: ppanel
+    url: https://ppanel.example.com
+    server_ids: [3]
+    secret_key: "填入 PPanel 节点密钥"
+    # tls_certificates: {}  # 按服务器和监听配置本地证书
 ```
 
 | 字段 | 说明 |
@@ -68,13 +74,15 @@ remote_configs:
 | `tun.config`、`tun.inbound` | 启用时必填，分别引用本地实例和其中的 TUN 入站。 |
 | `tun.wintun_dll` | 可选，Windows DLL 路径。省略时使用 `oxrift.exe` 同目录下的 `wintun.dll`。 |
 | `remote_configs` | 可选，键为自定义连接名，每项填写接口和连接参数。 |
-| `remote_configs.<连接名>.interface` | 必填，接口标识。`v2node` 和 `xbnode` 的配置见 [V2Node](panels/v2node.md) 和 [Xboard 机器模式](panels/xbnode.md)。 |
+| `remote_configs.<连接名>.interface` | 必填，接口标识。接口配置见 [V2Node](panels/v2node.md)、[Xboard 机器模式](panels/xbnode.md) 和 [PPanel](panels/ppanel.md)。 |
 | `remote_configs.<连接名>.url` | 面板的 HTTPS 基础地址。 |
 | `remote_configs.<连接名>.token` | V2Node 节点通讯密钥或 Xboard 机器 Token。 |
 | `remote_configs.<连接名>.node_ids` | V2Node 分配给本机的节点 ID 列表。 |
 | `remote_configs.<连接名>.mode` | Xboard 必填，填 `machine`。 |
 | `remote_configs.<连接名>.machine_id` | Xboard 服务器管理里的机器 ID，节点由面板分配。 |
-| `remote_configs.<连接名>.tls_certificates` | Xboard 可选，键是节点 ID，配置本机证书和私钥路径。见 [Xboard 机器模式](panels/xbnode.md#协议与-tls)。 |
+| `remote_configs.<连接名>.server_ids` | PPanel 服务器 ID 列表。 |
+| `remote_configs.<连接名>.secret_key` | PPanel 节点密钥。 |
+| `remote_configs.<连接名>.tls_certificates` | 可选，配置本机证书和私钥路径。键格式见 [Xboard](panels/xbnode.md#协议与-tls) 和 [PPanel](panels/ppanel.md#支持的配置)。 |
 | `remote_configs.<连接名>.max_user_staleness` | 可选，面板同步中断后，旧用户列表还能用于接受新连接的最长时间。 |
 
 `config_files` 和 `remote_configs` 可以分别填写，也可以同时使用。两项均省略或为空时，Oxrift 记录一条 WARN 并继续运行。每张表内的名称须唯一。
