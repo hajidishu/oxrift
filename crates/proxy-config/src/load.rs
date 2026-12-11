@@ -200,6 +200,9 @@ impl ProxyConfig {
         }
         if let Some(routing) = &self.routing {
             routing.validate_outbounds(&self.outbounds)?;
+            if let Some(sniff) = &routing.sniff {
+                sniff.validate_inbounds(&self.inbounds)?;
+            }
             for (index, rule) in routing.rules.iter().enumerate() {
                 validate_inbound_names(&rule.selector, &self.inbounds)
                     .with_context(|| format!("routing.rules[{index}].match"))?;

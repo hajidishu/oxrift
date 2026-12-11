@@ -50,6 +50,7 @@ export default defineConfig({
         text: '路由与 DNS',
         items: [
           { text: '路由', link: '/routing' },
+          { text: '流量嗅探', link: '/sniff' },
           { text: 'DNS', link: '/dns' },
           { text: 'GeoSite 和 GeoIP', link: '/geodata' },
         ],

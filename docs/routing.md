@@ -19,6 +19,7 @@ routing:
 
 | 字段 | 说明 |
 | --- | --- |
+| `sniff` | 可选。[流量嗅探](sniff.md)设置，默认关闭。 |
 | `resolve_destination` | 可选，默认 `false`。开启后可[解析域名并按目标 IP 选路](#解析域名后按-ip-选路)。 |
 | `rules` | 可选，按顺序检查列表中的规则。 |
 | `rules[].match` | 必填，填写下方[匹配条件](#匹配条件)。 |
@@ -42,6 +43,7 @@ routing:
 | `source_geoip` | [GeoIP 分类](geodata.md)，匹配连接到 Oxrift 的对端 IP。 |
 | `destination_ports` | 目标端口列表。支持单个端口和闭区间，例如 `[443, "5000-5010"]`。 |
 | `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |
+| `sniffed_protocols` | [流量嗅探](sniff.md)识别的协议列表，支持 `http`、`tls`、`quic`。 |
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |
 | `inbounds` | 引用同一份代理配置的[入站名称](inbounds/README.md)。 |
 

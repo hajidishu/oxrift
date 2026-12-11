@@ -256,6 +256,17 @@ dns:
 ```yaml
 routing:
   resolve_destination: true  # 需要目标 IP 时才解析域名，默认 false
+  sniff:
+    enabled: false
+    inbounds: []  # 空列表适用所有支持嗅探的入站，也可引用 inbounds 下的 tun_in
+    mode: route_only  # 可改为 override_destination，允许使用嗅探域名拨号
+    only_missing_domain: true
+    timeout: "100ms"
+    protocols:
+      http: [80, 8080]
+      tls: [443, 8443]
+      quic: [443, 8443]
+    skip_destination_cidrs: []
   rules:
     - match:
         domains: ["ads.example.net"]
@@ -275,6 +286,7 @@ routing:
     #     destination_ports: [443, "8000-8080"]
     #     source_ports: ["1024-65535"]
     #     network: tcp  # 或 udp
+    #     sniffed_protocols: [tls, quic]  # 匹配嗅探识别出的协议
     #     inbounds: [local_http]
     #     and: [{ network: tcp }, { destination_ports: [443] }]
     #     or: [{ domains: ["one.example.org"] }, { domains: ["two.example.org"] }]
@@ -301,7 +313,7 @@ routing:
 
 | 字段 | 说明 |
 | --- | --- |
-| `routing` | `rules` 按顺序匹配，`resolve_destination` 控制目标解析，`default_outbound` 指定兜底。各匹配条件见[路由](routing.md)。 |
+| `routing` | `rules` 按顺序匹配，`resolve_destination` 控制目标解析，`default_outbound` 指定兜底。各匹配条件见[路由](routing.md)，`sniff` 的用法见[流量嗅探](sniff.md)。 |
 | `geodata` | `geosite` 和 `geoip` 选择本地文件或远程数据，`refresh_interval` 控制更新周期。见 [GeoSite 和 GeoIP](geodata.md)。 |
 | `rule_providers` | 具名的本地或远程域名规则集。`format` 填 `native_yaml`，自定义规则文件字段见[规则提供者](rule-providers.md)。 |
 

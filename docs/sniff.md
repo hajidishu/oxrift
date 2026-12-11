@@ -1,0 +1,44 @@
+# 流量嗅探
+
+嗅探从 HTTP 请求或 TLS、QUIC 握手中提取目标域名，供路由规则使用。将 `sniff` 写在本地代理配置的 `routing` 下面。TUN、Linux REDIRECT 和 TPROXY 支持嗅探。
+
+```yaml
+routing:
+  sniff:
+    enabled: true
+    inbounds: [tun_in]  # 引用 inbounds 中自定义的入站名 tun_in
+    mode: route_only
+    only_missing_domain: true
+    timeout: "100ms"
+    protocols:
+      http: [80, 8080]
+      tls: [443, 8443]
+      quic: [443, 8443]
+    skip_destination_cidrs: ["192.168.0.0/16"]
+
+  rules:
+    - match:
+        domain_suffixes: ["example.com"]
+        sniffed_protocols: [tls, quic]  # 可选，限制为成功识别出的协议
+      outbound: proxy  # 引用 outbounds 中自定义的代理出站名 proxy
+
+  default_outbound: direct  # 引用 outbounds 中自定义的直连出站名 direct
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `enabled` | 可选，默认 `false`。 |
+| `inbounds` | 可选。引用同一配置的入站名。省略或填空列表时，对所有支持嗅探的入站生效。 |
+| `mode` | 可选，默认 `route_only`。需要使用嗅探域名拨号时填 `override_destination`。 |
+| `only_missing_domain` | 可选，默认 `true`。入站已有域名或 TUN 已通过 Fake-IP 恢复域名时跳过嗅探。 |
+| `timeout` | 可选，默认 `"100ms"`，最长 `"5s"`。这是一次嗅探的总等待时间。 |
+| `protocols` | 可选，省略时使用示例中的三组端口。显式填写时只启用列出的协议。键固定为 `http`、`tls`、`quic`，各项填写目标端口或端口范围。 |
+| `skip_destination_cidrs` | 可选。原始目标 IP 命中任一网段时跳过嗅探，默认空。单个 IPv4 用 `/32`，单个 IPv6 用 `/128`。 |
+
+`http` 从 HTTP/1.x 请求读取域名，`tls` 读取 TCP 上的 TLS ClientHello，`quic` 读取 QUIC v1/v2 Initial 中的 ClientHello。REDIRECT 只接收 TCP。客户端启用 ECH 时，嗅探可能只看到外层名称。带 ECH 扩展的握手保留原拨号目标，包括携带 GREASE ECH 的握手。
+
+## 路由和实际目标
+
+- `route_only` 将嗅探域名交给域名规则。IP 规则和拨号继续使用原目标。
+- `override_destination` 在识别到可用域名时，把目标改成该域名并保留原目标端口。走直连时由 Oxrift 解析，走 VLESS、Shadowsocks 或 SOCKS5 等代理出站时可以把域名交给远端解析。需要在本地按解析结果选路时，启用 `routing.resolve_destination`。
+- 嗅探超时、无法识别协议或内存预算不足时，继续按原目标处理。已读取的 TCP 数据和已暂存的 UDP 报文会按原顺序转发。

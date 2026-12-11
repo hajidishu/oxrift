@@ -43,6 +43,14 @@ fn ensure_native_policy(policy: NativeRouting) -> Result<RoutingPolicy> {
         policy.schema_version == 1,
         "unsupported oxrift_routing schema_version"
     );
+    ensure!(
+        policy
+            .routing
+            .sniff
+            .as_ref()
+            .is_none_or(|sniff| !sniff.enabled),
+        "oxrift_routing sniffing requires a local transparent inbound"
+    );
     for (name, outbound) in &policy.outbounds {
         ensure!(
             !name.trim().is_empty(),

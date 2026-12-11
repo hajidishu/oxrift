@@ -490,6 +490,7 @@ pub struct Routing {
     pub default_outbound: String,
     #[serde(default)]
     pub resolve_destination: bool,
+    pub sniff: Option<crate::Sniff>,
     #[serde(default)]
     pub rules: Vec<Rule>,
 }
@@ -532,6 +533,8 @@ pub struct Selector {
     #[serde(default)]
     pub source_ports: Vec<PortSpec>,
     pub network: Option<String>,
+    #[serde(default)]
+    pub sniffed_protocols: Vec<crate::SniffProtocol>,
     #[serde(default)]
     pub inbounds: Vec<String>,
     #[serde(default)]

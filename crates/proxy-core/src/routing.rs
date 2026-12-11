@@ -1,8 +1,15 @@
 pub mod geodata;
 pub(crate) mod matcher;
 pub mod rule_sets;
+pub mod sniff;
 
-use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    net::{IpAddr, SocketAddr},
+    path::Path,
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::future::BoxFuture;
@@ -23,13 +30,26 @@ use crate::{
     transport::Egress,
 };
 
-use self::{geodata::GeoData, matcher::CompiledRouting, rule_sets::RuleSets};
+use self::{
+    geodata::GeoData,
+    matcher::CompiledRouting,
+    rule_sets::RuleSets,
+    sniff::{Sniffed, Sniffer},
+};
 
 pub struct Router {
     routes: Option<CompiledRouting>,
+    sniffer: Option<Sniffer>,
     outbounds: BTreeMap<String, Arc<ConfiguredOutbound>>,
     needs_origin: bool,
     resolver: Resolver,
+}
+
+#[derive(Clone, Copy)]
+struct RouteTarget<'a> {
+    destination: &'a Destination,
+    ipv4: Option<bool>,
+    sniffed: Option<&'a Sniffed>,
 }
 
 #[derive(Default)]
@@ -290,6 +310,14 @@ impl Router {
         if let Some(settings) = &routes {
             settings.validate_outbounds(&outbounds)?;
         }
+        let mut routes = routes;
+        let sniffer = routes
+            .as_mut()
+            .and_then(|routing| routing.sniff.take())
+            .map(Sniffer::compile)
+            .transpose()
+            .context("routing.sniff")?
+            .flatten();
         let routes = routes
             .map(|routes| CompiledRouting::new(routes, geodata, rule_sets))
             .transpose()?;
@@ -317,6 +345,7 @@ impl Router {
             .collect::<Result<_>>()?;
         Ok(Self {
             routes,
+            sniffer,
             outbounds,
             needs_origin,
             resolver,
@@ -326,6 +355,7 @@ impl Router {
     pub fn direct(resolver: Resolver) -> Self {
         Self {
             routes: None,
+            sniffer: None,
             outbounds: BTreeMap::new(),
             needs_origin: false,
             resolver,
@@ -334,6 +364,29 @@ impl Router {
 
     pub fn needs_origin(&self) -> bool {
         self.needs_origin
+    }
+
+    pub fn sniffer(
+        &self,
+        inbound: &str,
+        target: &Destination,
+        original: IpAddr,
+    ) -> Option<&Sniffer> {
+        self.sniffer
+            .as_ref()
+            .filter(|sniffer| sniffer.applies(inbound, target, original))
+    }
+
+    fn sniffed_destination<'a>(
+        &self,
+        target: &'a Destination,
+        sniffed: Option<&Sniffed>,
+    ) -> Cow<'a, Destination> {
+        self.sniffer
+            .as_ref()
+            .map_or(Cow::Borrowed(target), |sniffer| {
+                sniffer.destination(target, sniffed)
+            })
     }
 
     pub fn resolver(&self) -> &Resolver {
@@ -356,11 +409,36 @@ impl Router {
         target: &Destination,
         ipv4: Option<bool>,
     ) -> Result<Stream> {
+        self.connect_sniffed(inbound, source, target, ipv4, None)
+            .await
+    }
+
+    pub async fn connect_sniffed(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        original: &Destination,
+        ipv4: Option<bool>,
+        sniffed: Option<&Sniffed>,
+    ) -> Result<Stream> {
+        let destination = self.sniffed_destination(original, sniffed);
+        let target = destination.as_ref();
         let Selection {
             outbound,
             addresses,
             ..
-        } = self.selection(inbound, source, target, "tcp", ipv4).await?;
+        } = self
+            .selection(
+                inbound,
+                source,
+                "tcp",
+                RouteTarget {
+                    destination: target,
+                    ipv4,
+                    sniffed,
+                },
+            )
+            .await?;
         let bind = outbound.map_or(Ok(Source::default()), |outbound| {
             outbound.source(Some(source))
         })?;
@@ -414,9 +492,44 @@ impl Router {
         ipv4: Option<bool>,
     ) -> Result<DatagramLink> {
         let route = self
-            .udp_route_for_family(inbound, source, target, ipv4)
+            .select_udp(
+                inbound,
+                source,
+                RouteTarget {
+                    destination: target,
+                    ipv4,
+                    sniffed: None,
+                },
+            )
             .await?;
         self.open_udp(route, target, None).await
+    }
+
+    pub async fn udp_sniffed(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        original: Destination,
+        ipv4: Option<bool>,
+        sniffed: Option<&Sniffed>,
+    ) -> Result<(DatagramLink, Destination)> {
+        let destination = match self.sniffed_destination(&original, sniffed) {
+            Cow::Owned(target) => target,
+            Cow::Borrowed(_) => original,
+        };
+        let route = self
+            .select_udp(
+                inbound,
+                source,
+                RouteTarget {
+                    destination: &destination,
+                    ipv4,
+                    sniffed,
+                },
+            )
+            .await?;
+        let link = self.open_udp(route, &destination, None).await?;
+        Ok((link, destination))
     }
 
     pub async fn udp_route(
@@ -425,22 +538,29 @@ impl Router {
         source: SocketAddr,
         target: &Destination,
     ) -> Result<UdpRoute> {
-        self.udp_route_for_family(inbound, source, target, None)
-            .await
+        self.select_udp(
+            inbound,
+            source,
+            RouteTarget {
+                destination: target,
+                ipv4: None,
+                sniffed: None,
+            },
+        )
+        .await
     }
 
-    async fn udp_route_for_family(
+    async fn select_udp(
         &self,
         inbound: &str,
         source: SocketAddr,
-        target: &Destination,
-        ipv4: Option<bool>,
+        target: RouteTarget<'_>,
     ) -> Result<UdpRoute> {
         let Selection {
             name,
             outbound,
             addresses,
-        } = self.selection(inbound, source, target, "udp", ipv4).await?;
+        } = self.selection(inbound, source, "udp", target).await?;
         let bind = outbound.map_or(Ok(Source::default()), |outbound| {
             outbound.source(Some(source))
         })?;
@@ -464,7 +584,7 @@ impl Router {
             outbound: outbound.cloned(),
             source: bind,
             direct_match,
-            ipv4,
+            ipv4: target.ipv4,
         })
     }
 
@@ -492,15 +612,14 @@ impl Router {
         &self,
         inbound: &str,
         source: SocketAddr,
-        target: &Destination,
         network: &str,
-        ipv4: Option<bool>,
+        target: RouteTarget<'_>,
     ) -> Result<Selection<'_>> {
         let Some(settings) = &self.routes else {
             return Ok(Selection::default());
         };
         let choice = settings
-            .outbound(inbound, source, target, network, ipv4, &self.resolver)
+            .outbound(inbound, source, network, target, &self.resolver)
             .await;
         let outbound = self
             .outbounds

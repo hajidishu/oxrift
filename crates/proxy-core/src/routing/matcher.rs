@@ -6,10 +6,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use proxy_config::{PortSpec, Routing, Selector};
+use proxy_config::{PortSpec, Routing, Selector, SniffProtocol};
 use regex::{RegexSet, RegexSetBuilder};
 
 use super::{
+    RouteTarget,
     geodata::{Category, GeoData, Kind, Snapshot},
     rule_sets::{RuleSets, Snapshot as RuleSnapshot},
 };
@@ -54,14 +55,27 @@ impl CompiledRouting {
         &self,
         inbound: &str,
         source: SocketAddr,
-        target: &Destination,
         network: &str,
-        ipv4: Option<bool>,
+        target: RouteTarget<'_>,
         resolver: &Resolver,
     ) -> Choice<'_> {
         let geo = self.geodata.as_ref().map(|data| data.snapshot());
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
-        let mut request = Request::new(inbound, source, target, network, self.resolve_destination);
+        let mut request = Request::new(
+            inbound,
+            source,
+            target.destination,
+            network,
+            self.resolve_destination,
+        );
+        if let Some(sniffed) = target.sniffed {
+            request.sniffed_protocol = Some(sniffed.protocol);
+            if let Some(domain) = sniffed.domain.as_deref()
+                && (!sniffed.outer_name || request.domain.is_none())
+            {
+                request.domain = Some(Cow::Borrowed(domain));
+            }
+        }
         request.geodata = geo.as_deref().map(Arc::as_ref);
         request.rule_sets = sets.as_deref().map(Arc::as_ref);
         let mut resolved = None;
@@ -74,14 +88,14 @@ impl CompiledRouting {
             let addresses = match &resolved {
                 Some(addresses) => addresses,
                 None => {
-                    let Host::Domain(domain) = &target.host else {
+                    let Host::Domain(domain) = &target.destination.host else {
                         unreachable!("only a domain needs address resolution")
                     };
                     let mut addresses = resolver
-                        .routing_addresses(domain, target.port)
+                        .routing_addresses(domain, target.destination.port)
                         .await
                         .unwrap_or_default();
-                    if let Some(ipv4) = ipv4 {
+                    if let Some(ipv4) = target.ipv4 {
                         addresses.retain(|address| address.is_ipv4() == ipv4);
                     }
                     resolved.insert(addresses)
@@ -183,6 +197,7 @@ struct Request<'a> {
     domain: Option<Cow<'a, str>>,
     address: Address,
     network: &'a str,
+    sniffed_protocol: Option<SniffProtocol>,
     geodata: Option<&'a Snapshot>,
     rule_sets: Option<&'a RuleSnapshot>,
 }
@@ -213,6 +228,7 @@ impl<'a> Request<'a> {
             domain,
             address,
             network,
+            sniffed_protocol: None,
             geodata: None,
             rule_sets: None,
         }
@@ -255,6 +271,7 @@ struct Matcher {
     destination_ports: Vec<RangeInclusive<u16>>,
     source_ports: Vec<RangeInclusive<u16>>,
     network: Option<String>,
+    sniffed_protocols: Vec<SniffProtocol>,
     inbounds: Vec<String>,
     and: Vec<Matcher>,
     or: Vec<Matcher>,
@@ -308,6 +325,7 @@ impl Matcher {
                 .context("destination_ports")?,
             source_ports: port_ranges(selector.source_ports).context("source_ports")?,
             network: selector.network,
+            sniffed_protocols: selector.sniffed_protocols,
             inbounds: selector.inbounds,
             and: Self::group(selector.and, "and", depth, geodata, rule_sets)?,
             or: Self::group(selector.or, "or", depth, geodata, rule_sets)?,
@@ -363,6 +381,9 @@ impl Matcher {
             })
             && optional_match(&self.source_ip_cidrs, |range| {
                 range.contains(request.source.ip().to_canonical())
+            })
+            && optional_match(&self.sniffed_protocols, |protocol| {
+                Some(*protocol) == request.sniffed_protocol
             })
             && self.matches_domain(request);
         if !immediate {
@@ -604,7 +625,7 @@ impl IpRange {
     }
 }
 
-fn port_ranges(specs: Vec<PortSpec>) -> Result<Vec<RangeInclusive<u16>>> {
+pub(super) fn port_ranges(specs: Vec<PortSpec>) -> Result<Vec<RangeInclusive<u16>>> {
     specs
         .into_iter()
         .map(|spec| {
