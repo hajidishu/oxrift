@@ -1809,6 +1809,7 @@ name = "panel-adapters"
 version = "0.0.3"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "futures-util",
  "proxy-config",
  "proxy-core",

@@ -1,10 +1,12 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashSet},
     sync::Arc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use proxy_config::{
     MultiplexInbound, PanelCertificateFiles, Transport, vless_encryption::EncryptionProfile,
 };
@@ -217,6 +219,20 @@ impl Protocol {
             "shadowsocks" | "vmess" | "vless" | "trojan" | "anytls" | "mieru" => self.kind.as_str(),
             other => bail!("unsupported PPanel inbound {other}"),
         };
+        let ss2022_key_len = match (kind, self.cipher.as_str()) {
+            ("shadowsocks", "2022-blake3-aes-128-gcm") => Some(16),
+            ("shadowsocks", "2022-blake3-aes-256-gcm") => Some(32),
+            _ => None,
+        };
+        let server_key = if let Some(len) = ss2022_key_len {
+            ensure!(
+                self.server_key.len() == len,
+                "PPanel Shadowsocks 2022 server_key must be {len} bytes"
+            );
+            Cow::Owned(STANDARD.encode(&self.server_key))
+        } else {
+            Cow::Borrowed(self.server_key.as_str())
+        };
         let transport = match kind {
             "mieru" => {
                 if self.network.is_empty() {
@@ -270,7 +286,7 @@ impl Protocol {
             "network_settings": { "path": nonempty(&self.path), "service_name": self.service_name,
                 "host": nonempty(&self.host), "mode": nonempty(&self.xhttp_mode), "extra": extra },
             "tls": tls, "tls_settings": tls_settings, "flow": self.flow,
-            "cipher": self.cipher, "server_key": self.server_key,
+            "cipher": self.cipher, "server_key": server_key,
             "up_mbps": self.up_mbps, "down_mbps": self.down_mbps,
             "obfs": obfs, "obfs_password": self.obfs_password,
             "congestion_control": self.congestion_controller, "zero_rtt_handshake": self.reduce_rtt,
