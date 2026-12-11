@@ -74,13 +74,15 @@ impl Server {
         homepage: Option<&Path>,
         security: &Security,
         base: &Path,
+        live: Option<&Arc<crate::security::LiveCertificate>>,
     ) -> Result<Self> {
         proxy_config::validate_inbound_layers(&Transport::Raw, security)?;
         let (h2, h3) = versions(security)?;
         let http3 = if h3 {
-            let mut config = quic::server_from_files(
+            let mut config = quic::server_from_security(
                 &tls::with_alpn(security, "h3"),
                 base,
+                live,
                 false,
                 Congestion::Cubic,
                 false,

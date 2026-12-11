@@ -4,6 +4,7 @@ mod outbox;
 use std::{
     collections::BTreeMap,
     net::IpAddr,
+    path::Path,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -79,6 +80,7 @@ impl Server {
         let gate_requests = Arc::new(Semaphore::new(32));
         let mut group = stop.child_token();
         let mut tasks = Vec::new();
+        let mut pending_certificates = Vec::new();
         let mut etag = None;
         let mut interval = Duration::from_secs(5);
         loop {
@@ -99,6 +101,24 @@ impl Server {
                             .and_then(|entry| entry.node.routing.clone())
                         {
                             super::policy::validate(policy).await?;
+                        }
+                        let scope = self.source.state_directory("acme");
+                        let mut certificates = Vec::new();
+                        for entry in &value.listeners {
+                            if let panel_adapters::NodeSecurity::Tls(
+                                panel_adapters::TlsIdentity::Acme(request),
+                            ) = &entry.node.security
+                            {
+                                let lease = shared.acme.reserve(&scope, request, Path::new("."))?;
+                                shared.acme.start(&lease);
+                                certificates.push(lease);
+                            }
+                        }
+                        pending_certificates = certificates;
+                        if !tasks.is_empty()
+                            && pending_certificates.iter().any(|cert| !cert.is_ready())
+                        {
+                            return Ok(false);
                         }
                         if upgrading {
                             status_tx.send_replace(None);
@@ -122,10 +142,10 @@ impl Server {
                         if generation != value.generation {
                             outbox.checkpoint(value.generation).await?;
                         }
-                        Ok::<_, anyhow::Error>(())
+                        Ok::<_, anyhow::Error>(true)
                     };
                     match install.await {
-                        Ok(()) => {
+                        Ok(true) => {
                             status_tx.send_replace(None);
                             group.cancel();
                             join_nodes(&mut tasks).await;
@@ -143,6 +163,7 @@ impl Server {
                             );
                             status_tx.send_replace(Some(live));
                         }
+                        Ok(false) => interval = value.pull.min(Duration::from_secs(5)),
                         Err(error) => log::warn!(
                             "{}: PPanel prepare new generation: {error:#}",
                             self.source.name()

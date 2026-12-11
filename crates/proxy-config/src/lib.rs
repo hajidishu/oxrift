@@ -1,3 +1,4 @@
+mod acme;
 mod certificate_pin;
 mod dns;
 mod geodata;
@@ -14,6 +15,7 @@ mod udp_over_tcp;
 pub mod vless_encryption;
 mod xhttp;
 
+pub use acme::{AcmeChallenge, AcmeDns, AcmeHttp, AcmeRequest, AcmeSettings};
 pub use certificate_pin::CertificatePin;
 pub use dns::{
     Dns, DnsCache, DnsFallbackFilter, DnsNameserver, DnsNameserverOptions, DnsRule, FakeIp,

@@ -19,6 +19,7 @@ pub(super) fn local(
     group: &BTreeMap<String, LocalUser>,
     users: &Users,
     base: &Path,
+    live: Option<&Arc<proxy_core::security::LiveCertificate>>,
 ) -> Result<Arc<Server>> {
     let mut credentials = Vec::with_capacity(group.len());
     let mut specs = Vec::with_capacity(group.len());
@@ -40,7 +41,7 @@ pub(super) fn local(
         credentials.push((username.clone(), password, uuid));
     }
     let homepage = config.and_then(|config| config.homepage);
-    let server = Server::new(credentials, homepage.as_deref(), security, base)?;
+    let server = Server::new(credentials, homepage.as_deref(), security, base, live)?;
     users.replace(specs)?;
     Ok(Arc::new(server))
 }

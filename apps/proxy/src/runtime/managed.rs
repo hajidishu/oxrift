@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
+    acme,
     connections::{NodeState, Shared},
     datagrams,
     listeners::{self, SocketKind},
@@ -44,6 +45,7 @@ pub struct Binding {
     pub proxy: Option<reqwest::Proxy>,
     pub traffic_cache: PathBuf,
     pub certificate_dir: PathBuf,
+    pub acme_scope: PathBuf,
     pub adapter: Arc<dyn Panel>,
     pub id: u64,
     pub max_staleness: Duration,
@@ -90,6 +92,7 @@ struct Running {
     task: JoinHandle<()>,
     udp: Option<(CancellationToken, JoinHandle<()>)>,
     config: Node,
+    _certificate: Option<acme::Lease>,
 }
 
 #[derive(Default)]
@@ -98,6 +101,8 @@ struct SyncState {
     user_tag: Option<String>,
     running: Option<Running>,
     geodata: policy::Geodata,
+    pending_certificate: Option<acme::Lease>,
+    waiting_certificate: bool,
 }
 
 #[derive(Default)]
@@ -153,6 +158,13 @@ async fn run(
             _ = stop.cancelled() => break,
             _ = sleep(pull_interval) => {},
             _ = async {
+                if let Some(certificate) = &state.pending_certificate {
+                    certificate.ready().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            }, if state.waiting_certificate => {},
+            _ = async {
                 if let Some(refresh) = &refresh {
                     refresh.notified().await;
                 } else {
@@ -186,7 +198,10 @@ async fn sync(
         user_tag,
         running,
         geodata,
+        pending_certificate,
+        waiting_certificate,
     } = state;
+    *waiting_certificate = false;
     let (node, user_update) = tokio::join!(
         binding.adapter.node(binding.id, node_tag.as_deref()),
         binding.adapter.users(binding.id, user_tag.as_deref())
@@ -212,6 +227,15 @@ async fn sync(
             etag,
         }) if running.is_some() || user_result.is_ok() => {
             async {
+                if let Some(lease) = certificate(binding, shared, &node)? {
+                    *waiting_certificate = !lease.is_ready();
+                    *pending_certificate = Some(lease);
+                    if *waiting_certificate {
+                        return Ok(None);
+                    }
+                } else {
+                    *pending_certificate = None;
+                }
                 let intervals = (
                     node.pull_interval,
                     node.push_interval,
@@ -229,6 +253,7 @@ async fn sync(
                     geodata.activate(change, &shared.shutdown).await;
                 }
                 *node_tag = etag;
+                *pending_certificate = None;
                 Ok(Some(intervals))
             }
             .await
@@ -266,6 +291,17 @@ async fn sync(
     node_result
 }
 
+fn certificate(binding: &Binding, shared: &Shared, node: &Node) -> Result<Option<acme::Lease>> {
+    let NodeSecurity::Tls(TlsIdentity::Acme(request)) = &node.security else {
+        return Ok(None);
+    };
+    let lease = shared
+        .acme
+        .reserve(&binding.acme_scope, request, Path::new("."))?;
+    shared.acme.start(&lease);
+    Ok(Some(lease))
+}
+
 async fn apply(
     binding: &Binding,
     shared: &Arc<Shared>,
@@ -276,6 +312,8 @@ async fn apply(
     router: Arc<Router>,
 ) -> Result<()> {
     let users = &accounts.users;
+    let certificate = certificate(binding, shared, &node)?;
+    let live = certificate.as_ref().map(acme::Lease::live);
     let tls = match &node.security {
         NodeSecurity::Tls(TlsIdentity::Pem(pem)) => Some(Cow::Borrowed(pem)),
         NodeSecurity::Tls(TlsIdentity::SelfSigned { server_names }) => {
@@ -307,7 +345,7 @@ async fn apply(
                 Applied { ready: true, pin };
         }
     };
-    let quic = quic::panel_config(&node.protocol, tls.as_deref())?;
+    let quic = quic::panel_config(&node.protocol, tls.as_deref(), live)?;
     let xhttp_h3 = node.transport.is_xhttp_h3();
     let quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) || xhttp_h3 {
         ensure!(
@@ -317,20 +355,35 @@ async fn apply(
             ),
             "protocol cannot use managed QUIC transport"
         );
-        let pem = tls
-            .as_deref()
-            .context("managed QUIC transport requires TLS")?;
-        Some(if xhttp_h3 {
-            proxy_core::protocol::quic::server_config(
-                pem.certificate.as_bytes(),
-                pem.private_key.as_bytes(),
+        Some(match (xhttp_h3, live) {
+            (true, Some(live)) => proxy_core::protocol::quic::server_live(
+                live,
                 &[],
                 false,
                 proxy_config::Congestion::Cubic,
                 false,
-            )?
-        } else {
-            proxy_core::transport::quic::server_with_pem(&pem.certificate, &pem.private_key)?
+            )?,
+            (false, Some(live)) => proxy_core::transport::quic::server_with_live(live)?,
+            (h3, None) => {
+                let pem = tls
+                    .as_deref()
+                    .context("managed QUIC transport requires TLS")?;
+                if h3 {
+                    proxy_core::protocol::quic::server_config(
+                        pem.certificate.as_bytes(),
+                        pem.private_key.as_bytes(),
+                        &[],
+                        false,
+                        proxy_config::Congestion::Cubic,
+                        false,
+                    )?
+                } else {
+                    proxy_core::transport::quic::server_with_pem(
+                        &pem.certificate,
+                        &pem.private_key,
+                    )?
+                }
+            }
         })
     } else {
         None
@@ -339,6 +392,10 @@ async fn apply(
         None
     } else {
         Some(match &node.security {
+            NodeSecurity::Tls(TlsIdentity::Acme(_)) => Ingress::with_live(
+                node.transport.clone(),
+                live.context("missing managed ACME certificate")?,
+            )?,
             NodeSecurity::Tls(_) => {
                 let pem = tls.as_deref().context("managed TLS identity is missing")?;
                 Ingress::with_pem(node.transport.clone(), &pem.certificate, &pem.private_key)?
@@ -532,6 +589,7 @@ async fn apply(
             let _ = task.await;
         }
         current.config = node;
+        current._certificate = certificate;
         applied();
         return Ok(());
     }
@@ -555,6 +613,7 @@ async fn apply(
         udp,
         cancellation,
         config: node,
+        _certificate: certificate,
     }) {
         previous.cancellation.cancel();
     }

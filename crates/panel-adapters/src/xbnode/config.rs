@@ -40,6 +40,10 @@ struct Certificate {
     cert_mode: Option<String>,
     mode: Option<String>,
     domain: Option<String>,
+    dns_provider: Option<String>,
+    #[serde(default)]
+    dns_env: Value,
+    email: Option<String>,
     cert_content: Option<String>,
     key_content: Option<String>,
 }
@@ -284,7 +288,28 @@ impl NodeResponse {
                     server_names: server_name.into_iter().map(str::to_owned).collect(),
                 })
             }
-            "file" | "dns" | "http" | "none" => {
+            mode @ ("http" | "dns") => {
+                let domain = [
+                    config.domain.as_deref(),
+                    self.server_name.as_deref(),
+                    self.settings
+                        .tls_settings
+                        .get("server_name")
+                        .and_then(Value::as_str),
+                    self.host.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|name| !name.trim().is_empty());
+                crate::acme::panel_request(
+                    mode,
+                    domain,
+                    config.dns_provider.as_deref(),
+                    &config.dns_env,
+                    config.email.as_deref(),
+                )
+            }
+            "file" | "none" => {
                 bail!(
                     "Xboard TLS cert mode {} requires a local tls_certificates entry",
                     config.mode()

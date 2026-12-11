@@ -19,6 +19,18 @@ pub fn load(path: &Path) -> Result<Config> {
         "unsupported schema_version in {}",
         path.display()
     );
+    ensure!(
+        config.acme.http_01.listen.is_none() || config.acme.http_01.webroot.is_none(),
+        "acme.http_01 accepts either listen or webroot"
+    );
+    ensure!(
+        config
+            .acme
+            .http_01
+            .listen
+            .is_none_or(|address| address.port() != 0),
+        "acme.http_01.listen requires a fixed port"
+    );
     if let Some(selection) = &config.system_proxy
         && selection.enabled
     {
@@ -179,6 +191,10 @@ impl ProxyConfig {
             }
         }
         for (name, outbound) in &self.outbounds {
+            ensure!(
+                outbound.security.acme().is_none(),
+                "outbounds.{name}.security.acme applies to TLS inbounds"
+            );
             validate_layers(&outbound.transport, &outbound.security)
                 .with_context(|| format!("outbounds.{name}"))?;
         }
@@ -337,6 +353,19 @@ pub fn validate_inbound_layers(transport: &Transport, security: &Security) -> Re
         security.fingerprint() == Fingerprint::Rustls,
         "security.fingerprint applies to outbounds"
     );
+    if let Security::Tls {
+        acme: Some(acme),
+        certificate_file,
+        private_key,
+        ..
+    } = security
+    {
+        ensure!(
+            certificate_file.is_none() && private_key.is_none(),
+            "security.acme and TLS certificate files are mutually exclusive"
+        );
+        acme.normalized_domains()?;
+    }
     validate_layers(transport, security)
 }
 

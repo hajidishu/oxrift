@@ -34,6 +34,13 @@ tun:
   inbound: local_tun  # 引用该实例中的 TUN 入站名
   # wintun_dll: "./drivers/wintun.dll"  # 可选，Windows 的 DLL 文件路径
 
+# acme:  # 可选。本地和托管 TLS 入站共用的自动证书设置
+#   email: "ops@example.com"
+#   # directory_url: "https://acme-staging-v02.api.letsencrypt.org/directory"
+#   http_01:
+#     listen: "0.0.0.0:80"
+#     # webroot: "./www"  # 使用现有 Web 服务时替换 listen
+
 remote_configs:
   airport_a:  # “airport_a”为可自定义的面板连接名
     interface: v2node  # 远程配置接口
@@ -73,6 +80,7 @@ remote_configs:
 | `tun.enabled` | 默认 `false`，用于启用选中的 [TUN 入站](inbounds/tun.md)。 |
 | `tun.config`、`tun.inbound` | 启用时必填，分别引用本地实例和其中的 TUN 入站。 |
 | `tun.wintun_dll` | 可选，Windows DLL 路径。省略时使用 `oxrift.exe` 同目录下的 `wintun.dll`。 |
+| `acme` | 可选。配置 CA、联系邮箱和 HTTP 验证方式。见 [ACME 自动证书](security/acme.md)。 |
 | `remote_configs` | 可选，键为自定义连接名，每项填写接口和连接参数。 |
 | `remote_configs.<连接名>.interface` | 必填，接口标识。接口配置见 [V2Node](panels/v2node.md)、[Xboard 机器模式](panels/xbnode.md) 和 [PPanel](panels/ppanel.md)。 |
 | `remote_configs.<连接名>.url` | 面板的 HTTPS 基础地址。 |

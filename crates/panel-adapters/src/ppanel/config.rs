@@ -50,6 +50,8 @@ struct Protocol {
     sni: String,
     alpn: Vec<String>,
     cert_mode: String,
+    cert_dns_provider: String,
+    cert_dns_env: Value,
     reality_server_addr: String,
     reality_server_port: u16,
     reality_private_key: String,
@@ -385,6 +387,15 @@ impl Protocol {
                 certificate,
                 private_key,
             }));
+        }
+        if matches!(self.cert_mode.as_str(), "http" | "dns") {
+            return crate::acme::panel_request(
+                &self.cert_mode,
+                nonempty(&self.sni),
+                nonempty(&self.cert_dns_provider),
+                &self.cert_dns_env,
+                None,
+            );
         }
         bail!("PPanel TLS mode requires a local tls_certificates entry or cert_mode self")
     }

@@ -58,13 +58,19 @@ pub struct Forward {
 }
 
 impl Server {
-    pub fn new(settings: MasqueInbound, security: &Security, base: &Path) -> Result<Self> {
+    pub fn new(
+        settings: MasqueInbound,
+        security: &Security,
+        base: &Path,
+        live: Option<&Arc<crate::security::LiveCertificate>>,
+    ) -> Result<Self> {
         let versions = Carrier::inbound(security)?;
         let http3 = if versions.http3 {
             let security = crate::security::tls::with_alpn(security, "h3");
-            let mut config = crate::protocol::quic::server_from_files(
+            let mut config = crate::protocol::quic::server_from_security(
                 &security,
                 base,
+                live,
                 false,
                 proxy_config::Congestion::Cubic,
                 false,

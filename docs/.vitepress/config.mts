@@ -98,6 +98,7 @@ export default defineConfig({
         items: [
           { text: '安全设置', link: '/security/README' },
           { text: 'TLS', link: '/security/tls' },
+          { text: 'ACME 自动证书', link: '/security/acme' },
           { text: 'REALITY', link: '/security/reality' },
         ],
       },

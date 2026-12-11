@@ -37,7 +37,7 @@ Oxrift 按面板设置的间隔读取机器节点列表、节点配置和用户�
 
 TLS 支持面板的 `content` 和 `self` 证书模式。`content` 使用面板下发的 PEM。`self` 由 Oxrift 生成证书，后续重启复用。启用了 REALITY 的节点使用面板下发的 REALITY 参数。
 
-对于 `file`、`http`、`dns` 模式，可用本机已有的证书和私钥。相对路径以 `oxrift.yaml` 所在目录为准。更换文件后可重启 Oxrift 重新加载。
+面板 TLS 选择「HTTP 申请」或「DNS 申请」时，Oxrift 自动签发和续期。已有证书也可通过 `tls_certificates` 提供。路径相对于 `oxrift.yaml` 所在目录。见 [ACME 自动证书](../security/acme.md)。
 
 ```yaml
 remote_configs:

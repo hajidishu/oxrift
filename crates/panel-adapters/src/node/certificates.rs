@@ -10,6 +10,15 @@ pub(super) fn decode(settings: &Value) -> Result<TlsIdentity> {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
     };
+    if let Some(mode @ ("http" | "dns")) = text("cert_mode") {
+        return crate::acme::panel_request(
+            mode,
+            text("server_name"),
+            text("provider"),
+            settings.get("dns_env").unwrap_or(&Value::Null),
+            text("email"),
+        );
+    }
     if text("cert_mode") == Some("self") {
         let mut server_names = match settings.get("server_names") {
             Some(value) if !value.is_null() => {

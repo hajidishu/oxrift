@@ -1,3 +1,4 @@
+mod acme;
 mod anytls;
 mod config_source;
 mod connections;
@@ -66,18 +67,6 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         .as_deref()
         .map_or(Ok(128 * 1024 * 1024), parse_bytes)
         .context("limits.relay_buffer_budget")?;
-    let shared = Arc::new(Shared {
-        permits: Arc::new(Semaphore::new(max_connections)),
-        handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
-        budget: BufferBudget::new(budget).with_splice(config.relay.splice),
-        handshake: duration(&limits.handshake_timeout, Duration::from_secs(5))
-            .context("limits.handshake_timeout")?,
-        connect: duration(&limits.connect_timeout, Duration::from_secs(5))
-            .context("limits.connect_timeout")?,
-        idle: duration(&limits.idle_timeout, Duration::from_secs(300))
-            .context("limits.idle_timeout")?,
-        shutdown: CancellationToken::new(),
-    });
     let local_configs = config
         .config_files
         .into_iter()
@@ -107,11 +96,26 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
     let proxy = control_egress
         .as_ref()
         .map(control_egress::ControlEgress::proxy);
+    let shutdown = CancellationToken::new();
+    let acme = acme::Manager::new(config.acme, path, proxy.clone(), shutdown.clone())?;
+    let shared = Arc::new(Shared {
+        permits: Arc::new(Semaphore::new(max_connections)),
+        handshakes: Arc::new(Semaphore::new(max_connections.clamp(1, 2048))),
+        budget: BufferBudget::new(budget).with_splice(config.relay.splice),
+        handshake: duration(&limits.handshake_timeout, Duration::from_secs(5))
+            .context("limits.handshake_timeout")?,
+        connect: duration(&limits.connect_timeout, Duration::from_secs(5))
+            .context("limits.connect_timeout")?,
+        idle: duration(&limits.idle_timeout, Duration::from_secs(300))
+            .context("limits.idle_timeout")?,
+        shutdown,
+        acme,
+    });
     let panels = managed::Sources::prepare(config.remote_configs, path, proxy.clone())?;
     let mut local = Vec::new();
     for (name, file, settings) in local_configs {
         local.push(
-            local::prepare(&name, &file, settings, path, proxy.clone())
+            local::prepare(&name, &file, settings, path, proxy.clone(), &shared.acme)
                 .await
                 .with_context(|| format!("config_files.{name} ({})", file.display()))?,
         );
@@ -284,10 +288,15 @@ pub async fn run(prepared: Prepared) -> Result<()> {
         Bypass::set(LINUX_BYPASS_MARK, LINUX_BYPASS_MARK)
     });
     let mut bound = Vec::new();
+    let mut waiting = Vec::new();
     let mut refreshes = Vec::new();
     let mut rule_refreshes = Vec::new();
-    for source in prepared.local {
+    for mut source in prepared.local {
         for (addr, node) in source.listeners {
+            if let Some(lease) = source.certificates.remove(&node.name) {
+                waiting.push((addr, node, lease));
+                continue;
+            }
             let listener = listeners::Bound::bind(addr, &node)
                 .await
                 .with_context(|| format!("bind {} on {addr}", node.label))?;
@@ -315,7 +324,11 @@ pub async fn run(prepared: Prepared) -> Result<()> {
                 .map(|remote| (rule_sets.clone(), remote)),
         );
     }
-    if bound.is_empty() && prepared.panels.is_empty() && prepared.tun.is_none() {
+    if bound.is_empty()
+        && waiting.is_empty()
+        && prepared.panels.is_empty()
+        && prepared.tun.is_none()
+    {
         log::warn!("no proxy listeners or remote configurations configured");
     }
 
@@ -342,6 +355,14 @@ pub async fn run(prepared: Prepared) -> Result<()> {
             shared.shutdown.child_token(),
         )));
     }
+    for (addr, node, lease) in waiting {
+        tasks.push(tokio::spawn(local::run_acme(
+            addr,
+            node,
+            lease,
+            shared.clone(),
+        )));
+    }
     tasks.extend(prepared.panels.start(&shared));
     for (data, refresh) in refreshes {
         tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
@@ -362,6 +383,7 @@ pub async fn run(prepared: Prepared) -> Result<()> {
     for task in tasks {
         let _ = task.await;
     }
+    shared.acme.join().await;
     signal?;
     restore?;
     Ok(())

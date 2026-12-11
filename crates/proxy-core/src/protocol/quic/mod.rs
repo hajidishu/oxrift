@@ -46,9 +46,10 @@ pub fn read_obfs(
     Ok(Some(password.into()))
 }
 
-pub fn server_from_files(
+pub fn server_from_security(
     security: &Security,
     base: &Path,
+    live: Option<&Arc<crate::security::LiveCertificate>>,
     h3: bool,
     controller: Congestion,
     early_data: bool,
@@ -62,6 +63,9 @@ pub fn server_from_files(
     else {
         bail!("QUIC requires TLS");
     };
+    if let Some(live) = live {
+        return server_live(live, alpn, h3, controller, early_data);
+    }
     let path = base.join(
         certificate_file
             .as_ref()
@@ -90,7 +94,38 @@ pub fn server_config(
     controller: Congestion,
     early_data: bool,
 ) -> Result<ServerConfig> {
-    let mut crypto = tls::server_config(certificate, key)?;
+    configure_server(
+        tls::server_config(certificate, key)?,
+        protocols,
+        h3,
+        controller,
+        early_data,
+    )
+}
+
+pub fn server_live(
+    live: &Arc<crate::security::LiveCertificate>,
+    protocols: &[String],
+    h3: bool,
+    controller: Congestion,
+    early_data: bool,
+) -> Result<ServerConfig> {
+    configure_server(
+        tls::server_live(live),
+        protocols,
+        h3,
+        controller,
+        early_data,
+    )
+}
+
+fn configure_server(
+    mut crypto: rustls::ServerConfig,
+    protocols: &[String],
+    h3: bool,
+    controller: Congestion,
+    early_data: bool,
+) -> Result<ServerConfig> {
     crypto.alpn_protocols = alpn(protocols, h3)?;
     if early_data {
         crypto.max_early_data_size = u32::MAX;

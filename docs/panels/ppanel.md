@@ -51,4 +51,6 @@ remote_configs:
       #   private_key_file: "./certs/privkey.pem"
 ```
 
-自动签发证书的节点可使用外部工具签发的 PEM。面板下发的 ECH、PROXY protocol 或原生核心出站 JSON 等暂未适配的配置会产生配置错误。
+面板 TLS 选择「HTTP 申请」或「DNS 申请」时，Oxrift 使用对应监听的 SNI 自动签发和续期。见 [ACME 自动证书](../security/acme.md)。
+
+面板下发的 ECH、PROXY protocol 或原生核心出站 JSON 等暂未适配的配置会产生配置错误。

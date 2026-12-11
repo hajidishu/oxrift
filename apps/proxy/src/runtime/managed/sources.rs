@@ -62,6 +62,7 @@ impl NodeSource {
         Binding {
             traffic_cache: traffic_cache(&self.config, &name, &self.url),
             certificate_dir: certificate_directory(&self.config, &name, &self.url),
+            acme_scope: self.state_directory("acme"),
             geo_cache: config_source::cache_directory(&self.config, "geodata", "remote", &name),
             name,
             proxy: self.proxy.clone(),

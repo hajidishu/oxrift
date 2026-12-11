@@ -1,3 +1,4 @@
+mod acme;
 mod http;
 mod node;
 pub mod ppanel;
@@ -58,6 +59,7 @@ pub struct PemIdentity {
 
 #[derive(Clone)]
 pub enum TlsIdentity {
+    Acme(proxy_config::AcmeRequest),
     Pem(PemIdentity),
     SelfSigned { server_names: Vec<String> },
 }

@@ -52,6 +52,15 @@ pub enum Incoming {
 
 impl Ingress {
     pub fn new(transport: Transport, security: &Security, base: &Path) -> Result<Self> {
+        Self::with_certificate(transport, security, base, None)
+    }
+
+    pub fn with_certificate(
+        transport: Transport,
+        security: &Security,
+        base: &Path,
+        live: Option<&Arc<crate::security::LiveCertificate>>,
+    ) -> Result<Self> {
         proxy_config::validate_inbound_layers(&transport, security)?;
         let mkcp = mkcp_config(&transport, base)?;
         let (tls, reality) = if matches!(security, Security::Reality { .. }) {
@@ -60,7 +69,7 @@ impl Ingress {
                 Some(reality::RealityServer::new(security, &transport, base)?),
             )
         } else {
-            (tls::acceptor(security, &transport, base)?, None)
+            (tls::acceptor(security, &transport, base, live)?, None)
         };
         Ok(Self {
             xhttp: xhttp_server(&transport)?,
@@ -73,17 +82,24 @@ impl Ingress {
     }
 
     pub fn with_pem(transport: Transport, certificate: &str, key: &str) -> Result<Self> {
-        let tls = Some(tls::accept_pem(
-            certificate.as_bytes(),
-            key.as_bytes(),
-            &transport,
-            &[],
-        )?);
+        let tls = tls::accept_pem(certificate.as_bytes(), key.as_bytes(), &transport, &[])?;
+        Self::with_acceptor(transport, tls)
+    }
+
+    pub fn with_live(
+        transport: Transport,
+        live: &Arc<crate::security::LiveCertificate>,
+    ) -> Result<Self> {
+        let tls = tls::accept_live(live, &transport, &[]);
+        Self::with_acceptor(transport, tls)
+    }
+
+    fn with_acceptor(transport: Transport, tls: tokio_rustls::TlsAcceptor) -> Result<Self> {
         Ok(Self {
             xhttp: xhttp_server(&transport)?,
             mkcp: mkcp_config(&transport, Path::new("."))?,
             transport,
-            tls,
+            tls: Some(tls),
             reality: None,
             switchable: false,
         })

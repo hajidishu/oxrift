@@ -19,6 +19,8 @@ pub struct Config {
     pub config_files: BTreeMap<String, PathBuf>,
     pub system_proxy: Option<LocalIngress>,
     pub tun: Option<TunSelection>,
+    #[serde(default)]
+    pub acme: crate::AcmeSettings,
     #[serde(default, deserialize_with = "unique_map")]
     pub remote_configs: BTreeMap<String, RemoteConfig>,
     #[serde(default)]
@@ -409,6 +411,7 @@ pub enum Security {
     Tls {
         server_name: Option<String>,
         certificate_file: Option<PathBuf>,
+        acme: Option<crate::AcmeRequest>,
         ca_file: Option<PathBuf>,
         pinned_peer_cert_sha256: Option<crate::CertificatePin>,
         private_key: Option<SecretReference>,
@@ -431,6 +434,13 @@ pub enum Security {
 }
 
 impl Security {
+    pub fn acme(&self) -> Option<&crate::AcmeRequest> {
+        match self {
+            Self::Tls { acme, .. } => acme.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn fingerprint(&self) -> Fingerprint {
         match self {
             Self::None => Fingerprint::Rustls,

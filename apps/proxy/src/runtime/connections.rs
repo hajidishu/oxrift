@@ -33,6 +33,7 @@ pub struct Shared {
     pub connect: Duration,
     pub idle: Duration,
     pub shutdown: CancellationToken,
+    pub(super) acme: super::acme::Manager,
 }
 
 pub struct NodeState {
