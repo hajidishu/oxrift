@@ -78,6 +78,7 @@ pub async fn serve(
     shared: Arc<Shared>,
     shutdown: CancellationToken,
 ) {
+    let origin = server.local_addr().ok().map(|address| address.ip());
     let mut server = server;
     let mut node = states.borrow_and_update().clone();
     if let Some(current) = &node.shadowsocks {
@@ -181,7 +182,10 @@ pub async fn serve(
             let result = async {
                 let link = tokio::time::timeout(
                     timeout,
-                    router.udp(&inbound, packet.peer, &packet.destination),
+                    proxy_core::network::outbound::received_on(
+                        origin,
+                        router.udp(&inbound, packet.peer, &packet.destination),
+                    ),
                 )
                 .await??;
                 drop(router);

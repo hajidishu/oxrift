@@ -253,14 +253,14 @@ impl Forward {
                                     let budget = self.budget.clone();
                                     let connect = self.connect;
                                     let idle = self.idle;
-                                    flows.spawn(async move {
+                                    flows.spawn(crate::network::outbound::inherit_receiver(async move {
                                         let _permit = permit;
                                         timeout(connect, stream.ready()).await??;
                                         let mut stream = stream;
                                         let mut remote = timeout(connect, router.connect(&inbound, source, &address(target))).await??;
                                         relay::relay(&mut stream, &mut *remote, &budget, idle, None, |_, _| {}).await?;
                                         Ok(())
-                                    });
+                                    }));
                                 }
                                 input = Some(packet);
                             }
@@ -281,11 +281,11 @@ impl Forward {
                                         let connect = self.connect;
                                         let idle = self.idle;
                                         let write = pipe.write.clone();
-                                        flows.spawn(async move {
+                                        flows.spawn(crate::network::outbound::inherit_receiver(async move {
                                             let _permit = permit;
                                             let context = UdpFlow { router, inbound, source, target, connect, idle };
                                             context.run(receive, write).await
-                                        });
+                                        }));
                                     }
                                 }
                             }

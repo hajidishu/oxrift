@@ -9,6 +9,7 @@ use anyhow::Result;
 use proxy_core::{
     protocol::{Destination, datagram::DatagramLink, xudp::GlobalId},
     relay::Flow,
+    routing::UdpSourceKey,
     users::Session,
 };
 use tokio::{
@@ -42,6 +43,7 @@ struct Key {
     destination: Destination,
     route: Option<String>,
     direct_address: Option<SocketAddr>,
+    send_through: UdpSourceKey,
 }
 
 struct Channel {
@@ -128,6 +130,7 @@ impl Carrier<'_> {
             destination: destination.clone(),
             route: route.name().map(str::to_owned),
             direct_address: route.matched_direct_address(),
+            send_through: route.source_key(),
         };
         let binding = Arc::new(Binding {
             id,

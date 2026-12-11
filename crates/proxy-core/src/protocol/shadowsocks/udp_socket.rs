@@ -15,6 +15,10 @@ use tokio::io::ReadBuf;
 pub(super) struct SharedSocket(Arc<UdpSocket>);
 
 impl SharedSocket {
+    pub(super) fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.0.local_addr()
+    }
+
     pub(super) async fn bind(address: SocketAddr) -> io::Result<Self> {
         Ok(Self(Arc::new(
             UdpSocket::listen_with_opts(&address, AcceptOpts::default()).await?,

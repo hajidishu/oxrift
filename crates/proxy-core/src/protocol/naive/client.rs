@@ -24,7 +24,7 @@ pub(crate) struct Client {
     preamble: Preamble,
     resolver: NodeResolver,
     carrier: Carrier,
-    session: Mutex<Option<Session>>,
+    session: Mutex<crate::network::source::Cache<Session>>,
 }
 
 enum Carrier {
@@ -101,7 +101,7 @@ impl Client {
             preamble,
             resolver,
             carrier,
-            session: Mutex::new(None),
+            session: Mutex::new(crate::network::source::Cache::new()),
         })
     }
 
@@ -122,8 +122,9 @@ impl Client {
     }
 
     async fn session(&self, preamble: bool) -> Result<(Session, Vec<Request<()>>)> {
+        let source = crate::network::source::current();
         let mut cached = self.session.lock().await;
-        if let Some(session) = cached.as_ref().filter(|session| session.usable()) {
+        if let Some(session) = cached.get(&source).filter(|session| session.usable()) {
             return Ok((session.clone(), Vec::new()));
         }
         let closed = CancellationToken::new();
@@ -187,7 +188,7 @@ impl Client {
             let (parts, body) = response.into_parts();
             resources = self.preamble.resources(parts, body);
         }
-        *cached = Some(session.clone());
+        cached.put(source, session.clone());
         Ok((session, resources))
     }
 }

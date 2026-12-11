@@ -149,12 +149,12 @@ pub(super) async fn serve(
                 if !node.fresh() || node.mieru.is_none() { continue; }
                 let shared = shared.clone();
                 let account = account.clone();
-                tasks.spawn(async move {
+                tasks.spawn(proxy_core::network::outbound::inherit_receiver(async move {
                     let _permit = permit;
                     if let Err(error) = forward(stream, &node, &shared, peer, &account).await {
                         log::debug!("Mieru stream from {peer}: {error:#}");
                     }
-                });
+                }));
             }
         }
     }
@@ -166,7 +166,8 @@ pub(super) async fn serve_udp(
     shared: Arc<Shared>,
     cancellation: CancellationToken,
 ) {
-    if let Ok(address) = socket.local_addr() {
+    let local = socket.local_addr().ok();
+    if let Some(address) = local {
         log::info!(
             "{} listening on {address} (Mieru UDP)",
             states.borrow().label
@@ -199,7 +200,7 @@ pub(super) async fn serve_udp(
                 let Ok(permit) = shared.permits.clone().try_acquire_owned() else { continue; };
                 let shared = shared.clone();
                 let cancellation = cancellation.clone();
-                jobs.spawn(async move {
+                jobs.spawn(proxy_core::network::outbound::received_on(local.map(|address| address.ip()), async move {
                     let _permit = permit;
                     let user = tokio::select! {
                         _ = cancellation.cancelled() => return,
@@ -217,7 +218,7 @@ pub(super) async fn serve_udp(
                             }
                         }
                     }
-                });
+                }));
             }
         }
     }

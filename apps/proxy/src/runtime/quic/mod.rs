@@ -67,7 +67,8 @@ pub(super) async fn serve(
     shared: Arc<Shared>,
     cancellation: CancellationToken,
 ) {
-    if let Ok(address) = endpoint.local_addr() {
+    let listen = endpoint.local_addr().ok();
+    if let Some(address) = listen {
         log::info!("{} listening on {address} (QUIC)", states.borrow().label);
     }
     let mut tasks = JoinSet::new();
@@ -96,7 +97,7 @@ pub(super) async fn serve(
                                 Ok::<_, anyhow::Error>((connection, authenticated))
                             }).await??;
                             drop(handshake);
-                            carrier_loop(connection, authenticated, states, &shared).await
+                            proxy_core::network::outbound::received_on(connection.local_ip().or_else(|| listen.map(|address| address.ip())), carrier_loop(connection, authenticated, states, &shared)).await
                         } => result,
                     };
                     if let Err(error) = result {
@@ -248,12 +249,12 @@ async fn carrier_loop(
                 let node = node.clone();
                 let shared = shared.clone();
                 let session = session.clone();
-                tasks.spawn(async move {
+                tasks.spawn(proxy_core::network::outbound::inherit_receiver(async move {
                     let _permit = permit;
                     if let Err(error) = tcp(wire, send, recv, &node, &shared, &session, peer).await {
                         log::debug!("{} QUIC stream: {error:#}", node.label);
                     }
-                });
+                }));
             }
             datagram = connection.read_datagram() => {
                 udp.receive(datagram?, UdpRelayMode::Native, &connection, &node, shared, &session);

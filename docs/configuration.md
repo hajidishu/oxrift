@@ -149,7 +149,10 @@ inbounds:
 #       device_limit: 2
 
 outbounds:
-  direct: { protocol: direct }  # “direct”为可自定义的出站名
+  direct:  # “direct”为可自定义的出站名
+    protocol: direct
+    # sendThrough: ["2001:db8::10", "203.0.113.10"]  # 使用本机出口地址
+    # sendThrough: origin  # 使用入站实际接收地址，也可单独填 srcip
   block: { protocol: reject }  # “block”为可自定义的出站名
   proxy:  # “proxy”为可自定义的出站名
     name: "我的代理节点"
@@ -177,6 +180,7 @@ outbounds:
 | 位置 | 字段和用途 |
 | --- | --- |
 | `inbounds.<名称>` | `protocol` 选择协议，`listen` 指定监听地址和端口，`user_set` 引用用户集合。TUN 使用 `tun` 块。见[入站通用字段](inbounds/README.md)。 |
+| `outbounds.<名称>.sendThrough` | 可选。指定源 IP、CIDR、地址列表或单独填写 `origin`、`srcip`。见[绑定出站源 IP](outbounds/README.md#绑定出站源-ip)。 |
 | `user_sets.<集合名>.<用户名>` | `uuid`、`password`、`key` 是认证凭据。`flow` 用于 VLESS Vision。`speed_limit`、`device_limit` 分别控制速率和同时在线的来源 IP 数。见[用户集合](inbounds/README.md#用户集合)。 |
 | `outbounds.<名称>` | `name` 是可选显示名称，`protocol` 选择协议，`server`、`port` 指定远端节点。路由和 DNS 引用映射键。见[出站通用字段](outbounds/README.md)。 |
 | `transport`、`security` | 入站和出站的[传输类型及子字段](transports/README.md)与[安全类型及子字段](security/README.md)按协议选择。 |

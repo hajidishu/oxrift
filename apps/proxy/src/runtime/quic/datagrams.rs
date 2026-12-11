@@ -159,10 +159,14 @@ impl Sessions {
             shared: shared.clone(),
             session: session.clone(),
         };
-        let task = self.tasks.spawn(async move {
-            let _connection = permit;
-            associate(carrier, id, mode, recv).await
-        });
+        let task = self
+            .tasks
+            .spawn(proxy_core::network::outbound::inherit_receiver(
+                async move {
+                    let _connection = permit;
+                    associate(carrier, id, mode, recv).await
+                },
+            ));
         self.sessions.insert(id, Association { mode, input, task });
     }
 }
@@ -216,7 +220,7 @@ async fn associate(
                         ).await else {
                             return Ok(true);
                         };
-                        if !route.is_direct() {
+                        if !route.uses_shared_direct_socket() {
                             proxies.retain(|_, proxy| !proxy.is_closed());
                             if proxies.len() == MAX_PROXY_DESTINATIONS || proxy_tasks.len() == MAX_PROXY_DESTINATIONS {
                                 return Ok(true);

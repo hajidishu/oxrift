@@ -125,7 +125,7 @@ pub(super) async fn serve(
         let shutdown = shutdown.clone();
         let duration = shared.connect;
         let account = account.clone();
-        jobs.spawn(async move {
+        jobs.spawn(proxy_core::network::outbound::inherit_receiver(async move {
             let _permit = permit;
             let link = tokio::select! {
                 _ = shutdown.cancelled() => return,
@@ -134,7 +134,7 @@ pub(super) async fn serve(
             if let Ok(Ok(link)) = link {
                 let _ = forward(server, peer, destination, link, receive, shutdown, account).await;
             }
-        });
+        }));
     }
     shutdown.cancel();
     while jobs.join_next().await.is_some() {}

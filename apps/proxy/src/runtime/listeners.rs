@@ -234,10 +234,13 @@ async fn serve_tcp(
                         carriers.spawn(async move {
                             let node = states.borrow().clone();
                             let Some(ingress) = &node.ingress else { return; };
-                            let local = (node.protocol == proxy_config::Protocol::Socks5)
+                            let local = (node.protocol == proxy_config::Protocol::Socks5 || node.router.needs_origin())
                                 .then(|| socket.local_addr().ok())
                                 .flatten();
                             let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
+                            let origin = node.tproxy.as_ref().map(|(listen, _)| listen.ip())
+                                .or_else(|| local.map(|address| address.ip()));
+                            proxy_core::network::outbound::received_on(origin, async {
                             match accepted {
                                 Ok(Ok(Incoming::One(stream))) if node.mieru.is_some() => {
                                     let _carrier = carrier;
@@ -292,7 +295,7 @@ async fn serve_tcp(
                                                 let shared = shared.clone();
                                                 let cancellation = cancellation.clone();
                                                 let authenticated = authenticated.clone();
-                                                tasks.spawn(async move {
+                                                tasks.spawn(proxy_core::network::outbound::inherit_receiver(async move {
                                                     let on_auth = move || {
                                                         authenticated.cancel();
                                                         if let Some(authenticate) = stream.authenticate {
@@ -302,7 +305,7 @@ async fn serve_tcp(
                                                     if let Err(error) = connection(node, shared, stream.stream, Peer { remote: peer, local }, cancellation, permit, on_auth).await {
                                                         log::debug!("connection from {peer}: {error:#}");
                                                     }
-                                                });
+                                                }));
                                             }
                                         }
                                     }
@@ -310,6 +313,7 @@ async fn serve_tcp(
                                 Ok(Err(error)) => log::debug!("transport from {peer}: {error:#}"),
                                 Err(_) => log::debug!("transport handshake timeout from {peer}"),
                             }
+                            }).await;
                         });
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}

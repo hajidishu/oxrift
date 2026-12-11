@@ -106,12 +106,12 @@ pub(super) async fn serve(
                 if !node.fresh() || node.anytls.is_none() { continue; }
                 let shared = shared.clone();
                 let account = account.clone();
-                tasks.spawn(async move {
+                tasks.spawn(proxy_core::network::outbound::inherit_receiver(async move {
                     let _permit = permit;
                     if let Err(error) = forward(stream, &node, &shared, peer, &account).await {
                         log::debug!("AnyTLS stream from {peer}: {error:#}");
                     }
-                });
+                }));
             }
         }
     }

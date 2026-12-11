@@ -115,10 +115,10 @@ pub(in crate::runtime) async fn serve(
         flows.insert(key, send);
         let node = Arc::clone(&node);
         let shared = Arc::clone(&shared);
-        tasks.spawn(async move {
+        tasks.spawn(outbound::received_on(Some(listener.ip()), async move {
             let _permit = permit;
             forward(&node, &shared, client, original, messages).await
-        });
+        }));
     }
 }
 

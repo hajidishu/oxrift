@@ -133,9 +133,9 @@ impl Server {
                     let (request, reply) = request?;
                     let server = self.clone();
                     let forward = forward.clone();
-                    requests.spawn(async move {
+                    requests.spawn(crate::network::outbound::inherit_receiver(async move {
                         let _ = server.h2_request(request, reply, forward, peer).await;
-                    });
+                    }));
                 }
             }
         }
@@ -166,7 +166,7 @@ impl Server {
                     let Some(request) = request? else { return Ok(()); };
                     let server = self.clone();
                     let forward = forward.clone();
-                    requests.spawn(async move {
+                    requests.spawn(crate::network::outbound::inherit_receiver(async move {
                         let Ok(Ok((request, mut stream))) = timeout(forward.handshake, request.resolve_request()).await else { return; };
                         let reply = server.respond(request, &forward, peer).await;
                         let _ = async {
@@ -181,7 +181,7 @@ impl Server {
                             }
                             Ok::<_, anyhow::Error>(())
                         }.await;
-                    });
+                    }));
                 }
             }
         }

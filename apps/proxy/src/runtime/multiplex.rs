@@ -88,10 +88,10 @@ pub(super) async fn serve(
                     continue;
                 };
                 let (node, shared, account) = (node.clone(), shared.clone(), account.clone());
-                tasks.spawn(async move {
+                tasks.spawn(proxy_core::network::outbound::inherit_receiver(async move {
                     let (_slot, _permit) = (slot, permit);
                     forward(stream, &node.name, &policy.router, &shared, &account, peer).await
-                });
+                }));
             }
         }
     }

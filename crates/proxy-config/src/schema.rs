@@ -313,6 +313,8 @@ pub struct Outbound {
     /// Display name for graphical clients.
     pub name: Option<String>,
     pub protocol: Protocol,
+    #[serde(rename = "sendThrough")]
+    pub send_through: Option<crate::SendThrough>,
     pub server: Option<String>,
     pub port: Option<u16>,
     pub uuid: Option<SecretValue>,
