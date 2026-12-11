@@ -21,6 +21,7 @@ const LISTENER_REVISION: &str = "X-PPanel-Listener-Revision";
 const LISTENER_ROLLBACK: &str = "X-PPanel-Listener-Rollback";
 const LISTENER_ID_V1: &str = "listener-id-v1";
 const REPORT_ID: &str = "Idempotency-Key";
+const MAX_ONLINE_RECORDS: usize = 10_000;
 
 pub struct Ppanel {
     url: Url,
@@ -127,6 +128,17 @@ struct Envelope<T> {
 #[derive(Deserialize)]
 struct Ack {
     code: u16,
+}
+
+#[derive(Serialize)]
+struct OnlineUser {
+    uid: u64,
+    ip: IpAddr,
+}
+
+#[derive(Serialize)]
+struct OnlineReport<'a> {
+    users: &'a [OnlineUser],
 }
 
 #[derive(Deserialize)]
@@ -366,15 +378,19 @@ impl Ppanel {
         scope: &Listener,
         users: &BTreeMap<u64, Vec<IpAddr>>,
     ) -> Result<()> {
-        let records: Vec<_> = users
+        let mut records = users
             .iter()
-            .flat_map(|(&uid, ips)| {
-                ips.iter()
-                    .map(move |ip| serde_json::json!({ "uid": uid, "ip": ip }))
-            })
-            .collect();
-        let request = self.listener_request(Method::POST, server, scope, "online")?;
-        acknowledged(request.json(&serde_json::json!({ "users": records }))).await
+            .flat_map(|(&uid, ips)| ips.iter().copied().map(move |ip| OnlineUser { uid, ip }));
+        let mut batch = Vec::new();
+        loop {
+            batch.extend(records.by_ref().take(MAX_ONLINE_RECORDS));
+            if batch.is_empty() {
+                return Ok(());
+            }
+            let request = self.listener_request(Method::POST, server, scope, "online")?;
+            acknowledged(request.json(&OnlineReport { users: &batch })).await?;
+            batch.clear();
+        }
     }
 
     pub async fn device(
