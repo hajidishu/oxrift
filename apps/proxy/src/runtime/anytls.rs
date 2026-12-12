@@ -136,14 +136,14 @@ async fn forward(
         )
         .await??;
         let link = match &fixed {
-            Some(target) => Some(
+            Some(target) if !node.router.inspect_udp(&node.name, target) => Some(
                 acknowledge(
                     acknowledgment,
                     timeout(shared.connect, node.router.udp(&node.name, peer, target)).await,
                 )
                 .await?,
             ),
-            None => {
+            _ => {
                 acknowledgment.send(None).await?;
                 None
             }

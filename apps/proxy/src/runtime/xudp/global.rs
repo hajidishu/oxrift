@@ -9,7 +9,7 @@ use anyhow::Result;
 use proxy_core::{
     protocol::{Destination, datagram::DatagramLink, xudp::GlobalId},
     relay::Flow,
-    routing::UdpSourceKey,
+    routing::{UdpSourceKey, sniff::Sniffed},
     users::Session,
 };
 use tokio::{
@@ -41,6 +41,7 @@ struct Key {
     id: GlobalId,
     peer_ip: IpAddr,
     destination: Destination,
+    redirect: Option<Destination>,
     route: Option<String>,
     direct_address: Option<SocketAddr>,
     send_through: UdpSourceKey,
@@ -72,6 +73,13 @@ pub(super) struct Attachment {
 impl Attachment {
     pub fn needs_reopen(&self) -> bool {
         self.channel.packets.is_closed() && !self.binding.active.is_cancelled()
+    }
+
+    pub async fn closed(&self) {
+        tokio::select! {
+            _ = self.channel.packets.closed() => {}
+            _ = self.binding.active.cancelled() => {}
+        }
     }
 
     pub fn send(&self, payload: Payload) {
@@ -115,12 +123,13 @@ impl Carrier<'_> {
         id: u16,
         global: GlobalId,
         destination: &Destination,
+        found: Option<&Sniffed>,
     ) -> Result<Attachment> {
-        let route = timeout(
+        let (route, redirect) = timeout(
             self.shared.connect,
             self.node
                 .router
-                .udp_route(&self.node.name, self.peer, destination),
+                .udp_selection(&self.node.name, self.peer, destination, None, found),
         )
         .await??;
         let key = Key {
@@ -128,6 +137,7 @@ impl Carrier<'_> {
             id: global,
             peer_ip: self.peer.ip(),
             destination: destination.clone(),
+            redirect: redirect.clone(),
             route: route.name().map(str::to_owned),
             direct_address: route.matched_direct_address(),
             send_through: route.source_key(),
@@ -157,7 +167,7 @@ impl Carrier<'_> {
         }
 
         let permit = self.shared.permits.clone().try_acquire_owned()?;
-        let (packets, receive) = mpsc::channel(4);
+        let (packets, receive) = mpsc::channel(8);
         let (send_binding, current) = watch::channel(Some(binding.clone()));
         let channel = Arc::new(Channel {
             packets,
@@ -179,9 +189,9 @@ impl Carrier<'_> {
             let _cleanup = cleanup;
             let _permit = permit;
             let forward = async {
-                let link =
-                    timeout(shared.connect, router.open_udp(route, &destination, None)).await??;
-                forward(link, &destination, receive, current, &shared).await
+                let dial = redirect.as_ref().unwrap_or(&destination);
+                let link = timeout(shared.connect, router.open_udp(route, dial, None)).await??;
+                forward(link, &destination, dial, receive, current, &shared).await
             };
             tokio::select! {
                 _ = shared.shutdown.cancelled() => {},
@@ -220,6 +230,7 @@ impl Drop for Cleanup {
 async fn forward(
     mut link: DatagramLink,
     destination: &Destination,
+    dial: &Destination,
     mut packets: mpsc::Receiver<Queued>,
     mut current: watch::Receiver<Option<Arc<Binding>>>,
     shared: &Shared,
@@ -247,7 +258,7 @@ async fn forward(
                 if binding.active.is_cancelled() {
                     continue;
                 }
-                link.send(destination, &payload.data).await?;
+                link.send(dial, &payload.data).await?;
                 binding.user.count(Flow::Upload, payload.data.len());
                 idle.as_mut().reset(Instant::now() + active);
             }

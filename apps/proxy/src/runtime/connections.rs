@@ -259,16 +259,22 @@ pub(super) async fn connection(
             let forward = async {
                 match command {
                     vmess::Command::Udp(destination) => {
-                        let link = timeout(
-                            shared.connect,
-                            node.router.udp(&node.name, peer, &destination),
-                        )
-                        .await??;
+                        let link = if node.router.inspect_udp(&node.name, &destination) {
+                            None
+                        } else {
+                            Some(
+                                timeout(
+                                    shared.connect,
+                                    node.router.udp(&node.name, peer, &destination),
+                                )
+                                .await??,
+                            )
+                        };
                         let stream = request.accept(stream).await?;
                         super::stream_udp::forward(
                             stream,
                             super::stream_udp::Framing::Uot(Some(destination)),
-                            Some(link),
+                            link,
                             &node,
                             &shared,
                             peer,
@@ -482,6 +488,18 @@ pub(super) async fn connection(
                         .destination
                         .as_ref()
                         .context("missing VLESS UDP destination")?;
+                    if node.router.inspect_udp(&node.name, destination) {
+                        vless::write_response(&mut stream).await?;
+                        let session = Arc::new(session);
+                        return tokio::select! {
+                            result = super::stream_udp::forward(
+                                stream, super::stream_udp::Framing::Uot(Some(destination.clone())),
+                                None, &node, &shared, peer, &session,
+                            ) => result,
+                            _ = session.cancel().cancelled() => Ok(()),
+                            _ = cancellation.cancelled() => Ok(()),
+                        };
+                    }
                     let link = timeout(
                         shared.connect,
                         node.router.udp(&node.name, peer, destination),

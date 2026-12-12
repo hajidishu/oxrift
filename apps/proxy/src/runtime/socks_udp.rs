@@ -14,10 +14,11 @@ use proxy_core::{
     Stream,
     protocol::{
         Destination,
-        datagram::{DatagramBuffer, DatagramLink, receive_from},
+        datagram::{DatagramBuffer, receive_from},
         socks5,
     },
     relay::Flow,
+    routing::{UdpPackets, UdpTunnel},
     users::Session,
 };
 use tokio::{
@@ -115,7 +116,7 @@ pub(super) async fn serve(
         let Ok(permit) = shared.permits.clone().try_acquire_owned() else {
             continue;
         };
-        let (send, receive) = mpsc::channel(4);
+        let (send, receive) = mpsc::channel(8);
         if send.try_send(packet).is_err() {
             continue;
         }
@@ -124,12 +125,17 @@ pub(super) async fn serve(
         let node = node.clone();
         let shutdown = shutdown.clone();
         let duration = shared.connect;
+        let budget = shared.budget.clone();
         let account = account.clone();
         jobs.spawn(proxy_core::network::outbound::inherit_receiver(async move {
             let _permit = permit;
+            let (receive, found) = tokio::select! {
+                _ = shutdown.cancelled() => return,
+                packets = node.router.udp_packets(&node.name, &destination, receive, |p| &p.data, &budget) => packets,
+            };
             let link = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                link = timeout(duration, node.router.udp_for_association(&node.name, peer, &destination, Some(association))) => link,
+                link = timeout(duration, node.router.udp_tunnel(&node.name, peer, &destination, found.as_ref(), Some(association))) => link,
             };
             if let Ok(Ok(link)) = link {
                 let _ = forward(server, peer, destination, link, receive, shutdown, account).await;
@@ -145,8 +151,8 @@ async fn forward(
     socket: Arc<UdpSocket>,
     peer: SocketAddr,
     destination: Destination,
-    mut link: DatagramLink,
-    mut packets: mpsc::Receiver<Packet>,
+    mut link: UdpTunnel,
+    mut packets: UdpPackets<Packet>,
     shutdown: CancellationToken,
     account: Option<Arc<Session>>,
 ) -> Result<()> {

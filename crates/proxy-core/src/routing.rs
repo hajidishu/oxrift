@@ -1,5 +1,7 @@
 pub mod geodata;
 mod ingress;
+mod udp_ingress;
+pub use udp_ingress::{UdpPackets, UdpTunnel};
 pub(crate) mod matcher;
 pub mod rule_sets;
 pub mod sniff;
@@ -518,25 +520,40 @@ impl Router {
         ipv4: Option<bool>,
         sniffed: Option<&Sniffed>,
     ) -> Result<(DatagramLink, Destination)> {
-        let destination = self.sniffed_destination(&original, sniffed);
+        let (route, override_target) = self
+            .udp_selection(inbound, source, &original, ipv4, sniffed)
+            .await?;
+        let target = override_target.unwrap_or(original);
+        let link = self.open_udp(route, &target, None).await?;
+        Ok((link, target))
+    }
+
+    pub async fn udp_selection(
+        &self,
+        inbound: &str,
+        source: SocketAddr,
+        original: &Destination,
+        ipv4: Option<bool>,
+        sniffed: Option<&Sniffed>,
+    ) -> Result<(UdpRoute, Option<Destination>)> {
+        let destination = self.sniffed_destination(original, sniffed);
         let route = self
             .select_udp(
                 inbound,
                 source,
                 RouteTarget {
-                    original: &original,
+                    original,
                     destination: &destination,
                     ipv4,
                     sniffed,
                 },
             )
             .await?;
-        let link = self.open_udp(route, &destination, None).await?;
         Ok((
-            link,
+            route,
             match destination {
-                Cow::Owned(target) => target,
-                Cow::Borrowed(_) => original,
+                Cow::Owned(target) if target != *original => Some(target),
+                _ => None,
             },
         ))
     }
@@ -547,17 +564,10 @@ impl Router {
         source: SocketAddr,
         target: &Destination,
     ) -> Result<UdpRoute> {
-        self.select_udp(
-            inbound,
-            source,
-            RouteTarget {
-                original: target,
-                destination: target,
-                ipv4: None,
-                sniffed: None,
-            },
-        )
-        .await
+        Ok(self
+            .udp_selection(inbound, source, target, None, None)
+            .await?
+            .0)
     }
 
     async fn select_udp(

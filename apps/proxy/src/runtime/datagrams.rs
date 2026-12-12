@@ -4,10 +4,11 @@ use anyhow::Result;
 use proxy_core::{
     protocol::{
         Destination,
-        datagram::{DatagramBuffer, DatagramLink, MAX_DATAGRAM},
+        datagram::{DatagramBuffer, MAX_DATAGRAM},
         shadowsocks::{PacketWindow, ServerDatagram, UdpReply, UdpServer},
     },
     relay::Flow,
+    routing::{UdpPackets, UdpTunnel},
     users::Session,
 };
 use tokio::{
@@ -154,7 +155,7 @@ pub async fn serve(
         let Ok(connection) = shared.permits.clone().try_acquire_owned() else {
             continue;
         };
-        let (sender, receiver) = mpsc::channel(4);
+        let (sender, receiver) = mpsc::channel(8);
         if sender.try_send(payload).is_err() {
             continue;
         }
@@ -164,6 +165,7 @@ pub async fn serve(
         peers.insert(key, sender);
         let shutdown = shutdown.clone();
         let timeout = shared.connect;
+        let budget = shared.budget.clone();
         let router = node.router.clone();
         let inbound = node.name.clone();
         let users = node.users.clone();
@@ -180,11 +182,26 @@ pub async fn serve(
                 None => None,
             };
             let result = async {
+                let (receiver, found) = router
+                    .udp_packets(
+                        &inbound,
+                        &packet.destination,
+                        receiver,
+                        |p| &p.bytes,
+                        &budget,
+                    )
+                    .await;
                 let link = tokio::time::timeout(
                     timeout,
                     proxy_core::network::outbound::received_on(
                         origin,
-                        router.udp(&inbound, packet.peer, &packet.destination),
+                        router.udp_tunnel(
+                            &inbound,
+                            packet.peer,
+                            &packet.destination,
+                            found.as_ref(),
+                            None,
+                        ),
                     ),
                 )
                 .await??;
@@ -211,9 +228,9 @@ pub async fn serve(
 async fn associate(
     mut reply: UdpReply,
     destination: &Destination,
-    mut packets: mpsc::Receiver<Packet>,
+    mut packets: UdpPackets<Packet>,
     session: Option<&Session>,
-    mut link: DatagramLink,
+    mut link: UdpTunnel,
 ) -> Result<()> {
     let idle = sleep(IDLE_LIMIT);
     tokio::pin!(idle);

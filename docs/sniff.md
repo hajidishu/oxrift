@@ -43,6 +43,12 @@ routing:
 
 SOCKS5、HTTP CONNECT 等客户端可能要等代理确认后才发送握手。对于需要嗅探的隧道，Oxrift 会在认证后先确认请求，再读取数据并选择出站。此时命中拒绝规则或连接上游失败，客户端会看到隧道关闭。其他连接沿用原来的响应时机。
 
+### UDP
+
+QUIC 嗅探使用解封装后的 UDP 报文。SOCKS5 UDP、Shadowsocks、VLESS、VMess、Trojan、AnyTLS、Snell v3 及以上、Mieru、Hysteria2、TUIC 和 MASQUE 的 UDP 流量均可参与。XUDP 和 UDP over TCP 按还原后的目标处理。HTTP CONNECT 仅支持 TCP，NaïveProxy 的 UDP 需要启用 UDP over TCP。
+
+同一个关联中的不同目标分别选路。一个目标首次选路后，后续报文复用结果，直到该转发会话结束。嗅探最多暂存 8 个 UDP 报文，TCP 最多读取 32 KiB。
+
 ## 路由和实际目标
 
 - `route_only` 将嗅探域名交给域名规则。IP 规则和拨号继续使用原目标。
