@@ -1,4 +1,5 @@
 mod certificates;
+mod listener_tasks;
 mod policy;
 mod ppanel;
 mod reporting;
@@ -89,7 +90,7 @@ struct Running {
     state: watch::Sender<Arc<NodeState>>,
     endpoint: Option<quinn::Endpoint>,
     cancellation: CancellationToken,
-    task: JoinHandle<()>,
+    tasks: listener_tasks::Tasks,
     udp: Option<(CancellationToken, JoinHandle<()>)>,
     config: Node,
     _certificate: Option<acme::Lease>,
@@ -177,7 +178,7 @@ async fn run(
     state.geodata.stop().await;
     if let Some(running) = state.running {
         running.cancellation.cancel();
-        let _ = running.task.await;
+        running.tasks.join().await;
         if let Some((_, task)) = running.udp {
             let _ = task.await;
         }
@@ -571,6 +572,17 @@ async fn apply(
         credentials: None,
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     };
+    if let Some(current) = running.as_mut()
+        && current.addr == node.listen
+        && matches!(current.config.protocol, NodeProtocol::Naive { .. })
+        && state.naive.is_some()
+    {
+        current.update_naive(state, shared).await?;
+        current.config = node;
+        current._certificate = certificate;
+        applied();
+        return Ok(());
+    }
     if let Some(current) = running.as_mut().filter(|current| {
         current.addr == node.listen
             && SocketKind::for_node(&current.state.borrow()) == SocketKind::for_node(&state)
@@ -584,12 +596,6 @@ async fn apply(
             current.state.borrow().quic_transport.is_some() == state.quic_transport.is_some(),
             "changing the QUIC transport type requires a different listener address or a restart"
         );
-        if let (Some(endpoint), Some(config)) = (
-            &current.endpoint,
-            state.naive.as_ref().and_then(|s| s.http3.as_ref()),
-        ) {
-            endpoint.set_server_config(Some(config.clone()));
-        }
         if let (Some(endpoint), Some(proposed)) = (&current.endpoint, &state.quic_transport) {
             endpoint.set_server_config(Some(proposed.clone()));
         }
@@ -637,12 +643,12 @@ async fn apply(
     let (updates, rx) = watch::channel(Arc::new(state));
     let cancellation = shared.shutdown.child_token();
     let udp = udp.map(|server| spawn_shadowsocks_udp(server, &updates, shared, &cancellation));
-    let task = tokio::spawn(listener.serve(rx, shared.clone(), cancellation.clone()));
+    let tasks = listener_tasks::Tasks::start(listener, rx, shared, &cancellation);
     if let Some(previous) = running.replace(Running {
         addr: node.listen,
         state: updates,
         endpoint,
-        task,
+        tasks,
         udp,
         cancellation,
         config: node,

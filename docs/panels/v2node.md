@@ -76,6 +76,8 @@ remote_configs:
 | UDP | HTTP/3（QUIC） | HTTP/3 |
 | TCP + UDP | 同一端口号同时监听 HTTP/2 和 HTTP/3 | 默认 HTTP/2 |
 
+切换监听网络时，保留的监听和连接继续工作，关闭的监听会断开对应连接。新增监听端口被占用时，Oxrift 保留原有配置并在下次同步时重试。
+
 QUIC 拥塞控制支持 `bbr`（默认）、`cubic` 和 `reno`。这里的 UDP 指客户端与代理之间的 QUIC 连接，托管节点转发的是 TCP 请求。
 
 [AnyTLS](../inbounds/anytls.md) 选择 TCP，安全性可选 TLS 或 [REALITY](../security/reality.md)。REALITY 优先使用面板指定的目标，留空时使用 SNI 和面板指定的目标端口（默认 `443`）。两种方式都支持面板填充方案。订阅中的用户 UUID 用作密码。放行节点的 TCP 端口即可承载 TCP 和 UDP 流量。
