@@ -159,15 +159,15 @@ async fn forward(
         )
         .await;
     }
-    let mut target = acknowledge(
+    let plan = acknowledge(
         acknowledgment,
-        timeout(
-            shared.connect,
-            node.router.connect(&node.name, peer, &destination),
-        )
-        .await,
+        timeout(shared.connect, node.tcp(shared, peer).prepare(&destination)).await,
     )
     .await?;
+    let mut target = node
+        .tcp(shared, peer)
+        .finish(plan, &mut *stream, Some(account))
+        .await?;
     relay::relay(
         &mut *stream,
         &mut *target,

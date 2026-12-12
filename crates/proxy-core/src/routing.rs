@@ -1,7 +1,9 @@
 pub mod geodata;
+mod ingress;
 pub(crate) mod matcher;
 pub mod rule_sets;
 pub mod sniff;
+pub use ingress::{TcpIngress, TcpPlan};
 
 use std::{
     borrow::Cow,
@@ -375,7 +377,7 @@ impl Router {
     ) -> Option<&Sniffer> {
         self.sniffer
             .as_ref()
-            .filter(|sniffer| sniffer.applies(inbound, target, original))
+            .filter(|sniffer| sniffer.applies(inbound, target, Some(original)))
     }
 
     fn sniffed_destination<'a>(

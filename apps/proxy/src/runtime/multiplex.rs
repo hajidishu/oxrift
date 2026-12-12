@@ -105,12 +105,13 @@ async fn forward(
     account: &Session,
     peer: SocketAddr,
 ) -> Result<()> {
+    let tcp = router.tcp_ingress(inbound, peer, &shared.budget, shared.connect);
     let target = async {
         let destination = timeout(shared.handshake, mux::read_target(&mut stream)).await??;
-        timeout(shared.connect, router.connect(inbound, peer, &destination)).await?
+        timeout(shared.connect, tcp.prepare(&destination)).await?
     }
     .await;
-    let mut target = match target {
+    let plan = match target {
         Ok(target) => target,
         Err(error) => {
             let _ = timeout(shared.handshake, mux::respond(&mut stream, false)).await;
@@ -118,6 +119,7 @@ async fn forward(
         }
     };
     timeout(shared.handshake, mux::respond(&mut stream, true)).await??;
+    let mut target = tcp.finish(plan, &mut *stream, Some(account)).await?;
     relay::relay(
         &mut *stream,
         &mut *target,

@@ -14,7 +14,7 @@ use proxy_core::{
         mux, shadowsocks, snell, socks5, trojan, uot, vless, vmess,
     },
     relay::{self, BufferBudget},
-    routing::Router,
+    routing::{Router, TcpIngress},
     transport::Ingress,
     users::{Session, Users},
 };
@@ -64,6 +64,11 @@ pub struct NodeState {
 }
 
 impl NodeState {
+    pub(super) fn tcp<'a>(&'a self, shared: &'a Shared, peer: SocketAddr) -> TcpIngress<'a> {
+        self.router
+            .tcp_ingress(&self.name, peer, &shared.budget, shared.connect)
+    }
+
     pub(super) fn fresh(&self) -> bool {
         self.staleness.as_ref().is_none_or(|(updated, limit)| {
             updated.lock().expect("staleness lock poisoned").elapsed() <= *limit
@@ -206,10 +211,10 @@ pub(super) async fn connection(
             }
             let connection = timeout(
                 shared.connect,
-                node.router.connect(&node.name, peer, &destination),
+                node.tcp(&shared, peer).prepare(&destination),
             )
             .await;
-            let mut target = match connection {
+            let plan = match connection {
                 Ok(Ok(target)) => target,
                 Ok(Err(error)) => {
                     socks5::respond(&mut stream, 5).await?;
@@ -221,6 +226,10 @@ pub(super) async fn connection(
                 }
             };
             socks5::respond(&mut stream, 0).await?;
+            let mut target = node
+                .tcp(&shared, peer)
+                .finish(plan, &mut *stream, account.as_ref())
+                .await?;
             tokio::select! {
                 result = relay::relay_streams(
                     &mut *stream, &mut *target, &shared.budget, shared.idle,
@@ -295,12 +304,16 @@ pub(super) async fn connection(
                             )
                             .await;
                         }
-                        let mut target = timeout(
+                        let plan = timeout(
                             shared.connect,
-                            node.router.connect(&node.name, peer, &destination),
+                            node.tcp(&shared, peer).prepare(&destination),
                         )
                         .await??;
                         let mut stream = request.accept(stream).await?;
+                        let mut target = node
+                            .tcp(&shared, peer)
+                            .finish(plan, &mut *stream, Some(&account))
+                            .await?;
                         relay::relay(
                             &mut *stream,
                             &mut *target,
@@ -346,11 +359,10 @@ pub(super) async fn connection(
             let forward = async {
                 match request {
                     trojan::Request::Connect(destination) => {
-                        let mut target = timeout(
-                            shared.connect,
-                            node.router.connect(&node.name, peer, &destination),
-                        )
-                        .await??;
+                        let mut target = node
+                            .tcp(&shared, peer)
+                            .open(&destination, &mut *stream, Some(&account))
+                            .await?;
                         relay::relay(
                             &mut *stream,
                             &mut *target,
@@ -448,15 +460,17 @@ pub(super) async fn connection(
                         )
                         .await;
                     }
-                    let mut target = timeout(
-                        shared.connect,
-                        node.router.connect(&node.name, peer, destination),
-                    )
-                    .await??;
+                    let plan =
+                        timeout(shared.connect, node.tcp(&shared, peer).prepare(destination))
+                            .await??;
                     vless::write_response(&mut stream).await?;
                     if request.flow.is_some() {
                         stream = vless::vision::wrap(stream, request.user, false, true)?;
                     }
+                    let mut target = node
+                        .tcp(&shared, peer)
+                        .finish(plan, &mut *stream, Some(&session))
+                        .await?;
                     tokio::select! {
                         result = relay::relay_streams(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |flow, count| session.count(flow, count)) => result?,
                         _ = session.cancel().cancelled() => {}
@@ -513,11 +527,10 @@ pub(super) async fn connection(
                     .uot(stream, version, session.map(Arc::new), &cancellation)
                     .await;
             }
-            let mut target = timeout(
-                shared.connect,
-                node.router.connect(&node.name, peer, &destination),
-            )
-            .await??;
+            let mut target = node
+                .tcp(&shared, peer)
+                .open(&destination, &mut *stream, session.as_ref())
+                .await?;
             // Established relays only need their session and the chosen sockets.
             drop(node);
             tokio::select! {

@@ -32,6 +32,19 @@ pub struct Sniffed {
     pub(super) outer_name: bool,
 }
 
+impl Sniffed {
+    pub(super) fn http_authority(host: &Host) -> Self {
+        Self {
+            protocol: SniffProtocol::Http,
+            domain: match host {
+                Host::Domain(name) => domain(name.as_bytes()),
+                Host::Ip(_) => None,
+            },
+            outer_name: false,
+        }
+    }
+}
+
 enum Probe {
     NeedMore,
     Unknown,
@@ -99,14 +112,14 @@ impl Sniffer {
         &self,
         inbound: &str,
         target: &Destination,
-        original: std::net::IpAddr,
+        original: Option<std::net::IpAddr>,
     ) -> bool {
         (!self.only_missing_domain || matches!(&target.host, Host::Ip(_)))
             && (self.inbounds.is_empty() || self.inbounds.iter().any(|name| name == inbound))
             && !self
                 .skip
                 .iter()
-                .any(|net| net.contains(&original.to_canonical()))
+                .any(|net| original.is_some_and(|ip| net.contains(&ip.to_canonical())))
     }
 
     pub(super) fn destination<'a>(
@@ -129,7 +142,7 @@ impl Sniffer {
         Cow::Borrowed(target)
     }
 
-    fn port(&self, protocol: SniffProtocol, port: u16) -> bool {
+    pub(super) fn port(&self, protocol: SniffProtocol, port: u16) -> bool {
         self.ports
             .get(&protocol)
             .is_some_and(|ranges| ranges.iter().any(|range| range.contains(&port)))

@@ -234,14 +234,11 @@ async fn forward(
     let request = timeout(shared.handshake, socks5::read_command(&mut stream)).await??;
     match request {
         socks5::Request::Connect(destination) => {
-            let result = timeout(
-                shared.connect,
-                node.router.connect(&node.name, peer, &destination),
-            )
-            .await
-            .context("Mieru outbound connection timeout")
-            .and_then(|result| result);
-            let mut target = match result {
+            let result = timeout(shared.connect, node.tcp(shared, peer).prepare(&destination))
+                .await
+                .context("Mieru outbound connection timeout")
+                .and_then(|result| result);
+            let plan = match result {
                 Ok(target) => target,
                 Err(error) => {
                     socks5::respond(&mut stream, 5).await?;
@@ -249,6 +246,10 @@ async fn forward(
                 }
             };
             socks5::respond(&mut stream, 0).await?;
+            let mut target = node
+                .tcp(shared, peer)
+                .finish(plan, &mut *stream, Some(user))
+                .await?;
             relay::relay(
                 &mut *stream,
                 &mut *target,

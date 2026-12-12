@@ -18,7 +18,7 @@ use crate::{
     Stream,
     protocol::{quic, uot},
     relay::{self, BufferBudget, stream_udp},
-    routing::Router,
+    routing::{Router, TcpPlan},
     security::tls,
     transport::http2,
     users::{Session, Users},
@@ -51,7 +51,7 @@ pub struct Forward {
 }
 
 enum Target {
-    Tcp(Stream),
+    Tcp(TcpPlan),
     Uot(uot::Version),
 }
 
@@ -262,7 +262,10 @@ impl Server {
         } else {
             match timeout(
                 forward.connect,
-                forward.router.connect(&forward.inbound, peer, &destination),
+                forward
+                    .router
+                    .tcp_ingress(&forward.inbound, peer, &forward.budget, forward.connect)
+                    .prepare(&destination),
             )
             .await
             {
@@ -347,7 +350,12 @@ impl Tunnel {
                     .uot(stream, version, Some(Arc::new(session)), &forward.stop)
                     .await
             }
-            Target::Tcp(mut target) => {
+            Target::Tcp(plan) => {
+                let mut target = forward
+                    .router
+                    .tcp_ingress(&forward.inbound, peer, &forward.budget, forward.connect)
+                    .finish(plan, &mut *stream, Some(&session))
+                    .await?;
                 tokio::select! {
                     _ = session.cancel().cancelled() => {}
                     result = relay::relay_streams(

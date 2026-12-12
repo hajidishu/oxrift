@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use ipnet::IpNet;
 use serde::Deserialize;
 
-use crate::{Inbound, PortSpec, Protocol};
+use crate::{Inbound, PortSpec};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,15 +46,9 @@ fn only_missing_domain() -> bool {
 impl Sniff {
     pub(crate) fn validate_inbounds(&self, inbounds: &BTreeMap<String, Inbound>) -> Result<()> {
         for name in &self.inbounds {
-            let inbound = inbounds.get(name).with_context(|| {
-                format!("routing.sniff.inbounds references unknown inbound {name}")
-            })?;
             ensure!(
-                matches!(
-                    inbound.protocol,
-                    Protocol::Tun | Protocol::Redirect | Protocol::Tproxy
-                ),
-                "routing.sniff.inbounds: {name} must be a TUN, REDIRECT or TPROXY inbound"
+                inbounds.contains_key(name),
+                "routing.sniff.inbounds references unknown inbound {name}"
             );
         }
         Ok(())

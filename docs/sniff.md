@@ -1,6 +1,6 @@
 # 流量嗅探
 
-嗅探从 HTTP 请求或 TLS、QUIC 握手中提取目标域名，供路由规则使用。将 `sniff` 写在本地代理配置的 `routing` 下面。TUN、Linux REDIRECT 和 TPROXY 支持嗅探。
+嗅探从 HTTP 请求或 TLS、QUIC 握手中提取目标域名，供路由规则使用。将 `sniff` 写在本地代理配置的 `routing` 下面。TUN、Linux REDIRECT、TPROXY 和代理入站都支持嗅探。代理入站在认证和解封装后检查业务流量。
 
 ```yaml
 routing:
@@ -36,6 +36,12 @@ routing:
 | `skip_destination_cidrs` | 可选。原始目标 IP 命中任一网段时跳过嗅探，默认空。单个 IPv4 用 `/32`，单个 IPv6 用 `/128`。 |
 
 `http` 从 HTTP/1.x 请求读取域名，`tls` 读取 TCP 上的 TLS ClientHello，`quic` 读取 QUIC v1/v2 Initial 中的 ClientHello。REDIRECT 只接收 TCP。客户端启用 ECH 时，嗅探可能只看到外层名称。带 ECH 扩展的握手保留原拨号目标，包括携带 GREASE ECH 的握手。
+
+## 代理入站
+
+要根据网站的 SNI 拒绝连接，请将 `only_missing_domain` 设为 `false`，让客户端直接提交域名的连接也参与嗅探。TLS 和 QUIC 使用内层握手的可见名称。Mux 每条子连接独立匹配。普通 HTTP 代理请求使用绝对 URI 中的主机名。
+
+SOCKS5、HTTP CONNECT 等客户端可能要等代理确认后才发送握手。对于需要嗅探的隧道，Oxrift 会在认证后先确认请求，再读取数据并选择出站。此时命中拒绝规则或连接上游失败，客户端会看到隧道关闭。其他连接沿用原来的响应时机。
 
 ## 路由和实际目标
 

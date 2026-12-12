@@ -33,12 +33,9 @@ pub(super) async fn serve(
     loop {
         match request {
             Request::Connect(destination) => {
-                let result = timeout(
-                    shared.connect,
-                    node.router.connect(&node.name, peer, &destination),
-                )
-                .await;
-                let mut target = match result {
+                let result =
+                    timeout(shared.connect, node.tcp(shared, peer).prepare(&destination)).await;
+                let plan = match result {
                     Ok(Ok(target)) => target,
                     failure => {
                         snell::respond(&mut stream, false).await?;
@@ -48,6 +45,10 @@ pub(super) async fn serve(
                     }
                 };
                 snell::respond(&mut stream, true).await?;
+                let mut target = node
+                    .tcp(shared, peer)
+                    .finish(plan, &mut stream, None)
+                    .await?;
                 tokio::select! {
                     _ = stop.cancelled() => return Ok(()),
                     result = relay::relay(&mut stream, &mut *target, &shared.budget, shared.idle, None, |_, _| {}) => result?,
