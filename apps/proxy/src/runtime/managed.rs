@@ -119,7 +119,10 @@ async fn run(
     stop: CancellationToken,
     refresh: Option<Arc<tokio::sync::Notify>>,
 ) {
-    let users = Arc::new(Users::managed().with_device_admission(binding.admission.clone()));
+    let users = Arc::new(
+        Users::managed(binding.adapter.report_short_connections())
+            .with_device_admission(binding.admission.clone()),
+    );
     let mut accounts = Accounts {
         users: users.clone(),
         ..Default::default()
@@ -230,17 +233,15 @@ async fn sync(
         Ok(Update::Changed { value, .. }) => Some(value),
         _ => running.as_ref().map(|r| &r.config),
     };
-    if let Some(config) = current
+    if *limited
+        && let Some(config) = current
         && let Some(fetch) = binding
             .adapter
             .device_counts(binding.id, config.pull_interval)
     {
-        accounts.users.init_device_counts();
-        if *limited {
-            match fetch.await {
-                Ok(counts) => accounts.users.update_device_counts(counts),
-                Err(error) => log::warn!("{}: device counts: {error:#}", binding.name),
-            }
+        match fetch.await {
+            Ok(counts) => accounts.users.update_device_counts(counts),
+            Err(error) => log::warn!("{}: device counts: {error:#}", binding.name),
         }
     }
     let node_result = match node {

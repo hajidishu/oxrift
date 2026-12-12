@@ -57,7 +57,7 @@ impl Devices {
         ip: IpAddr,
         spec: UserSpec,
         counts: Option<&DeviceCounts>,
-    ) -> Result<Option<Arc<AtomicU64>>> {
+    ) -> Result<()> {
         if spec.device_limit != 0 {
             let existing = self.entries.get(&ip);
             ensure!(
@@ -75,14 +75,19 @@ impl Devices {
             self.active += 1;
         }
         device.connections += 1;
-        if counts.is_some() {
-            device.recent = true;
-            device.bytes.get_or_insert_with(Arc::default);
-        }
-        Ok(device.bytes.clone())
+        Ok(())
     }
 
-    pub fn close(&mut self, ip: IpAddr) {
+    pub fn counter(&mut self, ip: IpAddr) -> Arc<AtomicU64> {
+        self.entries
+            .get_mut(&ip)
+            .expect("active session has a device")
+            .bytes
+            .get_or_insert_with(Arc::default)
+            .clone()
+    }
+
+    pub fn close(&mut self, ip: IpAddr, periodic: bool) {
         let Some(device) = self.entries.get_mut(&ip) else {
             return;
         };
@@ -90,7 +95,8 @@ impl Devices {
         if device.connections == 0 {
             self.active -= 1;
             // Bound idle entries retained for short connections and reconnects.
-            if device.bytes.is_none() || self.entries.len() - self.active > 4096 {
+            device.recent = periodic;
+            if !periodic || self.entries.len() - self.active > 4096 {
                 self.entries.remove(&ip);
             }
         }
@@ -109,7 +115,7 @@ impl Devices {
                 ips.push(*ip);
             }
             device.recent = false;
-            active || (online && limited && device.bytes.is_some())
+            active || (online && limited)
         });
         ips
     }

@@ -57,24 +57,15 @@ pub struct User {
 pub struct Session {
     user: Arc<User>,
     ip: IpAddr,
-    device_bytes: Option<Arc<AtomicU64>>,
+    device_bytes: std::sync::OnceLock<Arc<AtomicU64>>,
     reports: Option<Arc<Reports>>,
 }
 
 impl Users {
-    pub fn managed() -> Self {
+    pub fn managed(periodic_devices: bool) -> Self {
         Self {
-            reports: Some(Arc::default()),
+            reports: Some(Arc::new(Reports::new(periodic_devices))),
             ..Self::default()
-        }
-    }
-
-    pub fn init_device_counts(&self) {
-        if self.counts.load().is_none() {
-            self.update_device_counts(Arc::new(DeviceCounts::new(
-                HashMap::new(),
-                std::time::Duration::ZERO,
-            )));
         }
     }
 
@@ -166,12 +157,11 @@ impl Users {
         ensure!(!user.removed.is_cancelled(), "user removed");
         let cap = user.spec.device_limit;
         let ip = ip.to_canonical();
-        let mut device_bytes = None;
         if cap != 0 || self.reports.is_some() {
             let mut devices = user.devices.lock().expect("device lock poisoned");
             let first = devices.is_empty();
-            let counts = self.counts.load();
-            device_bytes = devices.open(ip, user.spec, counts.as_deref())?;
+            let counts = (cap != 0).then(|| self.counts.load_full()).flatten();
+            devices.open(ip, user.spec, counts.as_deref())?;
             if first && let Some(reports) = &self.reports {
                 reports.connected(&user);
             }
@@ -179,7 +169,7 @@ impl Users {
         Ok(Session {
             user,
             ip,
-            device_bytes,
+            device_bytes: Default::default(),
             reports: self.reports.clone(),
         })
     }
@@ -250,9 +240,15 @@ impl Session {
 
     pub fn count(&self, flow: Flow, size: usize) {
         let Some(reports) = &self.reports else { return };
-        if let Some(bytes) = &self.device_bytes
-            && reports.minimum.load(Ordering::Relaxed) != 0
-        {
+        if reports.minimum.load(Ordering::Relaxed) != 0 && size != 0 {
+            // Lazily attach even sessions opened before a threshold was enabled.
+            let bytes = self.device_bytes.get_or_init(|| {
+                self.user
+                    .devices
+                    .lock()
+                    .expect("device lock poisoned")
+                    .counter(self.ip)
+            });
             bytes.fetch_add(size as u64, Ordering::Relaxed);
         }
         let counter = match flow {
@@ -271,7 +267,10 @@ impl Drop for Session {
             return;
         }
         let mut devices = self.user.devices.lock().expect("device lock poisoned");
-        devices.close(self.ip);
+        devices.close(
+            self.ip,
+            self.reports.as_ref().is_some_and(|r| r.periodic_devices),
+        );
         if devices.is_empty()
             && let Some(reports) = &self.reports
         {

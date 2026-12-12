@@ -8,6 +8,7 @@ use super::User;
 
 #[derive(Default)]
 pub(super) struct Reports {
+    pub periodic_devices: bool,
     pub minimum: std::sync::atomic::AtomicU64,
     // A replaced account can still have traffic awaiting acknowledgement.
     // Key by allocation so both versions of the account can be reported.
@@ -20,6 +21,13 @@ fn identity(user: &Arc<User>) -> usize {
 }
 
 impl Reports {
+    pub(super) fn new(periodic_devices: bool) -> Self {
+        Self {
+            periodic_devices,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn record_traffic(&self, user: &Arc<User>) {
         self.traffic
             .lock()
@@ -62,6 +70,7 @@ impl Reports {
 
     pub(super) fn online(&self) -> HashMap<u64, Vec<IpAddr>> {
         // Session creation and cleanup take the device lock before this index lock.
+        let minimum = self.minimum.load(Ordering::Relaxed);
         let connected: Vec<_> = self
             .connected
             .lock()
@@ -73,10 +82,7 @@ impl Reports {
             .into_iter()
             .filter_map(|user| {
                 let mut devices = user.devices.lock().expect("device lock poisoned");
-                let ips = devices.report(
-                    self.minimum.load(Ordering::Relaxed),
-                    user.spec.device_limit != 0,
-                );
+                let ips = devices.report(minimum, user.spec.device_limit != 0);
                 if devices.is_empty() {
                     self.disconnected(&user);
                 }

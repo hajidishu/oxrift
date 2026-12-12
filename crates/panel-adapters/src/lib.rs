@@ -132,6 +132,10 @@ pub trait Panel: Send + Sync {
         id: u64,
         data: &'a BTreeMap<u64, [u64; 2]>,
     ) -> PanelFuture<'a, (), TrafficError>;
+    fn report_short_connections(&self) -> bool {
+        false
+    }
+
     fn device_counts(
         &self,
         _id: u64,

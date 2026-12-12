@@ -204,6 +204,10 @@ const TRAFFIC: &str = "/api/v1/server/UniProxy/push";
 const ONLINE: &str = "/api/v1/server/UniProxy/alive";
 
 impl Panel for V2Node {
+    fn report_short_connections(&self) -> bool {
+        true
+    }
+
     fn device_counts(
         &self,
         id: u64,
