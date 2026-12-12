@@ -47,6 +47,7 @@ pub struct Router {
 
 #[derive(Clone, Copy)]
 struct RouteTarget<'a> {
+    original: &'a Destination,
     destination: &'a Destination,
     ipv4: Option<bool>,
     sniffed: Option<&'a Sniffed>,
@@ -433,6 +434,7 @@ impl Router {
                 source,
                 "tcp",
                 RouteTarget {
+                    original,
                     destination: target,
                     ipv4,
                     sniffed,
@@ -496,6 +498,7 @@ impl Router {
                 inbound,
                 source,
                 RouteTarget {
+                    original: target,
                     destination: target,
                     ipv4,
                     sniffed: None,
@@ -513,15 +516,13 @@ impl Router {
         ipv4: Option<bool>,
         sniffed: Option<&Sniffed>,
     ) -> Result<(DatagramLink, Destination)> {
-        let destination = match self.sniffed_destination(&original, sniffed) {
-            Cow::Owned(target) => target,
-            Cow::Borrowed(_) => original,
-        };
+        let destination = self.sniffed_destination(&original, sniffed);
         let route = self
             .select_udp(
                 inbound,
                 source,
                 RouteTarget {
+                    original: &original,
                     destination: &destination,
                     ipv4,
                     sniffed,
@@ -529,7 +530,13 @@ impl Router {
             )
             .await?;
         let link = self.open_udp(route, &destination, None).await?;
-        Ok((link, destination))
+        Ok((
+            link,
+            match destination {
+                Cow::Owned(target) => target,
+                Cow::Borrowed(_) => original,
+            },
+        ))
     }
 
     pub async fn udp_route(
@@ -542,6 +549,7 @@ impl Router {
             inbound,
             source,
             RouteTarget {
+                original: target,
                 destination: target,
                 ipv4: None,
                 sniffed: None,

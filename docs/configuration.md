@@ -274,6 +274,7 @@ routing:
     # 下面按需选择路由匹配条件，同一规则中的各项须同时成立
     # - match:
     #     domain_suffixes: ["example.org"]
+    #     domain_source: auto  # 可选 original、sniffed、sni 或 http_host
     #     domain_keywords: ["keyword"]
     #     domain_wildcards: ["*.example.org"]
     #     domain_regexes: ['^service[0-9]+[.]example[.]org$']

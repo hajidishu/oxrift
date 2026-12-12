@@ -30,6 +30,7 @@ routing:
 
 | `match` 字段 | 说明 |
 | --- | --- |
+| `domain_source` | 可选，默认 `auto`。`original` 只看原始目标域名，`sniffed` 只看嗅探域名，`sni` 只看 TLS 或 QUIC 握手中可见的 SNI，`http_host` 只看 HTTP 请求的主机名。用于同一层的域名条件、`geosite` 和 `rule_set`。指定来源没有域名时，该条件不匹配。 |
 | `domains` | 精确域名列表。 |
 | `domain_suffixes` | 域名后缀列表。比如 `example.org` 匹配该域名及其子域名。 |
 | `domain_keywords` | 域名包含任一关键词即命中。 |

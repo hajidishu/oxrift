@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use proxy_config::{PortSpec, Routing, Selector, SniffProtocol};
+use proxy_config::{DomainSource, PortSpec, Routing, Selector, SniffProtocol};
 use regex::{RegexSet, RegexSetBuilder};
 
 use super::{
@@ -68,13 +68,9 @@ impl CompiledRouting {
             network,
             self.resolve_destination,
         );
-        if let Some(sniffed) = target.sniffed {
-            request.sniffed_protocol = Some(sniffed.protocol);
-            if let Some(domain) = sniffed.domain.as_deref()
-                && (!sniffed.outer_name || request.domain.is_none())
-            {
-                request.domain = Some(Cow::Borrowed(domain));
-            }
+        request.sniffed = target.sniffed;
+        if let Host::Domain(name) = &target.original.host {
+            request.original = Some(normalize_domain(name));
         }
         request.geodata = geo.as_deref().map(Arc::as_ref);
         request.rule_sets = sets.as_deref().map(Arc::as_ref);
@@ -194,10 +190,10 @@ struct Request<'a> {
     inbound: &'a str,
     source: SocketAddr,
     port: u16,
-    domain: Option<Cow<'a, str>>,
+    original: Option<Cow<'a, str>>,
     address: Address,
     network: &'a str,
-    sniffed_protocol: Option<SniffProtocol>,
+    sniffed: Option<&'a super::Sniffed>,
     geodata: Option<&'a Snapshot>,
     rule_sets: Option<&'a RuleSnapshot>,
 }
@@ -210,33 +206,51 @@ impl<'a> Request<'a> {
         network: &'a str,
         resolve_destination: bool,
     ) -> Self {
-        let (domain, address) = match &target.host {
-            Host::Domain(domain) => {
-                let address = if resolve_destination {
-                    Address::Unknown
-                } else {
-                    Address::Absent
-                };
-                (Some(normalize_domain(domain)), address)
-            }
-            Host::Ip(ip) => (None, Address::Known(*ip)),
+        let address = match &target.host {
+            Host::Domain(_) if resolve_destination => Address::Unknown,
+            Host::Domain(_) => Address::Absent,
+            Host::Ip(ip) => Address::Known(*ip),
         };
         Self {
             inbound,
             source,
             port: target.port,
-            domain,
+            original: None,
             address,
             network,
-            sniffed_protocol: None,
+            sniffed: None,
             geodata: None,
             rule_sets: None,
         }
     }
 
+    fn domain(&self, source: DomainSource) -> Option<&str> {
+        let original = self.original.as_deref();
+        let Some(sniffed) = self.sniffed else {
+            return match source {
+                DomainSource::Auto | DomainSource::Original => original,
+                _ => None,
+            };
+        };
+        let name = sniffed.domain.as_deref();
+        match source {
+            DomainSource::Original => original,
+            DomainSource::Auto if sniffed.outer_name => original.or(name),
+            DomainSource::Auto => name.or(original),
+            DomainSource::Sniffed => name,
+            DomainSource::Sni
+                if matches!(sniffed.protocol, SniffProtocol::Tls | SniffProtocol::Quic) =>
+            {
+                name
+            }
+            DomainSource::HttpHost if sniffed.protocol == SniffProtocol::Http => name,
+            _ => None,
+        }
+    }
+
     fn borrowed(&self) -> Request<'_> {
         Request {
-            domain: self.domain.as_deref().map(Cow::Borrowed),
+            original: self.original.as_deref().map(Cow::Borrowed),
             ..*self
         }
     }
@@ -263,6 +277,7 @@ pub(crate) fn normalize_domain(domain: &str) -> Cow<'_, str> {
 }
 
 struct Matcher {
+    domain_source: DomainSource,
     domains: DomainMatcher,
     rule_set: Vec<String>,
     ip_cidrs: Vec<IpRange>,
@@ -296,6 +311,17 @@ impl Matcher {
                 .is_none_or(|value| matches!(value, "tcp" | "udp")),
             "network must be tcp or udp"
         );
+        ensure!(
+            selector.domain_source == DomainSource::Auto
+                || !selector.domains.is_empty()
+                || !selector.domain_suffixes.is_empty()
+                || !selector.domain_keywords.is_empty()
+                || !selector.domain_wildcards.is_empty()
+                || !selector.domain_regexes.is_empty()
+                || !selector.geosite.is_empty()
+                || !selector.rule_set.is_empty(),
+            "domain_source requires a domain condition in the same match"
+        );
         let geo = if selector.geosite.is_empty()
             && selector.geoip.is_empty()
             && selector.source_geoip.is_empty()
@@ -310,6 +336,7 @@ impl Matcher {
             }))
         };
         Ok(Self {
+            domain_source: selector.domain_source,
             geodata: geo,
             rule_set: selector.rule_set,
             domains: DomainMatcher::new(
@@ -383,7 +410,9 @@ impl Matcher {
                 range.contains(request.source.ip().to_canonical())
             })
             && optional_match(&self.sniffed_protocols, |protocol| {
-                Some(*protocol) == request.sniffed_protocol
+                request
+                    .sniffed
+                    .is_some_and(|found| found.protocol == *protocol)
             })
             && self.matches_domain(request);
         if !immediate {
@@ -391,7 +420,7 @@ impl Matcher {
         }
         let mut result = request.match_address(&self.ip_cidrs, |range, ip| range.contains(ip));
         if let Some(geo) = &self.geodata {
-            result = result.and(|| geo.matches(request));
+            result = result.and(|| geo.matches(request, self.domain_source));
         }
         for matcher in &self.and {
             result = result.and(|| matcher.matches(request));
@@ -419,7 +448,7 @@ impl Matcher {
     }
 
     fn matches_domain(&self, request: &Request<'_>) -> bool {
-        let Some(domain) = request.domain.as_deref() else {
+        let Some(domain) = request.domain(self.domain_source) else {
             return self.domains.is_empty() && self.rule_set.is_empty();
         };
         self.domains.matches(domain)
@@ -439,13 +468,12 @@ struct GeoConditions {
 }
 
 impl GeoConditions {
-    fn matches(&self, request: &Request<'_>) -> Match {
+    fn matches(&self, request: &Request<'_>, source: DomainSource) -> Match {
         let snapshot = request.geodata.expect("Geo conditions require a snapshot");
         let immediate =
             optional_match(&self.sites, |key| {
                 request
-                    .domain
-                    .as_deref()
+                    .domain(source)
                     .is_some_and(|domain| snapshot.domain(key, domain))
             }) && optional_match(&self.sources, |key| snapshot.ip(key, request.source.ip()));
         Match::from(immediate)

@@ -503,9 +503,22 @@ pub struct Rule {
     pub outbound: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DomainSource {
+    #[default]
+    Auto,
+    Original,
+    Sniffed,
+    Sni,
+    HttpHost,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
+    #[serde(default)]
+    pub domain_source: DomainSource,
     #[serde(default)]
     pub domains: Vec<String>,
     #[serde(default)]
