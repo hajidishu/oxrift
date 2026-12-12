@@ -964,8 +964,11 @@ impl RouteOutbound {
             Protocol::Anytls => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)
-                        && matches!(config.security, Security::Tls { .. }),
-                    "AnyTLS requires its native TCP transport and TLS"
+                        && matches!(
+                            config.security,
+                            Security::Tls { .. } | Security::Reality { .. }
+                        ),
+                    "AnyTLS requires its native TCP transport and TLS or REALITY"
                 );
                 ensure!(
                     config.uuid.is_none() && config.flow.is_none() && config.cipher.is_none(),

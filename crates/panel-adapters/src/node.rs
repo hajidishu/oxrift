@@ -312,8 +312,12 @@ impl NodeSettings {
         }
         ensure!(
             !matches!(protocol, NodeProtocol::Anytls { .. })
-                || matches!(transport, Transport::Raw) && matches!(security, NodeSecurity::Tls(_)),
-            "managed AnyTLS requires its native TCP transport and TLS"
+                || matches!(transport, Transport::Raw)
+                    && matches!(
+                        security,
+                        NodeSecurity::Tls(_) | NodeSecurity::Reality { .. }
+                    ),
+            "managed AnyTLS requires its native TCP transport and TLS or REALITY"
         );
         ensure!(
             !transport.is_xhttp_h3() || matches!(security, NodeSecurity::Tls(_)),
@@ -467,9 +471,10 @@ fn decode_reality(settings: &Value) -> Result<NodeSecurity> {
             _ => Ok(text(singular).map(str::to_owned).into_iter().collect()),
         }
     };
-    let mut target = text("target")
-        .or_else(|| text("dest"))
-        .filter(|name| !name.is_empty())
+    let mut target = ["target", "dest", "server_name"]
+        .into_iter()
+        .filter_map(text)
+        .find(|name| !name.is_empty())
         .context("missing managed REALITY target")?
         .to_owned();
     if !target.contains(':') {

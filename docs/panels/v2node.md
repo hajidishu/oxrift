@@ -46,7 +46,7 @@ remote_configs:
 
 [Mieru](../inbounds/mieru.md) 从面板读取 TCP 或 UDP、MTU 和用户提示设置。客户端使用面板数字用户 ID 作为用户名，用户 UUID 作为密码。面板节点使用单个监听端口和默认流量模式。
 
-[AnyTLS](../inbounds/anytls.md) 从面板读取 TLS 证书、私钥和填充方案。订阅中的用户 UUID 用作密码。放行节点的 TCP 端口即可承载 TCP 和 UDP 流量。
+[AnyTLS](../inbounds/anytls.md) 选择 TCP，安全性可选 TLS 或 [REALITY](../security/reality.md)。REALITY 优先使用面板指定的目标，留空时使用 SNI 和面板指定的目标端口（默认 `443`）。两种方式都支持面板填充方案。订阅中的用户 UUID 用作密码。放行节点的 TCP 端口即可承载 TCP 和 UDP 流量。
 
 [VMess](../inbounds/vmess.md) 使用面板用户的 UUID，通过 VMess AEAD 认证。[Trojan](../inbounds/trojan.md) 使用订阅中的用户 UUID 作为密码。
 

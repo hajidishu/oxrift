@@ -34,8 +34,11 @@ impl InboundConfig {
     ) -> Result<Self> {
         ensure!(
             matches!(inbound.transport, Transport::Raw)
-                && matches!(inbound.security, Security::Tls { .. }),
-            "AnyTLS requires its native TCP transport and TLS"
+                && matches!(
+                    inbound.security,
+                    Security::Tls { .. } | Security::Reality { .. }
+                ),
+            "AnyTLS requires its native TCP transport and TLS or REALITY"
         );
         ensure!(!group.is_empty(), "AnyTLS user_set is empty");
         ensure!(
