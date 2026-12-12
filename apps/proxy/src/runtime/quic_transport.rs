@@ -51,6 +51,8 @@ pub(super) async fn serve(
                                 let shared = shared.clone();
                                 let cancellation = cancellation.clone();
                                 let peer = conn.remote_address();
+                                let peer = node.ingress.as_ref().map_or(peer, |i| i.client_addr(peer, &stream.headers));
+                                drop(stream.headers);
                                 tasks.spawn(proxy_core::network::outbound::received_on(conn.local_ip().or_else(|| listen.map(|address| address.ip())), async move {
                                     let on_auth = move || {
                                         if let Some(authenticate) = stream.authenticate {
@@ -83,6 +85,7 @@ async fn accept(
     }
     let (send, receive) = conn.accept_bi().await.ok()?;
     Some(IncomingStream {
+        headers: Default::default(),
         stream: Box::new(StreamPair(send, receive)),
         authenticate: None,
     })

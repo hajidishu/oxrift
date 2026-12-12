@@ -482,6 +482,25 @@ async fn apply(
             )?,
         })
     };
+    if node.forwarding.missing_trusted_proxies() {
+        log::warn!(
+            "{}: ignoring trusted_x_forwarded_for without trusted_proxies",
+            binding.name
+        );
+    }
+    if node.forwarding.requires_tcp() {
+        ensure!(
+            quic.is_none()
+                && quic_transport.is_none()
+                && !matches!(node.transport, proxy_config::Transport::Mkcp(_))
+                && !matches!(&node.protocol, NodeProtocol::Mieru(m) if m.network == proxy_config::MieruNetwork::Udp)
+                && ingress.is_some(),
+            "acceptProxyProtocol requires a TCP listener"
+        );
+    }
+    if let Some(ingress) = &mut ingress {
+        ingress.set_forwarding(node.forwarding.clone());
+    }
     let anytls = match &node.protocol {
         NodeProtocol::Anytls { padding_scheme } => Some(super::anytls::InboundConfig::managed(
             users,

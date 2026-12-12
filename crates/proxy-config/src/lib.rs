@@ -12,6 +12,7 @@ mod rule_provider;
 mod schema;
 mod send_through;
 mod sniff;
+mod trusted_proxies;
 mod tun;
 mod udp_over_tcp;
 pub mod vless_encryption;
@@ -33,6 +34,7 @@ pub use rule_provider::{DomainRule, DomainRuleFile, RuleProvider, RuleProviderFo
 pub use schema::*;
 pub use send_through::SendThrough;
 pub use sniff::{Sniff, SniffMode, SniffProtocol};
+pub use trusted_proxies::TrustedProxies;
 pub use tun::{Tun, TunDnsMode};
 pub use udp_over_tcp::{UdpOverTcp, UotVersion};
 pub use xhttp::{HttpVersion, Xhttp, XhttpMode};

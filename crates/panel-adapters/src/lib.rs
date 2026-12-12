@@ -42,6 +42,7 @@ pub struct Node {
     pub push_interval: Duration,
     pub report_min_bytes: u64,
     pub online_min_bytes: u64,
+    pub forwarding: proxy_core::transport::Forwarding,
     pub allowed_sni: Option<Vec<String>>,
 }
 

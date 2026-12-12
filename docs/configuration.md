@@ -47,6 +47,7 @@ remote_configs:
     url: "https://panel-a.example.net"
     token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
     node_ids: [12, 13]
+    # trusted_proxies: ["127.0.0.1", "192.0.2.0/24"]  # 覆盖面板下发的可信代理范围
     # tls_certificates: {}  # 面板选择已有证书时，按 V2Node 节点 ID 指定文件
     max_user_staleness: "30m"  # 可选，旧用户名单可用时长
   xboard_hk:  # “xboard_hk”为可自定义的连接名
@@ -86,6 +87,7 @@ remote_configs:
 | `remote_configs.<连接名>.interface` | 必填，接口标识。接口配置见 [V2Node](panels/v2node.md)、[Xboard 机器模式](panels/xbnode.md) 和 [PPanel](panels/ppanel.md)。 |
 | `remote_configs.<连接名>.url` | 面板的 HTTPS 基础地址。 |
 | `remote_configs.<连接名>.token` | V2Node 节点通讯密钥或 Xboard 机器 Token。 |
+| `remote_configs.<连接名>.trusted_proxies` | 可选。此 V2Node 连接下所有节点信任的代理 IP 或 CIDR。省略时使用各节点的面板设置，填 `[]` 清空。见[真实 IP](panels/v2node.md#真实-ip)。 |
 | `remote_configs.<连接名>.node_ids` | V2Node 分配给本机的节点 ID 列表。 |
 | `remote_configs.<连接名>.mode` | Xboard 必填，填 `machine`。 |
 | `remote_configs.<连接名>.machine_id` | Xboard 服务器管理里的机器 ID，节点由面板分配。 |

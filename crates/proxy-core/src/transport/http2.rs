@@ -82,12 +82,10 @@ pub(super) async fn accept(
                 );
             }
             if let Ok(writer) = reply.send_response(response, false) {
+                let (parts, body) = request.into_parts();
                 slot.send(IncomingStream {
-                    stream: Box::new(HttpStream::new(
-                        Body::Ready(request.into_body()),
-                        writer,
-                        format,
-                    )),
+                    headers: parts.headers,
+                    stream: Box::new(HttpStream::new(Body::Ready(body), writer, format)),
                     authenticate: None,
                 });
             }

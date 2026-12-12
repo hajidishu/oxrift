@@ -20,6 +20,7 @@ use crate::{
 
 pub struct V2Node {
     devices: tokio::sync::Mutex<devices::Cache>,
+    trusted_proxies: Option<proxy_config::TrustedProxies>,
     base: Url,
     token: String,
     client: Client,
@@ -36,6 +37,7 @@ impl V2Node {
         token: String,
         proxy: Option<reqwest::Proxy>,
         certificates: BTreeMap<String, PanelCertificateFiles>,
+        trusted_proxies: Option<proxy_config::TrustedProxies>,
     ) -> Result<Self> {
         let base = Url::parse(url).context("invalid panel URL")?;
         let local = base.host_str().is_some_and(|host| {
@@ -64,6 +66,7 @@ impl V2Node {
         Ok(Self {
             devices: Default::default(),
             base,
+            trusted_proxies,
             token,
             client,
             certificates,
@@ -213,7 +216,12 @@ impl Panel for V2Node {
             match self.get::<NodeResponse>(id, CONFIG, etag, false).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
                 Update::Changed { value, etag } => Ok(Update::Changed {
-                    value: value.decode(self.certificates.get(&id.to_string())).await?,
+                    value: value
+                        .decode(
+                            self.certificates.get(&id.to_string()),
+                            self.trusted_proxies.as_ref(),
+                        )
+                        .await?,
                     etag,
                 }),
             }
@@ -259,6 +267,8 @@ impl Panel for V2Node {
 struct NodeResponse {
     #[serde(flatten)]
     settings: NodeSettings,
+    trusted_proxies: Option<proxy_config::TrustedProxies>,
+    trusted_x_forwarded_for: Option<Vec<String>>,
     oxrift_tuic: Option<proxy_config::Congestion>,
     encryption: Option<String>,
     #[serde(default)]
@@ -280,7 +290,11 @@ struct Reporting {
 }
 
 impl NodeResponse {
-    async fn decode(self, local: Option<&PanelCertificateFiles>) -> Result<Node> {
+    async fn decode(
+        self,
+        local: Option<&PanelCertificateFiles>,
+        proxies: Option<&proxy_config::TrustedProxies>,
+    ) -> Result<Node> {
         // Only the node operator can authorize reading a local certificate and key.
         let security = if self.settings.tls == Some(1)
             && self
@@ -308,6 +322,14 @@ impl NodeResponse {
             self.routes.is_empty(),
             "panel returned legacy Xray routes; assign an Oxrift routing policy"
         );
+        let forwarding = ingress::forwarding(
+            &self.settings,
+            proxies
+                .cloned()
+                .or(self.trusted_proxies)
+                .unwrap_or_default(),
+            self.trusted_x_forwarded_for.unwrap_or_default(),
+        )?;
         let allowed_sni = ingress::allowed_sni(&self.settings)?;
         let mut node = self.settings.decode(NodeOptions {
             base: self.base_config.base,
@@ -317,6 +339,7 @@ impl NodeResponse {
             tuic: self.oxrift_tuic,
             security,
         })?;
+        node.forwarding = forwarding;
         node.allowed_sni = allowed_sni;
         node.online_min_bytes = self
             .base_config

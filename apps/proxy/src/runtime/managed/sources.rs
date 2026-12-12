@@ -114,8 +114,14 @@ impl Sources {
                         .read(directory)
                         .with_context(|| format!("{field}.token"))?;
                     let panel = Arc::new(
-                        V2Node::new(&binding.url, token, proxy.clone(), binding.tls_certificates)
-                            .with_context(|| format!("{field}.url"))?,
+                        V2Node::new(
+                            &binding.url,
+                            token,
+                            proxy.clone(),
+                            binding.tls_certificates,
+                            binding.trusted_proxies,
+                        )
+                        .with_context(|| format!("{field}.url"))?,
                     );
                     let source = NodeSource::new(
                         path,

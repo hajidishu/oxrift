@@ -13,6 +13,7 @@ remote_configs:
     url: "https://panel-a.example.net"
     token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
     node_ids: [12, 13]
+    # trusted_proxies: ["127.0.0.1", "192.0.2.0/24"]  # 仅在需要本地覆盖时填写
     max_user_staleness: "30m"
 
   airport_b:  # “airport_b”为可自定义的面板连接名
@@ -29,6 +30,7 @@ remote_configs:
 | `token` | 必填。填写面板提供的节点通讯密钥。 |
 | `node_ids` | 必填。分配给本机的节点 ID 列表。每项是正整数，同一个连接内的 ID 唯一。不同面板可以有相同的节点 ID。 |
 | `max_user_staleness` | 可选。面板失联后，可使用上一次同步的用户列表接受新连接的时长，例如 `"30m"`。 |
+| `trusted_proxies` | 可选。覆盖该连接下所有节点的[可信代理范围](#真实-ip)。 |
 | `tls_certificates` | 仅面板选择已有证书（`file`）时需要。按[节点 ID 指定本机证书](#本机证书)。 |
 
 面板提供监听地址、端口、协议、传输、安全设置、路由、用户、限额和同步周期。后台按节点独立同步并向原面板上报。配置刷新失败时继续使用当前监听。用户数据超过时限后，该节点暂停接受新连接。面板确认撤销用户后，该用户的已有连接会关闭。
@@ -53,6 +55,20 @@ remote_configs:
         certificate_file: "./certs/fullchain.pem"
         private_key_file: "./certs/privkey.pem"
 ```
+
+## 真实 IP
+
+有 CDN 或反向代理时，在面板为节点填写可信代理的出口 IP 或 CIDR。面板尚未提供这个字段时，可在 `oxrift.yaml` 的面板连接中填写 `trusted_proxies`。本地列表会替换面板列表，填 `[]` 表示不信任任何代理。最多 512 项，支持 IPv4 和 IPv6，不接受 `/0`。
+
+| 面板设置 | 作用 |
+| --- | --- |
+| `trusted_x_forwarded_for` | 按填写顺序读取来源地址请求头，例如 `CF-Connecting-IP`、`X-Real-IP` 或 `X-Forwarded-For`。 |
+| `network_settings.acceptProxyProtocol` | TCP 监听在握手前接收 PROXY Protocol v1 或 v2。启用后必须指定可信代理，直连客户端无法使用该端口。 |
+| `tls_settings.xver` | REALITY 回落到目标服务器时发送 PROXY Protocol。默认 `0` 不发送，`1` 和 `2` 对应协议版本。仅在目标服务器配置了相同协议时开启。 |
+
+WebSocket、HTTPUpgrade、HTTP/2、gRPC 和 XHTTP 支持从请求头获取地址。只填写上游代理会正确设置的头。单地址头应由反向代理覆盖。多级代理使用 `X-Forwarded-For` 时，从右向左跳过可信地址。没有可信代理时忽略转发头。
+
+先处理 PROXY Protocol，再判断提供 HTTP 请求头的代理是否可信。最终来源 IP 用于在线统计、设备限制和来源路由。HTTP/2 和 HTTP/3 在同一连接上按请求区分来源，XHTTP 分离上下行时采用下载请求的地址。
 
 ## 拒绝未知 SNI
 

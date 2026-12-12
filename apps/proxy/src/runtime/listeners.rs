@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use proxy_core::transport::Incoming;
 use tokio::{
+    io::AsyncWriteExt,
     net::{TcpListener, UdpSocket},
     sync::watch,
     task::JoinSet,
@@ -237,7 +238,8 @@ async fn serve_tcp(
                             let local = (node.protocol == proxy_config::Protocol::Socks5 || node.router.needs_origin())
                                 .then(|| socket.local_addr().ok())
                                 .flatten();
-                            let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake)).await;
+                            let mut peer = peer;
+                            let accepted = timeout(shared.handshake, ingress.accept(socket, shared.handshake, &mut peer)).await;
                             let origin = node.tproxy.as_ref().map(|(listen, _)| listen.ip())
                                 .or_else(|| local.map(|address| address.ip()));
                             proxy_core::network::outbound::received_on(origin, async {
@@ -267,11 +269,14 @@ async fn serve_tcp(
                                         log::debug!("connection from {peer}: {error:#}");
                                     }
                                 }
-                                Ok(Ok(Incoming::Fallback(mut stream, target, reason))) => {
+                                Ok(Ok(Incoming::Fallback(mut stream, target, reason, header))) => {
                                     drop(handshake);
                                     let _carrier = carrier;
                                     log::debug!("REALITY fallback from {peer}: {reason:#}");
                                     if let Ok(Ok(mut remote)) = timeout(shared.connect, proxy_core::network::outbound::tcp_authority(&target)).await {
+                                        if !header.is_empty() && !matches!(timeout(shared.handshake, remote.write_all(&header)).await, Ok(Ok(()))) {
+                                            return;
+                                        }
                                         tokio::select! {
                                             _ = cancellation.cancelled() => {}
                                             _ = proxy_core::relay::relay(&mut *stream, &mut remote, &shared.budget, shared.idle, None, |_, _| {}) => {}
@@ -300,6 +305,8 @@ async fn serve_tcp(
                                                 let Some(stream) = stream else { break; };
                                                 let Ok(permit) = shared.permits.clone().try_acquire_owned() else { continue; };
                                                 let node = states.borrow().clone();
+                                                let peer = node.ingress.as_ref().map_or(peer, |i| i.client_addr(peer, &stream.headers));
+                                                drop(stream.headers);
                                                 let shared = shared.clone();
                                                 let cancellation = cancellation.clone();
                                                 let authenticated = authenticated.clone();

@@ -38,3 +38,28 @@ pub(super) fn allowed_sni(node: &NodeSettings) -> Result<Option<Vec<String>>> {
     }
     Ok(Some(names))
 }
+
+pub(super) fn forwarding(
+    node: &NodeSettings,
+    trusted: proxy_config::TrustedProxies,
+    headers: Vec<String>,
+) -> Result<proxy_core::transport::Forwarding> {
+    let accept = flag(
+        node.network_settings.get("acceptProxyProtocol"),
+        "network_settings.acceptProxyProtocol",
+    )?;
+    let version = if node.tls == Some(2) {
+        match node.tls_settings.get("xver") {
+            None | Some(Value::Null) => 0,
+            Some(Value::String(text)) if text.is_empty() => 0,
+            Some(Value::String(text)) => text.parse::<u8>().context("invalid tls_settings.xver")?,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .context("invalid tls_settings.xver")?,
+        }
+    } else {
+        0
+    };
+    proxy_core::transport::Forwarding::new(trusted, accept, version, headers)
+}
