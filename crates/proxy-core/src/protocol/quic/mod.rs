@@ -231,8 +231,13 @@ fn transport(h3: bool, controller: Congestion, client: bool) -> Arc<TransportCon
     if client {
         config.keep_alive_interval(Some(Duration::from_secs(10)));
     }
+    set_congestion(&mut config, h3, controller);
+    Arc::new(config)
+}
+
+pub(crate) fn set_congestion(config: &mut TransportConfig, hysteria: bool, controller: Congestion) {
     let factory: Arc<dyn quinn::congestion::ControllerFactory + Send + Sync> =
-        match (h3, controller) {
+        match (hysteria, controller) {
             (true, _) => Arc::new(congestion::BrutalFactory::default()),
             (false, Congestion::Bbr) => Arc::new(quinn::congestion::BbrConfig::default()),
             (false, Congestion::Cubic) => Arc::new(quinn::congestion::CubicConfig::default()),
@@ -242,7 +247,6 @@ fn transport(h3: bool, controller: Congestion, client: bool) -> Arc<TransportCon
             }),
         };
     config.congestion_controller_factory(factory);
-    Arc::new(config)
 }
 
 pub fn bind(

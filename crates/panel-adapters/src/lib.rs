@@ -92,6 +92,10 @@ pub enum NodeProtocol {
         obfs: Option<String>,
     },
     Tuic(TuicInbound),
+    Naive {
+        http2: bool,
+        http3: Option<proxy_config::Congestion>,
+    },
     Anytls {
         padding_scheme: Option<String>,
     },

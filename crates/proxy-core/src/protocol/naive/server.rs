@@ -32,15 +32,27 @@ use super::{
 pub struct Server {
     pub http2: bool,
     pub http3: Option<quinn::ServerConfig>,
-    accounts: HashMap<String, ([u8; 32], Uuid)>,
+    accounts: Accounts,
     site: Site,
+}
+
+enum Accounts {
+    Local(HashMap<String, ([u8; 32], Uuid)>),
+    Managed {
+        password_overrides: Arc<HashMap<Uuid, String>>,
+    },
+}
+
+pub struct Access {
+    pub server: Arc<Server>,
+    pub router: Arc<Router>,
 }
 
 #[derive(Clone)]
 pub struct Forward {
     pub inbound: String,
     pub udp_over_tcp: bool,
-    pub router: Arc<Router>,
+    pub current: Arc<dyn Fn() -> Option<Access> + Send + Sync>,
     pub users: Arc<Users>,
     pub permits: Arc<Semaphore>,
     pub budget: BufferBudget,
@@ -56,6 +68,7 @@ enum Target {
 }
 
 struct Tunnel {
+    router: Arc<Router>,
     target: Target,
     session: Session,
     padding: bool,
@@ -87,7 +100,7 @@ impl Server {
                 Congestion::Cubic,
                 false,
             )?;
-            config.transport_config(http3::transport(false));
+            config.transport_config(http3::transport(false, Congestion::Cubic));
             Some(config)
         } else {
             None
@@ -101,8 +114,26 @@ impl Server {
         Ok(Self {
             http2: h2,
             http3,
-            accounts: credentials,
+            accounts: Accounts::Local(credentials),
             site: Site::load(homepage, base)?,
+        })
+    }
+
+    pub fn managed(
+        http2: bool,
+        http3: Option<(quinn::ServerConfig, Congestion)>,
+        password_overrides: Arc<HashMap<Uuid, String>>,
+    ) -> Result<Self> {
+        ensure!(http2 || http3.is_some(), "Naive requires HTTP/2 or HTTP/3");
+        let http3 = http3.map(|(mut config, controller)| {
+            config.transport_config(http3::transport(false, controller));
+            config
+        });
+        Ok(Self {
+            http2,
+            http3,
+            accounts: Accounts::Managed { password_overrides },
+            site: Site::load(None, Path::new("."))?,
         })
     }
 
@@ -236,7 +267,11 @@ impl Server {
             return Reply::empty(StatusCode::NOT_FOUND);
         }
 
-        let Some(id) = self.authorize(&request) else {
+        // One H2/H3 connection can span several policy and account updates.
+        let Some(Access { server, router }) = (forward.current)() else {
+            return Reply::empty(StatusCode::SERVICE_UNAVAILABLE);
+        };
+        let Some((id, uid)) = server.authorize(&request) else {
             let mut reply = Reply::empty(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
             reply.headers.headers_mut().insert(
                 header::PROXY_AUTHENTICATE,
@@ -254,7 +289,10 @@ impl Server {
         let Ok(permit) = forward.permits.clone().try_acquire_owned() else {
             return Reply::empty(StatusCode::SERVICE_UNAVAILABLE);
         };
-        let Ok(session) = forward.users.connect_exact(id, peer.ip()) else {
+        let Ok(session) = forward
+            .users
+            .connect_account(id, uid, peer.ip().to_canonical())
+        else {
             return Reply::empty(StatusCode::FORBIDDEN);
         };
         let target = if let Some(version) = udp {
@@ -262,8 +300,7 @@ impl Server {
         } else {
             match timeout(
                 forward.connect,
-                forward
-                    .router
+                router
                     .tcp_ingress(&forward.inbound, peer, &forward.budget, forward.connect)
                     .prepare(&destination),
             )
@@ -286,6 +323,7 @@ impl Server {
                 .insert(PADDING, padding::header(true));
         }
         reply.tunnel = Some(Tunnel {
+            router,
             target,
             session,
             padding,
@@ -294,7 +332,7 @@ impl Server {
         reply
     }
 
-    fn authorize(&self, request: &Request<()>) -> Option<Uuid> {
+    fn authorize(&self, request: &Request<()>) -> Option<(Uuid, Option<u64>)> {
         let mut values = request
             .headers()
             .get_all(header::PROXY_AUTHORIZATION)
@@ -305,10 +343,27 @@ impl Server {
         }
         let data = STANDARD.decode(value.get(6..)?).ok()?;
         let (name, password) = std::str::from_utf8(&data).ok()?.split_once(':')?;
-        let (expected, id) = self.accounts.get(name)?;
-        aws_lc_rs::constant_time::verify_slices_are_equal(&Sha256::digest(password), expected)
-            .ok()?;
-        Some(*id)
+        match &self.accounts {
+            Accounts::Local(accounts) => {
+                let (expected, id) = accounts.get(name)?;
+                aws_lc_rs::constant_time::verify_slices_are_equal(
+                    &Sha256::digest(password),
+                    expected,
+                )
+                .ok()?;
+                Some((*id, None))
+            }
+            Accounts::Managed { password_overrides } => {
+                // Look up the UUID in the shared registry instead of duplicating the user list.
+                let uid = name.parse::<u64>().ok()?;
+                let id = Uuid::try_parse(password).ok()?;
+                let mut text = [0; 36];
+                let expected = password_overrides
+                    .get(&id)
+                    .map_or_else(|| &*id.hyphenated().encode_lower(&mut text), String::as_str);
+                (password == expected && name == uid.to_string()).then_some((id, Some(uid)))
+            }
+        }
     }
 }
 
@@ -328,6 +383,7 @@ impl Reply {
 impl Tunnel {
     async fn forward(self, stream: Stream, forward: &Forward, peer: SocketAddr) -> Result<()> {
         let Self {
+            router,
             target,
             session,
             padding: enabled,
@@ -338,7 +394,7 @@ impl Tunnel {
             Target::Uot(version) => {
                 let context = stream_udp::Forward {
                     inbound: &forward.inbound,
-                    router: &forward.router,
+                    router: &router,
                     permits: &forward.permits,
                     budget: &forward.budget,
                     handshake: forward.handshake,
@@ -351,8 +407,7 @@ impl Tunnel {
                     .await
             }
             Target::Tcp(plan) => {
-                let mut target = forward
-                    .router
+                let mut target = router
                     .tcp_ingress(&forward.inbound, peer, &forward.budget, forward.connect)
                     .finish(plan, &mut *stream, Some(&session))
                     .await?;

@@ -269,6 +269,7 @@ async fn sync(
             NodeProtocol::Shadowsocks2022 { .. }
                 | NodeProtocol::ShadowsocksAead { .. }
                 | NodeProtocol::Anytls { .. }
+                | NodeProtocol::Naive { .. }
                 | NodeProtocol::Trojan
                 | NodeProtocol::Vmess
                 | NodeProtocol::Mieru(_)
@@ -388,17 +389,42 @@ async fn apply(
     } else {
         None
     };
-    let mut ingress = if quic.is_some() || (quic_transport.is_some() && !xhttp_h3) {
+    let naive = if let NodeProtocol::Naive { http2, http3 } = node.protocol {
+        Some(super::naive::managed(
+            http2,
+            http3,
+            tls.as_deref(),
+            live,
+            accounts.password_overrides.clone(),
+        )?)
+    } else {
+        None
+    };
+    let alpn = if naive.is_some() {
+        vec!["h2".to_owned()]
+    } else {
+        Vec::new()
+    };
+    let mut ingress = if quic.is_some()
+        || (quic_transport.is_some() && !xhttp_h3)
+        || naive.as_ref().is_some_and(|s| !s.http2)
+    {
         None
     } else {
         Some(match &node.security {
             NodeSecurity::Tls(TlsIdentity::Acme(_)) => Ingress::with_live(
                 node.transport.clone(),
                 live.context("missing managed ACME certificate")?,
+                &alpn,
             )?,
             NodeSecurity::Tls(_) => {
                 let pem = tls.as_deref().context("managed TLS identity is missing")?;
-                Ingress::with_pem(node.transport.clone(), &pem.certificate, &pem.private_key)?
+                Ingress::with_pem(
+                    node.transport.clone(),
+                    &pem.certificate,
+                    &pem.private_key,
+                    &alpn,
+                )?
             }
             NodeSecurity::Reality {
                 target,
@@ -450,6 +476,7 @@ async fn apply(
         _ => None,
     };
     let (protocol, shadowsocks, vless_encryption) = match &node.protocol {
+        NodeProtocol::Naive { .. } => (Protocol::Naive, None, None),
         NodeProtocol::Mieru(_) => (Protocol::Mieru, None, None),
         NodeProtocol::Vmess => (Protocol::Vmess, None, None),
         NodeProtocol::Trojan => (Protocol::Trojan, None, None),
@@ -531,7 +558,7 @@ async fn apply(
         vmess,
         snell: None,
         masque: None,
-        naive: None,
+        naive,
         mieru,
         users: users.clone(),
         router,
@@ -557,6 +584,12 @@ async fn apply(
             current.state.borrow().quic_transport.is_some() == state.quic_transport.is_some(),
             "changing the QUIC transport type requires a different listener address or a restart"
         );
+        if let (Some(endpoint), Some(config)) = (
+            &current.endpoint,
+            state.naive.as_ref().and_then(|s| s.http3.as_ref()),
+        ) {
+            endpoint.set_server_config(Some(config.clone()));
+        }
         if let (Some(endpoint), Some(proposed)) = (&current.endpoint, &state.quic_transport) {
             endpoint.set_server_config(Some(proposed.clone()));
         }

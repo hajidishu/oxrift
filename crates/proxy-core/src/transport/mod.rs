@@ -81,16 +81,22 @@ impl Ingress {
         })
     }
 
-    pub fn with_pem(transport: Transport, certificate: &str, key: &str) -> Result<Self> {
-        let tls = tls::accept_pem(certificate.as_bytes(), key.as_bytes(), &transport, &[])?;
+    pub fn with_pem(
+        transport: Transport,
+        certificate: &str,
+        key: &str,
+        alpn: &[String],
+    ) -> Result<Self> {
+        let tls = tls::accept_pem(certificate.as_bytes(), key.as_bytes(), &transport, alpn)?;
         Self::with_acceptor(transport, tls)
     }
 
     pub fn with_live(
         transport: Transport,
         live: &Arc<crate::security::LiveCertificate>,
+        alpn: &[String],
     ) -> Result<Self> {
-        let tls = tls::accept_live(live, &transport, &[]);
+        let tls = tls::accept_live(live, &transport, alpn);
         Self::with_acceptor(transport, tls)
     }
 

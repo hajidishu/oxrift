@@ -90,7 +90,7 @@ impl Client {
             }
         } else {
             let (mut config, name) = quic::naive_client_config(&config.security, &server, base)?;
-            config.transport_config(h3::transport(true));
+            config.transport_config(h3::transport(true, proxy_config::Congestion::Cubic));
             Carrier::H3 { config, name }
         };
         let preamble = Preamble::new(&config.security, &server, port)?;

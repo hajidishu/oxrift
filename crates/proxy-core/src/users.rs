@@ -104,6 +104,17 @@ impl Users {
         self.connect_with_key(uuid, ip, true)
     }
 
+    pub(crate) fn connect_account(
+        &self,
+        uuid: Uuid,
+        uid: Option<u64>,
+        ip: IpAddr,
+    ) -> Result<Session> {
+        let user = self.find(uuid, true)?;
+        ensure!(uid.is_none_or(|uid| uid == user.spec.uid), "unknown user");
+        self.open(user, ip)
+    }
+
     pub async fn connect_managed(&self, uuid: Uuid, ip: IpAddr, exact: bool) -> Result<Session> {
         let user = self.find(uuid, exact)?;
         if user.spec.device_limit > 0

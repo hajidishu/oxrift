@@ -68,6 +68,16 @@ remote_configs:
 
 [Mieru](../inbounds/mieru.md) 从面板读取 TCP 或 UDP、MTU 和用户提示设置。客户端使用面板数字用户 ID 作为用户名，用户 UUID 作为密码。面板节点使用单个监听端口和默认流量模式。
 
+[NaïveProxy](../inbounds/naive.md) 使用 TLS，以面板数字用户 ID 为用户名、用户 UUID 为密码。证书可选 HTTP 申请、DNS 申请或[本机证书](#本机证书)。
+
+| 面板监听网络 | Oxrift 监听 | shuv2b 的 sing-box 订阅 |
+| --- | --- | --- |
+| TCP | HTTP/2 | HTTP/2 |
+| UDP | HTTP/3（QUIC） | HTTP/3 |
+| TCP + UDP | 同一端口号同时监听 HTTP/2 和 HTTP/3 | 默认 HTTP/2 |
+
+QUIC 拥塞控制支持 `bbr`（默认）、`cubic` 和 `reno`。这里的 UDP 指客户端与代理之间的 QUIC 连接，托管节点转发的是 TCP 请求。
+
 [AnyTLS](../inbounds/anytls.md) 选择 TCP，安全性可选 TLS 或 [REALITY](../security/reality.md)。REALITY 优先使用面板指定的目标，留空时使用 SNI 和面板指定的目标端口（默认 `443`）。两种方式都支持面板填充方案。订阅中的用户 UUID 用作密码。放行节点的 TCP 端口即可承载 TCP 和 UDP 流量。
 
 [VMess](../inbounds/vmess.md) 使用面板用户的 UUID，通过 VMess AEAD 认证。[Trojan](../inbounds/trojan.md) 使用订阅中的用户 UUID 作为密码。

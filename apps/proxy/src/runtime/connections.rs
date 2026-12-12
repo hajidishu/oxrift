@@ -137,14 +137,6 @@ pub(super) async fn connection(
     ensure!(node.fresh(), "panel user data is stale");
     let peer = addresses.remote;
     match node.protocol {
-        Protocol::Naive => {
-            let server = node
-                .naive
-                .as_ref()
-                .context("Naive listener is not configured")?;
-            let forward = super::naive::forward(&node, &shared, cancellation);
-            server.h2(stream, forward, peer, authenticated).await?;
-        }
         Protocol::Masque => {
             let server = node
                 .masque

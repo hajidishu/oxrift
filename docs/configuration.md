@@ -201,7 +201,7 @@ outbounds:
 | Mieru | `mieru.network`、`mieru.mtu` 配网络类型和 UDP MTU，入站可要求 `require_user_hint`，出站用 `username`、`password`。[入站](inbounds/mieru.md) · [出站](outbounds/mieru.md) |
 | Snell | `snell.psk`、`snell.version`、`snell.mode` 配密钥和模式。[入站](inbounds/snell.md) · [出站](outbounds/snell.md) |
 | MASQUE | `masque.username`、`masque.password`、`masque.path` 配认证和路径，出站额外支持 `host`、`headers`、`remote_nameserver`。[入站](inbounds/masque.md) · [出站](outbounds/masque.md) |
-| NaïveProxy | 入站 `naive.homepage` 配站点首页，出站用 `username`、`password`。两端均可配置 `udp_over_tcp`。[入站](inbounds/naive.md) · [出站](outbounds/naive.md) |
+| NaïveProxy | [V2Node 托管](panels/v2node.md#节点协议)可选 HTTP/2、HTTP/3 或两者同时监听。本地入站 `naive.homepage` 配站点首页，出站用 `username`、`password`。两端均可配置 `udp_over_tcp`。[入站](inbounds/naive.md) · [出站](outbounds/naive.md) |
 | 直连、拒绝 | 使用 `protocol: direct` 或 `protocol: reject`。[直连](outbounds/direct.md) · [拒绝](outbounds/reject.md) |
 
 ### DNS

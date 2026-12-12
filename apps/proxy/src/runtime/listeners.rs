@@ -248,6 +248,14 @@ async fn serve_tcp(
                                         log::debug!("Mieru carrier from {peer}: {error:#}");
                                     }
                                 }
+                                Ok(Ok(Incoming::One(stream))) if node.naive.is_some() => {
+                                    let _carrier = carrier;
+                                    let server = node.naive.as_ref().expect("checked Naive listener");
+                                    let forward = super::naive::forward(states, &shared, cancellation);
+                                    if let Err(error) = server.h2(stream, forward, peer, move || drop(handshake)).await {
+                                        log::debug!("Naive HTTP/2 from {peer}: {error:#}");
+                                    }
+                                }
                                 Ok(Ok(Incoming::One(stream))) if node.anytls.is_some() => {
                                     let _carrier = carrier;
                                     if let Err(error) = super::anytls::serve(node, states, shared, stream, peer, cancellation, handshake).await {

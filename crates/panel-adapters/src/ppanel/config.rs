@@ -324,6 +324,7 @@ impl Protocol {
                     node.transport.clone(),
                     &pem.certificate,
                     &pem.private_key,
+                    &[],
                 )
                 .context("invalid PPanel TLS certificate or key")?;
             }

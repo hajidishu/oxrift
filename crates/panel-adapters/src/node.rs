@@ -42,6 +42,7 @@ pub(crate) struct NodeSettings {
     obfs: Option<String>,
     obfs_password: Option<String>,
     congestion_control: Option<String>,
+    quic_congestion_control: Option<String>,
     zero_rtt_handshake: Option<bool>,
     #[serde(default)]
     padding_scheme: Value,
@@ -85,6 +86,16 @@ fn decode_anytls_padding(value: Value) -> Result<Option<String>> {
         _ => bail!("invalid managed AnyTLS padding_scheme"),
     };
     Ok((!text.is_empty()).then_some(text))
+}
+
+fn congestion(value: Option<&str>, default: Congestion) -> Result<Congestion> {
+    match value {
+        None | Some("") => Ok(default),
+        Some("cubic") => Ok(Congestion::Cubic),
+        Some("bbr") => Ok(Congestion::Bbr),
+        Some("new_reno" | "reno" | "newreno") => Ok(Congestion::NewReno),
+        Some(_) => bail!("unsupported managed QUIC congestion control"),
+    }
 }
 
 impl NodeSettings {
@@ -160,13 +171,31 @@ impl NodeSettings {
                     obfs,
                 }
             }
-            "tuic" => {
-                let congestion_control = match self.congestion_control.as_deref() {
-                    None | Some("" | "cubic") => proxy_config::Congestion::Cubic,
-                    Some("bbr") => proxy_config::Congestion::Bbr,
-                    Some("new_reno" | "reno" | "newreno") => proxy_config::Congestion::NewReno,
-                    Some(_) => bail!("unsupported managed TUIC congestion control"),
+            "naive" => {
+                let network = self.network.as_deref().unwrap_or_default();
+                ensure!(
+                    matches!(network, "" | "tcp" | "udp"),
+                    "invalid managed Naive network"
+                );
+                ensure!(self.tls == Some(1), "managed Naive requires TLS");
+                let http3 = if network == "tcp" {
+                    None
+                } else {
+                    let control = self
+                        .quic_congestion_control
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .or(self.congestion_control.as_deref());
+                    Some(congestion(control, Congestion::Bbr)?)
                 };
+                NodeProtocol::Naive {
+                    http2: network != "udp",
+                    http3,
+                }
+            }
+            "tuic" => {
+                let congestion_control =
+                    congestion(self.congestion_control.as_deref(), Congestion::Cubic)?;
                 let congestion_control = match tuic {
                     Some(brutal @ proxy_config::Congestion::Brutal { .. }) => brutal,
                     Some(_) => bail!("oxrift_tuic requires a brutal_mbps object"),
@@ -228,7 +257,14 @@ impl NodeSettings {
             .as_deref()
             .unwrap_or(if quic { "udp" } else { "tcp" })
         {
-            "udp" if matches!(protocol, NodeProtocol::Mieru(_)) => Transport::Raw,
+            "udp"
+                if matches!(
+                    protocol,
+                    NodeProtocol::Mieru(_) | NodeProtocol::Naive { .. }
+                ) =>
+            {
+                Transport::Raw
+            }
             "udp" | "quic" if quic => Transport::Raw,
             "quic" => Transport::Quic,
             "tcp" | "raw" | "" => Transport::Raw,
