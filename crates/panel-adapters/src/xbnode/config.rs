@@ -237,16 +237,7 @@ impl NodeResponse {
 
     async fn certificate(&self, local: Option<&PanelCertificateFiles>) -> Result<TlsIdentity> {
         if let Some(files) = local {
-            let certificate = tokio::fs::read_to_string(&files.certificate_file)
-                .await
-                .with_context(|| format!("read {}", files.certificate_file.display()))?;
-            let private_key = tokio::fs::read_to_string(&files.private_key_file)
-                .await
-                .with_context(|| format!("read {}", files.private_key_file.display()))?;
-            return Ok(TlsIdentity::Pem(PemIdentity {
-                certificate,
-                private_key,
-            }));
+            return TlsIdentity::from_files(files).await;
         }
         let config = self
             .cert_config

@@ -98,6 +98,8 @@ pub struct PanelBinding {
     pub url: String,
     pub token: SecretValue,
     pub node_ids: Vec<u64>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub tls_certificates: BTreeMap<String, PanelCertificateFiles>,
     pub max_user_staleness: Option<String>,
 }
 

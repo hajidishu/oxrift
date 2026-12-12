@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::{Assigned, Generation, Listener, Snapshot, policy};
 use crate::{
-    Node, NodeProtocol, NodeSecurity, PemIdentity, RoutingPolicy, TlsIdentity,
+    Node, NodeProtocol, NodeSecurity, RoutingPolicy, TlsIdentity,
     node::{BaseConfig, NodeOptions, NodeSettings},
 };
 
@@ -377,16 +377,7 @@ impl Protocol {
             return Ok(TlsIdentity::SelfSigned { server_names });
         }
         if let Some(local) = local {
-            let certificate = tokio::fs::read_to_string(&local.certificate_file)
-                .await
-                .with_context(|| format!("read {}", local.certificate_file.display()))?;
-            let private_key = tokio::fs::read_to_string(&local.private_key_file)
-                .await
-                .with_context(|| format!("read {}", local.private_key_file.display()))?;
-            return Ok(TlsIdentity::Pem(PemIdentity {
-                certificate,
-                private_key,
-            }));
+            return TlsIdentity::from_files(local).await;
         }
         if matches!(self.cert_mode.as_str(), "http" | "dns") {
             return crate::acme::panel_request(

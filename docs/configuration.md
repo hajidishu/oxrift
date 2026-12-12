@@ -47,6 +47,7 @@ remote_configs:
     url: "https://panel-a.example.net"
     token: AIRPORT_A_NODE_TOKEN  # 替换为实际的面板密钥
     node_ids: [12, 13]
+    # tls_certificates: {}  # 面板选择已有证书时，按 V2Node 节点 ID 指定文件
     max_user_staleness: "30m"  # 可选，旧用户名单可用时长
   xboard_hk:  # “xboard_hk”为可自定义的连接名
     interface: xbnode
@@ -90,7 +91,7 @@ remote_configs:
 | `remote_configs.<连接名>.machine_id` | Xboard 服务器管理里的机器 ID，节点由面板分配。 |
 | `remote_configs.<连接名>.server_ids` | PPanel 服务器 ID 列表。 |
 | `remote_configs.<连接名>.secret_key` | PPanel 节点密钥。 |
-| `remote_configs.<连接名>.tls_certificates` | 可选，配置本机证书和私钥路径。键格式见 [Xboard](panels/xbnode.md#协议与-tls) 和 [PPanel](panels/ppanel.md#支持的配置)。 |
+| `remote_configs.<连接名>.tls_certificates` | 可选，配置本机证书和私钥路径。键格式见 [V2Node](panels/v2node.md#本机证书)、[Xboard](panels/xbnode.md#协议与-tls) 和 [PPanel](panels/ppanel.md#支持的配置)。 |
 | `remote_configs.<连接名>.max_user_staleness` | 可选，面板同步中断后，旧用户列表还能用于接受新连接的最长时间。 |
 
 `config_files` 和 `remote_configs` 可以分别填写，也可以同时使用。两项均省略或为空时，Oxrift 记录一条 WARN 并继续运行。每张表内的名称须唯一。

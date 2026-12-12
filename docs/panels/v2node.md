@@ -29,6 +29,7 @@ remote_configs:
 | `token` | 必填。填写面板提供的节点通讯密钥。 |
 | `node_ids` | 必填。分配给本机的节点 ID 列表。每项是正整数，同一个连接内的 ID 唯一。不同面板可以有相同的节点 ID。 |
 | `max_user_staleness` | 可选。面板失联后，可使用上一次同步的用户列表接受新连接的时长，例如 `"30m"`。 |
+| `tls_certificates` | 仅面板选择已有证书（`file`）时需要。按[节点 ID 指定本机证书](#本机证书)。 |
 
 面板提供监听地址、端口、协议、传输、安全设置、路由、用户、限额和同步周期。后台按节点独立同步并向原面板上报。配置刷新失败时继续使用当前监听。用户数据超过时限后，该节点暂停接受新连接。面板确认撤销用户后，该用户的已有连接会关闭。
 
@@ -36,9 +37,30 @@ remote_configs:
 
 面板 TLS 选择「自签名」时，Oxrift 会为节点生成证书。证书和私钥按节点保存在 `oxrift.yaml` 同目录下的 `.oxrift-cache/certificates/`，重启时复用。首次生成会记录文件路径和证书 SHA-256，文件含私钥，请妥善备份。要使用 TLS 域名验证，在面板填写和客户端一致的服务器名称。选择「自签名（面板下发）」时，Oxrift 使用面板提供的证书和私钥。
 
+## 本机证书
+
+面板选择「已有受信任证书」时，在对应的面板连接下填写本机文件。Oxrift 只读取这里指定的路径。相对路径以 `oxrift.yaml` 所在目录为准。
+
+```yaml
+remote_configs:
+  airport_a:  # “airport_a”为可自定义的面板连接名
+    interface: v2node
+    url: "https://panel-a.example.net"
+    token: AIRPORT_A_NODE_TOKEN
+    node_ids: [12]
+    tls_certificates:
+      "12":  # 必须对应上面的节点 ID
+        certificate_file: "./certs/fullchain.pem"
+        private_key_file: "./certs/privkey.pem"
+```
+
+## 流量上报
+
 流量批次保存在 `oxrift.yaml` 旁的 `.oxrift-cache/traffic/`。Oxrift 会重试确认未入账的批次。如果面板可能已接收但回执丢失，Oxrift 会保留 `*.unconfirmed.json` 供核对，并继续上报新流量。核对时按日志中的节点和文件定位批次，确认面板的入账情况后再补记或归档。
 
 正常停止时，尚未上报的流量会写入待发送批次，下次启动时继续上报。
+
+## 节点协议
 
 [Hysteria2](../inbounds/hysteria2.md) 从面板读取 TLS、Salamander 和上下行带宽。面板的 `up_mbps` 是服务端发送带宽，`down_mbps` 是服务端接收带宽。两项均为 `0` 时，shuv2b 会通知服务端忽略客户端带宽申报，使用 BBR。
 

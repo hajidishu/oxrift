@@ -3,8 +3,8 @@ mod routing;
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use proxy_config::MultiplexInbound;
 use proxy_config::vless_encryption::EncryptionProfile;
+use proxy_config::{MultiplexInbound, PanelCertificateFiles};
 use reqwest::{Client, Method, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -20,6 +20,7 @@ pub struct V2Node {
     base: Url,
     token: String,
     client: Client,
+    certificates: BTreeMap<String, PanelCertificateFiles>,
 }
 
 impl V2Node {
@@ -27,7 +28,12 @@ impl V2Node {
         self.base.origin().ascii_serialization()
     }
 
-    pub fn new(url: &str, token: String, proxy: Option<reqwest::Proxy>) -> Result<Self> {
+    pub fn new(
+        url: &str,
+        token: String,
+        proxy: Option<reqwest::Proxy>,
+        certificates: BTreeMap<String, PanelCertificateFiles>,
+    ) -> Result<Self> {
         let base = Url::parse(url).context("invalid panel URL")?;
         let local = base.host_str().is_some_and(|host| {
             host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
@@ -56,6 +62,7 @@ impl V2Node {
             base,
             token,
             client,
+            certificates,
         })
     }
 
@@ -195,7 +202,7 @@ impl Panel for V2Node {
             match self.get::<NodeResponse>(id, CONFIG, etag, false).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
                 Update::Changed { value, etag } => Ok(Update::Changed {
-                    value: value.decode()?,
+                    value: value.decode(self.certificates.get(&id.to_string())).await?,
                     etag,
                 }),
             }
@@ -254,7 +261,25 @@ struct NodeResponse {
 }
 
 impl NodeResponse {
-    fn decode(self) -> Result<Node> {
+    async fn decode(self, local: Option<&PanelCertificateFiles>) -> Result<Node> {
+        // Only the node operator can authorize reading a local certificate and key.
+        let security = if self.settings.tls == Some(1)
+            && self
+                .settings
+                .tls_settings
+                .get("cert_mode")
+                .and_then(Value::as_str)
+                == Some("file")
+        {
+            let files = local.context(
+                "V2Node cert_mode=file requires a local tls_certificates entry for this node ID",
+            )?;
+            Some(crate::NodeSecurity::Tls(
+                crate::TlsIdentity::from_files(files).await?,
+            ))
+        } else {
+            None
+        };
         let decryption = if self.settings.protocol == "vless" {
             vless_decryption(self.encryption.as_deref(), self.encryption_settings)?
         } else {
@@ -270,7 +295,7 @@ impl NodeResponse {
             multiplex: self.oxrift_multiplex,
             routing: self.oxrift_routing,
             tuic: self.oxrift_tuic,
-            security: None,
+            security,
         })
     }
 }

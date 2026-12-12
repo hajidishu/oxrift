@@ -69,6 +69,13 @@ pub fn load(path: &Path) -> Result<Config> {
                         "invalid or duplicate ID in {field}.node_ids"
                     );
                 }
+                for key in panel.tls_certificates.keys() {
+                    ensure!(
+                        key.parse::<u64>()
+                            .is_ok_and(|id| ids.contains(&id) && id.to_string() == *key),
+                        "{field}.tls_certificates keys must be assigned node IDs"
+                    );
+                }
                 &panel.max_user_staleness
             }
             RemoteConfig::Ppanel(panel) => {

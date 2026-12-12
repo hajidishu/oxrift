@@ -104,13 +104,17 @@ impl Sources {
         for (name, binding) in bindings {
             let field = format!("remote_configs.{name}");
             match binding {
-                RemoteConfig::V2node(binding) => {
+                RemoteConfig::V2node(mut binding) => {
+                    for files in binding.tls_certificates.values_mut() {
+                        files.certificate_file = directory.join(&files.certificate_file);
+                        files.private_key_file = directory.join(&files.private_key_file);
+                    }
                     let token = binding
                         .token
                         .read(directory)
                         .with_context(|| format!("{field}.token"))?;
                     let panel = Arc::new(
-                        V2Node::new(&binding.url, token, proxy.clone())
+                        V2Node::new(&binding.url, token, proxy.clone(), binding.tls_certificates)
                             .with_context(|| format!("{field}.url"))?,
                     );
                     let source = NodeSource::new(
