@@ -85,6 +85,12 @@ routing:
 
 同一节点可以同时绑定原版 v2node 使用的 Xray 规则，两个后端各自拉取匹配的格式。无路由绑定时默认直连。策略刷新成功后用于新的转发连接，刷新失败时继续使用上一份有效策略。遇到 HTTP 409 时检查节点是否绑定了恰好一份 Oxrift 策略。
 
+### 按 SNI 分流
+
+面板支持下发 `oxrift_routing.routing.sniff` 时，可直接使用[按 SNI 拒绝访问](../sniff.md#按-sni-拒绝访问)的策略。设置 `only_missing_domain: false` 后，客户端已经提交域名的连接也会读取握手。
+
+每份策略只在当前节点生效。建议省略 `sniff.inbounds`。需要在同一策略中限定节点时，填写 `v2node/面板连接名/节点ID`，例如 `v2node/airport_a/12`，其中 `airport_a` 对应本机 `remote_configs` 下自定义的名称。
+
 ## Geo 路由
 
 节点配置请求带有 `geodata_format=oxrift-v2`。支持该格式的面板在 `oxrift_routing` 中下发 `geodata`，与 `outbounds`、`routing` 和 `dns` 同级。下面的片段配置 GeoSite 数据源。

@@ -48,6 +48,8 @@ routing:
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |
 | `inbounds` | 引用同一份代理配置的[入站名称](inbounds/README.md)。 |
 
+`domain_source: auto` 优先使用嗅探域名，缺失时使用原目标域名。握手带 ECH 扩展时优先保留原域名。`domain_source` 只控制当前层的域名条件，嵌套条件可以各自指定来源。拨号目标由 [`sniff.mode`](sniff.md#路由和实际目标) 控制。
+
 同一列表命中任意一项即可。一条规则里的多个条件需同时命中。域名匹配忽略 ASCII 大小写和末尾的点。开启目标解析后，域名和目标 IP 可以同时参与一条规则。任一满足即可的规则可用 `or` 组合。
 
 源地址和源端口取自 Oxrift 实际接收连接或数据报的地址。SOCKS5 UDP 使用数据报的来源，普通 VLESS UDP 和 XUDP 使用承载连接的来源，Hysteria2 和 TUIC UDP 使用该 UDP 会话建立时的 QUIC 对端地址。通过 NAT 或上游代理接入时，匹配的是 Oxrift 看到的对端地址。
