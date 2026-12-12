@@ -1,4 +1,5 @@
 mod devices;
+mod ingress;
 mod routing;
 
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
@@ -307,6 +308,7 @@ impl NodeResponse {
             self.routes.is_empty(),
             "panel returned legacy Xray routes; assign an Oxrift routing policy"
         );
+        let allowed_sni = ingress::allowed_sni(&self.settings)?;
         let mut node = self.settings.decode(NodeOptions {
             base: self.base_config.base,
             decryption,
@@ -315,6 +317,7 @@ impl NodeResponse {
             tuic: self.oxrift_tuic,
             security,
         })?;
+        node.allowed_sni = allowed_sni;
         node.online_min_bytes = self
             .base_config
             .device_online_min_traffic

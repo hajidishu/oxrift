@@ -353,6 +353,19 @@ async fn apply(
         }
         _ => None,
     };
+    let restricted = if let Some(names) = &node.allowed_sni {
+        let resolver = if let Some(live) = live {
+            live.restricted(names)?
+        } else {
+            let pem = tls.as_deref().context("SNI filtering requires TLS")?;
+            proxy_core::security::LiveCertificate::from_pem(&pem.certificate, &pem.private_key)?
+                .restricted(names)?
+        };
+        Some(Arc::new(resolver))
+    } else {
+        None
+    };
+    let live = restricted.as_ref().or(live);
     let pin = if binding.applied.is_some()
         && matches!(
             node.security,
@@ -436,7 +449,7 @@ async fn apply(
         None
     } else {
         Some(match &node.security {
-            NodeSecurity::Tls(TlsIdentity::Acme(_)) => Ingress::with_live(
+            NodeSecurity::Tls(_) if live.is_some() => Ingress::with_live(
                 node.transport.clone(),
                 live.context("missing managed ACME certificate")?,
                 &alpn,
