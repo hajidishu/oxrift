@@ -1,4 +1,7 @@
+mod devices;
 mod reporting;
+pub use devices::DeviceCounts;
+use devices::Devices;
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -12,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use proxy_config::VlessFlow;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -39,6 +42,7 @@ pub struct Users {
     refresh: Mutex<()>,
     reports: Option<Arc<Reports>>,
     admission: Option<Arc<dyn DeviceAdmission>>,
+    counts: ArcSwapOption<DeviceCounts>,
 }
 
 pub struct User {
@@ -46,13 +50,14 @@ pub struct User {
     pub removed: CancellationToken,
     uploaded: AtomicU64,
     downloaded: AtomicU64,
-    devices: Mutex<HashMap<IpAddr, usize>>,
+    devices: Mutex<Devices>,
     rate: Option<RateLimit>,
 }
 
 pub struct Session {
     user: Arc<User>,
     ip: IpAddr,
+    device_bytes: Option<Arc<AtomicU64>>,
     reports: Option<Arc<Reports>>,
 }
 
@@ -61,6 +66,25 @@ impl Users {
         Self {
             reports: Some(Arc::default()),
             ..Self::default()
+        }
+    }
+
+    pub fn init_device_counts(&self) {
+        if self.counts.load().is_none() {
+            self.update_device_counts(Arc::new(DeviceCounts::new(
+                HashMap::new(),
+                std::time::Duration::ZERO,
+            )));
+        }
+    }
+
+    pub fn update_device_counts(&self, counts: Arc<DeviceCounts>) {
+        self.counts.store(Some(counts));
+    }
+
+    pub fn set_online_min_bytes(&self, bytes: u64) {
+        if let Some(reports) = &self.reports {
+            reports.minimum.store(bytes, Ordering::Relaxed);
         }
     }
 
@@ -141,22 +165,21 @@ impl Users {
     fn open(&self, user: Arc<User>, ip: IpAddr) -> Result<Session> {
         ensure!(!user.removed.is_cancelled(), "user removed");
         let cap = user.spec.device_limit;
+        let ip = ip.to_canonical();
+        let mut device_bytes = None;
         if cap != 0 || self.reports.is_some() {
             let mut devices = user.devices.lock().expect("device lock poisoned");
-            ensure!(
-                cap == 0 || devices.len() < cap || devices.contains_key(&ip),
-                "device limit reached"
-            );
-            if devices.is_empty()
-                && let Some(reports) = &self.reports
-            {
+            let first = devices.is_empty();
+            let counts = self.counts.load();
+            device_bytes = devices.open(ip, user.spec, counts.as_deref())?;
+            if first && let Some(reports) = &self.reports {
                 reports.connected(&user);
             }
-            *devices.entry(ip).or_default() += 1;
         }
         Ok(Session {
             user,
             ip,
+            device_bytes,
             reports: self.reports.clone(),
         })
     }
@@ -197,7 +220,7 @@ impl User {
             removed: CancellationToken::new(),
             uploaded: AtomicU64::new(0),
             downloaded: AtomicU64::new(0),
-            devices: Mutex::new(HashMap::new()),
+            devices: Mutex::default(),
             rate: RateLimit::new(spec.speed_limit),
         }
     }
@@ -227,6 +250,11 @@ impl Session {
 
     pub fn count(&self, flow: Flow, size: usize) {
         let Some(reports) = &self.reports else { return };
+        if let Some(bytes) = &self.device_bytes
+            && reports.minimum.load(Ordering::Relaxed) != 0
+        {
+            bytes.fetch_add(size as u64, Ordering::Relaxed);
+        }
         let counter = match flow {
             Flow::Upload => &self.user.uploaded,
             Flow::Download => &self.user.downloaded,
@@ -243,12 +271,7 @@ impl Drop for Session {
             return;
         }
         let mut devices = self.user.devices.lock().expect("device lock poisoned");
-        if let Some(count) = devices.get_mut(&self.ip) {
-            *count -= 1;
-            if *count == 0 {
-                devices.remove(&self.ip);
-            }
-        }
+        devices.close(self.ip);
         if devices.is_empty()
             && let Some(reports) = &self.reports
         {

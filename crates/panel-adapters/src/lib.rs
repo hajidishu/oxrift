@@ -41,6 +41,7 @@ pub struct Node {
     pub pull_interval: Duration,
     pub push_interval: Duration,
     pub report_min_bytes: u64,
+    pub online_min_bytes: u64,
 }
 
 #[derive(Clone)]
@@ -129,6 +130,13 @@ pub trait Panel: Send + Sync {
         id: u64,
         data: &'a BTreeMap<u64, [u64; 2]>,
     ) -> PanelFuture<'a, (), TrafficError>;
+    fn device_counts(
+        &self,
+        _id: u64,
+        _interval: Duration,
+    ) -> Option<PanelFuture<'_, std::sync::Arc<proxy_core::users::DeviceCounts>>> {
+        None
+    }
     fn traffic_limits(&self) -> Option<(usize, u64)> {
         None
     }

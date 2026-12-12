@@ -8,6 +8,7 @@ use super::User;
 
 #[derive(Default)]
 pub(super) struct Reports {
+    pub minimum: std::sync::atomic::AtomicU64,
     // A replaced account can still have traffic awaiting acknowledgement.
     // Key by allocation so both versions of the account can be reported.
     traffic: Mutex<HashMap<usize, Arc<User>>>,
@@ -71,9 +72,15 @@ impl Reports {
         connected
             .into_iter()
             .filter_map(|user| {
-                let devices = user.devices.lock().expect("device lock poisoned");
-                (!user.removed.is_cancelled() && !devices.is_empty())
-                    .then(|| (user.spec.uid, devices.keys().copied().collect()))
+                let mut devices = user.devices.lock().expect("device lock poisoned");
+                let ips = devices.report(
+                    self.minimum.load(Ordering::Relaxed),
+                    user.spec.device_limit != 0,
+                );
+                if devices.is_empty() {
+                    self.disconnected(&user);
+                }
+                (!user.removed.is_cancelled() && !ips.is_empty()).then_some((user.spec.uid, ips))
             })
             .collect()
     }

@@ -1,3 +1,4 @@
+mod devices;
 mod routing;
 
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
@@ -17,6 +18,7 @@ use crate::{
 };
 
 pub struct V2Node {
+    devices: tokio::sync::Mutex<devices::Cache>,
     base: Url,
     token: String,
     client: Client,
@@ -59,6 +61,7 @@ impl V2Node {
         }
         let client = client.build()?;
         Ok(Self {
+            devices: Default::default(),
             base,
             token,
             client,
@@ -197,6 +200,13 @@ const TRAFFIC: &str = "/api/v1/server/UniProxy/push";
 const ONLINE: &str = "/api/v1/server/UniProxy/alive";
 
 impl Panel for V2Node {
+    fn device_counts(
+        &self,
+        id: u64,
+        interval: Duration,
+    ) -> Option<PanelFuture<'_, std::sync::Arc<proxy_core::users::DeviceCounts>>> {
+        Some(Box::pin(self.refresh_devices(id, interval)))
+    }
     fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
         Box::pin(async move {
             match self.get::<NodeResponse>(id, CONFIG, etag, false).await? {
@@ -257,7 +267,15 @@ struct NodeResponse {
     #[serde(default, deserialize_with = "routing::deserialize")]
     oxrift_routing: Option<RoutingPolicy>,
     oxrift_multiplex: Option<MultiplexInbound>,
-    base_config: BaseConfig,
+    base_config: Reporting,
+}
+
+#[derive(Deserialize)]
+struct Reporting {
+    #[serde(flatten)]
+    base: BaseConfig,
+    #[serde(default)]
+    device_online_min_traffic: u64,
 }
 
 impl NodeResponse {
@@ -289,14 +307,19 @@ impl NodeResponse {
             self.routes.is_empty(),
             "panel returned legacy Xray routes; assign an Oxrift routing policy"
         );
-        self.settings.decode(NodeOptions {
-            base: self.base_config,
+        let mut node = self.settings.decode(NodeOptions {
+            base: self.base_config.base,
             decryption,
             multiplex: self.oxrift_multiplex,
             routing: self.oxrift_routing,
             tuic: self.oxrift_tuic,
             security,
-        })
+        })?;
+        node.online_min_bytes = self
+            .base_config
+            .device_online_min_traffic
+            .saturating_mul(1000);
+        Ok(node)
     }
 }
 

@@ -98,6 +98,7 @@ struct Running {
 
 #[derive(Default)]
 struct SyncState {
+    limited: bool,
     node_tag: Option<String>,
     user_tag: Option<String>,
     running: Option<Running>,
@@ -195,6 +196,7 @@ async fn sync(
     state: &mut SyncState,
 ) -> Result<Option<(Duration, Duration, u64)>> {
     let SyncState {
+        limited,
         node_tag,
         user_tag,
         running,
@@ -210,8 +212,10 @@ async fn sync(
     let user_result = async {
         let changed = match user_update? {
             Update::Changed { value, etag } => {
+                let has_limits = value.specs.iter().any(|s| s.device_limit != 0);
                 let registry = accounts.users.clone();
                 tokio::task::spawn_blocking(move || registry.replace(value.specs)).await??;
+                *limited = has_limits;
                 accounts.password_overrides = Arc::new(value.password_overrides);
                 *user_tag = etag;
                 true
@@ -222,6 +226,23 @@ async fn sync(
         Ok::<_, anyhow::Error>(changed)
     }
     .await;
+    let current = match &node {
+        Ok(Update::Changed { value, .. }) => Some(value),
+        _ => running.as_ref().map(|r| &r.config),
+    };
+    if let Some(config) = current
+        && let Some(fetch) = binding
+            .adapter
+            .device_counts(binding.id, config.pull_interval)
+    {
+        accounts.users.init_device_counts();
+        if *limited {
+            match fetch.await {
+                Ok(counts) => accounts.users.update_device_counts(counts),
+                Err(error) => log::warn!("{}: device counts: {error:#}", binding.name),
+            }
+        }
+    }
     let node_result = match node {
         Ok(Update::Changed {
             value: mut node,
@@ -237,6 +258,7 @@ async fn sync(
                 } else {
                     *pending_certificate = None;
                 }
+                let minimum = node.online_min_bytes;
                 let intervals = (
                     node.pull_interval,
                     node.push_interval,
@@ -250,6 +272,7 @@ async fn sync(
                     )
                     .await?;
                 apply(binding, shared, accounts, last_sync, running, node, router).await?;
+                accounts.users.set_online_min_bytes(minimum);
                 if let Some(change) = geo_change {
                     geodata.activate(change, &shared.shutdown).await;
                 }
