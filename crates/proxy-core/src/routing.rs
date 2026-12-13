@@ -463,7 +463,8 @@ impl Router {
                     Ok(Box::new(stream) as Stream)
                 }
                 RouteOutbound::Reject => bail!("rejected by routing"),
-                proxy => proxy.connect_tcp(target).await,
+                // Keep the largest protocol handshake out of every long-lived relay future.
+                proxy => Box::pin(proxy.connect_tcp(target)).await,
             }
         })
         .await
@@ -622,7 +623,7 @@ impl Router {
                         connect_udp_address(route.direct_address(&self.resolver, target).await?)
                             .await?,
                     )),
-                    Some(proxy) => proxy.connect_udp(target, association).await,
+                    Some(proxy) => Box::pin(proxy.connect_udp(target, association)).await,
                 }
             })
             .await
