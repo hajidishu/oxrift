@@ -32,6 +32,8 @@ pub(super) struct NodeResponse {
     custom_routes: Value,
     #[serde(default)]
     custom_route_rules: Value,
+    #[serde(default, deserialize_with = "crate::routing::deserialize")]
+    oxrift_routing: Option<crate::RoutingPolicy>,
     base_config: BaseConfig,
 }
 
@@ -84,7 +86,7 @@ impl NodeResponse {
         ] {
             ensure!(
                 rules.is_null() || rules.as_array().is_some_and(Vec::is_empty),
-                "Xboard {name} is not supported"
+                "Xboard {name} is not supported; use oxrift_routing"
             );
         }
         ensure!(
@@ -192,7 +194,7 @@ impl NodeResponse {
             base: self.base_config,
             decryption,
             multiplex,
-            routing: None,
+            routing: self.oxrift_routing,
             tuic: None,
             security,
         })

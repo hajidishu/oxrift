@@ -225,6 +225,9 @@ impl Xboard {
             .get(self.base.join(path)?)
             .header(header::ACCEPT, "application/json")
             .query(&self.auth(Some(node)));
+        if path == CONFIG {
+            request = request.query(crate::routing::FORMATS);
+        }
         if let Some(etag) = etag {
             request = request.header(header::IF_NONE_MATCH, etag);
         }
@@ -233,6 +236,10 @@ impl Xboard {
             ensure!(etag.is_some(), "unexpected Xboard 304");
             return Ok(Update::Unchanged);
         }
+        ensure!(
+            path != CONFIG || response.status() != StatusCode::CONFLICT,
+            "Xboard rejected the routing policy for node {node} (HTTP 409); check the node's route assignment"
+        );
         ensure!(
             response.status() == StatusCode::OK,
             "Xboard returned HTTP {}",

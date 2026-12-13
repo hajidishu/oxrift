@@ -1,6 +1,5 @@
 mod devices;
 mod ingress;
-mod routing;
 
 use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 
@@ -15,6 +14,7 @@ use crate::{
     Node, Panel, PanelFuture, RoutingPolicy, TrafficError, Update, UserList,
     http::{INLINE_DECODE_LIMIT, read_body},
     node::{BaseConfig, NodeOptions, NodeSettings},
+    routing,
     users::UserResponse,
 };
 
@@ -91,13 +91,9 @@ impl V2Node {
     ) -> Result<Update<T>> {
         let mut request = self.request(id, Method::GET, path)?;
         if path == CONFIG {
-            request = request.query(&[
-                ("routing_format", "oxrift-v1"),
-                ("dns_format", "oxrift-v1"),
-                ("geodata_format", "oxrift-v2"),
-                ("mkcp_format", "oxrift-v1"),
-                ("tuic_format", "oxrift-v1"),
-            ]);
+            request = request
+                .query(routing::FORMATS)
+                .query(&[("mkcp_format", "oxrift-v1"), ("tuic_format", "oxrift-v1")]);
         }
         if let Some(tag) = etag {
             request = request.header(header::IF_NONE_MATCH, tag);

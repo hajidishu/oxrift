@@ -2,6 +2,7 @@ mod acme;
 mod http;
 mod node;
 pub mod ppanel;
+mod routing;
 mod users;
 mod v2node;
 mod xbnode;

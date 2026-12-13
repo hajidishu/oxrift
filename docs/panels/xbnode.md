@@ -53,4 +53,22 @@ remote_configs:
         private_key_file: "./certs/node12/privkey.pem"
 ```
 
-暂不支持面板路由、自定义出站、PROXY protocol、ECH、TCP 头部混淆，以及 Shadowsocks 插件。配置中出现这些选项时，Oxrift 会指出具体字段。该节点保留上一次有效配置。
+暂不支持 PROXY protocol、ECH、TCP 头部混淆及 Shadowsocks 插件。
+
+## 路由
+
+需要面板支持下发 `oxrift_routing`。在面板上给节点绑定 Oxrift 策略即可，`oxrift.yaml` 无需增加字段。策略中的[出站](../outbounds/README.md)、[路由](../routing.md)、[DNS](../dns.md) 和 [Geo 数据源](../geodata.md) 只对当前节点生效。
+
+```yaml
+outbounds:
+  direct: { protocol: direct }  # “direct”为自定义出站名
+  block: { protocol: reject }   # “block”为自定义出站名
+routing:
+  rules:
+    - match:
+        domain_suffixes: [ads.example.org]
+      outbound: block
+  default_outbound: direct
+```
+
+未绑定策略时默认直连。原版 `routes`、`custom_routes`、`custom_route_rules` 和 `custom_outbounds` 必须为空或省略。遇到 HTTP 409 时，检查节点的策略格式和绑定是否冲突。刷新失败时继续使用上一份有效配置。
