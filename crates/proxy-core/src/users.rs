@@ -9,7 +9,7 @@ use std::{
     net::IpAddr,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -38,11 +38,18 @@ pub trait DeviceAdmission: Send + Sync {
 
 #[derive(Default)]
 pub struct Users {
-    active: ArcSwap<HashMap<Uuid, Arc<User>>>,
+    active: ArcSwap<HashMap<Uuid, Arc<Account>>>,
     refresh: Mutex<()>,
     reports: Option<Arc<Reports>>,
     admission: Option<Arc<dyn DeviceAdmission>>,
     counts: ArcSwapOption<DeviceCounts>,
+}
+
+// Most accounts in a panel snapshot never connect to this particular node.
+struct Account {
+    spec: UserSpec,
+    // Removal before first use seals the slot. A concurrent lookup cannot revive it.
+    user: OnceLock<Option<Arc<User>>>,
 }
 
 pub struct User {
@@ -57,7 +64,7 @@ pub struct User {
 pub struct Session {
     user: Arc<User>,
     ip: IpAddr,
-    device_bytes: std::sync::OnceLock<Arc<AtomicU64>>,
+    device_bytes: OnceLock<Arc<AtomicU64>>,
     reports: Option<Arc<Reports>>,
 }
 
@@ -93,16 +100,23 @@ impl Users {
             let Entry::Vacant(entry) = next.entry(key) else {
                 anyhow::bail!("duplicate VLESS user ID");
             };
-            let user = previous
+            let account = previous
                 .get(&key)
-                .filter(|user| user.spec == spec)
-                .map_or_else(|| Arc::new(User::new(spec)), Arc::clone);
-            entry.insert(user);
+                .filter(|account| account.spec == spec)
+                .cloned()
+                .unwrap_or_else(|| {
+                    Arc::new(Account {
+                        spec,
+                        user: OnceLock::new(),
+                    })
+                });
+            entry.insert(account);
         }
-        for (key, user) in previous.iter() {
+        for (key, account) in previous.iter() {
             if next
                 .get(key)
-                .is_none_or(|current| !Arc::ptr_eq(user, current))
+                .is_none_or(|current| !Arc::ptr_eq(account, current))
+                && let Some(user) = account.user.get_or_init(|| None)
             {
                 user.removed.cancel();
             }
@@ -148,8 +162,13 @@ impl Users {
         self.active
             .load()
             .get(&user_key(uuid))
-            .filter(|user| !exact || user.spec.uuid == uuid)
-            .cloned()
+            .filter(|account| !exact || account.spec.uuid == uuid)
+            .and_then(|account| {
+                account
+                    .user
+                    .get_or_init(|| Some(Arc::new(User::new(account.spec))))
+                    .clone()
+            })
             .context("unknown user")
     }
 
@@ -175,7 +194,11 @@ impl Users {
     }
 
     pub fn active_specs(&self) -> Vec<UserSpec> {
-        self.active.load().values().map(|user| user.spec).collect()
+        self.active
+            .load()
+            .values()
+            .map(|account| account.spec)
+            .collect()
     }
 
     pub fn counters(&self) -> Vec<(Arc<User>, u64, u64)> {
