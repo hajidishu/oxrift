@@ -11,7 +11,7 @@ use tokio::{io::Interest, net::TcpStream, sync::OwnedSemaphorePermit};
 
 use crate::{protocol::vless::vision, transport::ProxyIo};
 
-use super::{BufferBudget, CHUNK, Direction, Flow, Prefixed, Queued, drive};
+use super::{BULK_CHUNK, BufferBudget, CHUNK, Direction, Flow, Prefixed, Queued, drive};
 
 const START_AFTER: usize = 4 * CHUNK;
 
@@ -149,8 +149,14 @@ impl Pipe {
             return None;
         }
         let [output, input] = descriptors.map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        // Limit both kernel pipe memory and the bytes handled per readiness poll.
-        unsafe { libc::fcntl(input.as_raw_fd(), libc::F_SETPIPE_SZ, CHUNK as libc::c_int) };
+        // The kernel may refuse or round the resize. Charge the actual pipe capacity.
+        unsafe {
+            libc::fcntl(
+                input.as_raw_fd(),
+                libc::F_SETPIPE_SZ,
+                BULK_CHUNK as libc::c_int,
+            )
+        };
         let capacity =
             usize::try_from(unsafe { libc::fcntl(input.as_raw_fd(), libc::F_GETPIPE_SZ) }).ok()?;
         let units = capacity.div_ceil(CHUNK).max(1) as u32;
@@ -174,7 +180,7 @@ impl Pipe {
         while self.pending == 0 {
             ready!(from.poll_read_ready(cx))?;
             match from.try_io(Interest::READABLE, || {
-                transfer(from.as_raw_fd(), self.input.as_raw_fd(), CHUNK)
+                transfer(from.as_raw_fd(), self.input.as_raw_fd(), BULK_CHUNK)
             }) {
                 Ok(0) => return Poll::Ready(Ok(Progress::Eof)),
                 Ok(bytes) => self.pending = bytes,
