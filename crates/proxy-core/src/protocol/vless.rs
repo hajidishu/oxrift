@@ -32,18 +32,23 @@ pub struct Request {
 }
 
 pub async fn read_request(stream: &mut (impl AsyncRead + Unpin + ?Sized)) -> Result<Request> {
-    ensure!(stream.read_u8().await? == 0, "unsupported VLESS version");
-    let mut uuid = [0; 16];
-    stream.read_exact(&mut uuid).await?;
-    let addon_length = usize::from(stream.read_u8().await?);
-    let flow = if addon_length == 0 {
-        None
+    // Even XUDP has a 19-byte header. Stop before any payload or destination.
+    let mut header = [0; 19];
+    let read = stream.read(&mut header).await?;
+    ensure!(read != 0 && header[0] == 0, "unsupported VLESS version");
+    stream.read_exact(&mut header[read..]).await?;
+    let uuid = Uuid::from_slice(&header[1..17])?;
+    let length = usize::from(header[17]);
+    let (flow, command) = if length == 0 {
+        (None, header[18])
     } else {
-        let mut addons = [0u8; 255];
-        stream.read_exact(&mut addons[..addon_length]).await?;
-        decode_flow(&addons[..addon_length])?
+        // The first addon byte is already in the header. The command follows the addons.
+        let mut tail = [0; 256];
+        tail[0] = header[18];
+        stream.read_exact(&mut tail[1..=length]).await?;
+        (decode_flow(&tail[..length])?, tail[length])
     };
-    let command = match stream.read_u8().await? {
+    let command = match command {
         1 => Command::Tcp,
         2 => Command::Udp,
         3 => Command::Xudp,
@@ -59,7 +64,7 @@ pub async fn read_request(stream: &mut (impl AsyncRead + Unpin + ?Sized)) -> Res
         Command::Xudp => None,
     };
     Ok(Request {
-        user: Uuid::from_bytes(uuid),
+        user: uuid,
         command,
         destination,
         flow,
