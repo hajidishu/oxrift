@@ -153,15 +153,15 @@ impl Resolver {
             };
             let domain = normalize_domain(host);
             let selection = state.settings.select(&domain, direct);
-            state
-                .addresses(
-                    host,
-                    port,
-                    Some(selection),
-                    Work::Target,
-                    self.proxy.clone(),
-                )
-                .await
+            // DNS work ends at dial time. Keep its state out of long-lived IP relays.
+            Box::pin(state.addresses(
+                host,
+                port,
+                Some(selection),
+                Work::Target,
+                self.proxy.clone(),
+            ))
+            .await
         };
         crate::network::source::Source::default()
             .scope(resolve)

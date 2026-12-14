@@ -395,7 +395,7 @@ pub(super) async fn connection(
         Protocol::Vless => {
             let (mut stream, request) = timeout(shared.handshake, async {
                 let mut stream = match &node.vless_encryption {
-                    Some(server) => server.accept(stream).await?,
+                    Some(server) => Box::pin(server.accept(stream)).await?,
                     None => stream,
                 };
                 let request = vless::read_request(&mut stream).await?;
