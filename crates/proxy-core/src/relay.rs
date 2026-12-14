@@ -172,6 +172,31 @@ pub async fn relay_streams(
     {
         return splice::relay(inbound, outbound, budget, idle, count).await;
     }
+    #[cfg(target_os = "linux")]
+    if rate.is_none()
+        && let (Some(left), Some(right)) = (
+            (inbound as &mut dyn std::any::Any).downcast_mut::<tokio::net::TcpStream>(),
+            (outbound as &mut dyn std::any::Any).downcast_mut::<tokio::net::TcpStream>(),
+        )
+    {
+        let mut upload = Direction::new(budget);
+        let mut download = Direction::new(budget);
+        let mut duplex = false;
+        return drive(idle, count, |cx, flow| {
+            // Limit unsent bytes only on sustained two-way traffic, without capping the TCP window.
+            if !duplex && upload.bulk && download.bulk {
+                duplex = true;
+                for socket in [&*left, &*right] {
+                    let _ = socket2::SockRef::from(socket).set_tcp_notsent_lowat(BULK_CHUNK as u32);
+                }
+            }
+            match flow {
+                Flow::Upload => upload.poll(cx, left, right, None),
+                Flow::Download => download.poll(cx, right, left, None),
+            }
+        })
+        .await;
+    }
     relay(inbound, outbound, budget, idle, rate, count).await
 }
 
