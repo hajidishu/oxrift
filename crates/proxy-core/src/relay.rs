@@ -27,6 +27,7 @@ use crate::{Stream, transport::ProxyIo};
 
 const CHUNK: usize = 8 * 1024;
 const BULK_CHUNK: usize = 128 * 1024;
+const TLS_CHUNK: usize = 64 * 1024;
 const POLLS_PER_DIRECTION: usize = 8;
 
 #[derive(Clone)]
@@ -147,8 +148,8 @@ where
     A: AsyncRead + AsyncWrite + Unpin + ?Sized,
     B: AsyncRead + AsyncWrite + Unpin + ?Sized,
 {
-    let mut upload = Direction::new(budget);
-    let mut download = Direction::new(budget);
+    let mut upload = Direction::<BULK_CHUNK>::new(budget);
+    let mut download = Direction::<BULK_CHUNK>::new(budget);
     drive(idle, count, |cx, flow| match flow {
         Flow::Upload => upload.poll(cx, inbound, outbound, rate),
         Flow::Download => download.poll(cx, outbound, inbound, rate),
@@ -179,8 +180,8 @@ pub async fn relay_streams(
             (outbound as &mut dyn std::any::Any).downcast_mut::<tokio::net::TcpStream>(),
         )
     {
-        let mut upload = Direction::new(budget);
-        let mut download = Direction::new(budget);
+        let mut upload = Direction::<BULK_CHUNK>::new(budget);
+        let mut download = Direction::<BULK_CHUNK>::new(budget);
         let mut duplex = false;
         return drive(idle, count, |cx, flow| {
             // Limit unsent bytes only on sustained two-way traffic, without capping the TCP window.
@@ -193,6 +194,25 @@ pub async fn relay_streams(
             match flow {
                 Flow::Upload => upload.poll(cx, left, right, None),
                 Flow::Download => download.poll(cx, right, left, None),
+            }
+        })
+        .await;
+    }
+    if let Some(tls) = (inbound as &mut dyn std::any::Any)
+        .downcast_mut::<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>()
+    {
+        let mut upload = Direction::<BULK_CHUNK>::new(budget);
+        let mut download = Direction::<TLS_CHUNK>::new(budget);
+        return drive(idle, count, |cx, flow| match flow {
+            Flow::Upload => upload.poll(cx, tls, outbound, rate),
+            Flow::Download => {
+                // tokio-rustls already tries to send ciphertext during poll_write.
+                // Drain any remainder before taking more plaintext from the upstream.
+                if tls.get_ref().1.wants_write() {
+                    ready!(Pin::new(&mut *tls).poll_flush(cx))?;
+                }
+                download.needs_flush = false;
+                download.poll(cx, outbound, tls, rate)
             }
         })
         .await;
@@ -322,7 +342,7 @@ async fn drive(
     .await
 }
 
-struct Direction {
+struct Direction<const BURST: usize = BULK_CHUNK> {
     permits: PollSemaphore,
     queued: Option<Queued>,
     rate_timer: Option<Pin<Box<Sleep>>>,
@@ -338,7 +358,7 @@ struct Queued {
     delayed: bool,
 }
 
-impl Direction {
+impl<const BURST: usize> Direction<BURST> {
     fn new(budget: &BufferBudget) -> Self {
         Self {
             permits: PollSemaphore::new(Arc::clone(&budget.permits)),
@@ -372,9 +392,9 @@ impl Direction {
             if let Ok(permit) = self
                 .permits
                 .clone_inner()
-                .try_acquire_many_owned((BULK_CHUNK / CHUNK) as u32)
+                .try_acquire_many_owned((BURST / CHUNK) as u32)
             {
-                return self.transfer::<BULK_CHUNK>(cx, reader, writer, permit, None);
+                return self.transfer::<BURST>(cx, reader, writer, permit, None);
             }
             // A saturated budget still allows progress using a single unit.
             self.bulk = false;
