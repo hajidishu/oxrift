@@ -31,6 +31,20 @@ pub struct Request {
     pub flow: Option<VlessFlow>,
 }
 
+pub async fn accept(mut stream: Stream) -> Result<(Stream, Request)> {
+    // One read normally covers the entire IPv4 header. XUDP and short domains
+    // can end earlier, so preserve any bytes already read after their header.
+    let mut header = [0; 26];
+    let n = stream.read(&mut header).await?;
+    ensure!(n != 0, "missing VLESS request");
+    let mut prefix = &header[..n];
+    let request = read_request(&mut (&mut prefix).chain(&mut stream)).await?;
+    if !prefix.is_empty() {
+        stream = crate::relay::with_prefix(stream, bytes::Bytes::copy_from_slice(prefix));
+    }
+    Ok((stream, request))
+}
+
 pub async fn read_request(stream: &mut (impl AsyncRead + Unpin + ?Sized)) -> Result<Request> {
     // Even XUDP has a 19-byte header. Stop before any payload or destination.
     let mut header = [0; 19];
