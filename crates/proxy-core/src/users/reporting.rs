@@ -1,15 +1,17 @@
 use std::{
     collections::HashMap,
     net::IpAddr,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, Weak, atomic::Ordering},
 };
 
-use super::User;
+use super::{Account, User};
 
 #[derive(Default)]
 pub(super) struct Reports {
     pub periodic_devices: bool,
     pub minimum: std::sync::atomic::AtomicU64,
+    // Visit only accounts that have acquired runtime state since the last eviction.
+    live: Mutex<Vec<Weak<Account>>>,
     // A replaced account can still have traffic awaiting acknowledgement.
     // Key by allocation so both versions of the account can be reported.
     traffic: Mutex<HashMap<usize, Arc<User>>>,
@@ -26,6 +28,13 @@ impl Reports {
             periodic_devices,
             ..Self::default()
         }
+    }
+
+    pub(super) fn track(&self, account: &Arc<Account>) {
+        self.live
+            .lock()
+            .expect("live accounts lock poisoned")
+            .push(Arc::downgrade(account));
     }
 
     pub(super) fn record_traffic(&self, user: &Arc<User>) {
@@ -78,7 +87,7 @@ impl Reports {
             .values()
             .cloned()
             .collect();
-        connected
+        let online = connected
             .into_iter()
             .filter_map(|user| {
                 let mut devices = user.devices.lock().expect("device lock poisoned");
@@ -88,6 +97,13 @@ impl Reports {
                 }
                 (!user.removed.is_cancelled() && !ips.is_empty()).then_some((user.spec.uid, ips))
             })
-            .collect()
+            .collect();
+        // Release the index lock while pruning, so logins don't queue behind the scan.
+        let mut live = std::mem::take(&mut *self.live.lock().expect("live accounts lock poisoned"));
+        live.retain(|item| item.upgrade().is_some_and(|account| account.retain_live()));
+        let mut new = self.live.lock().expect("live accounts lock poisoned");
+        live.append(&mut new);
+        *new = live;
+        online
     }
 }

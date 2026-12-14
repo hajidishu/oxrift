@@ -48,8 +48,57 @@ pub struct Users {
 // Most accounts in a panel snapshot never connect to this particular node.
 struct Account {
     spec: UserSpec,
-    // Removal before first use seals the slot. A concurrent lookup cannot revive it.
-    user: OnceLock<Option<Arc<User>>>,
+    slot: Mutex<Slot>,
+}
+
+enum Slot {
+    Cold,
+    Live(Arc<User>),
+    Revoked,
+}
+
+impl Account {
+    fn acquire(self: &Arc<Self>, reports: Option<&Reports>) -> Option<Arc<User>> {
+        let mut slot = self.slot.lock().expect("account lock poisoned");
+        match &*slot {
+            Slot::Revoked => None,
+            Slot::Live(user) => Some(Arc::clone(user)),
+            Slot::Cold => {
+                let user = Arc::new(User::new(self.spec));
+                *slot = Slot::Live(Arc::clone(&user));
+                if let Some(reports) = reports {
+                    reports.track(self);
+                }
+                Some(user)
+            }
+        }
+    }
+
+    fn revoke(&self) {
+        let old = std::mem::replace(
+            &mut *self.slot.lock().expect("account lock poisoned"),
+            Slot::Revoked,
+        );
+        if let Slot::Live(user) = old {
+            user.removed.cancel();
+        }
+    }
+
+    fn retain_live(&self) -> bool {
+        // Defer a busy account until the next reporting cycle.
+        let Ok(mut slot) = self.slot.try_lock() else {
+            return true;
+        };
+        let Slot::Live(user) = &mut *slot else {
+            return false;
+        };
+        // Sessions, admissions, pending traffic and recent devices all hold strong references.
+        if Arc::get_mut(user).is_none() || user.rate.as_ref().is_some_and(RateLimit::pending) {
+            return true;
+        }
+        *slot = Slot::Cold;
+        false
+    }
 }
 
 pub struct User {
@@ -107,7 +156,7 @@ impl Users {
                 .unwrap_or_else(|| {
                     Arc::new(Account {
                         spec,
-                        user: OnceLock::new(),
+                        slot: Mutex::new(Slot::Cold),
                     })
                 });
             entry.insert(account);
@@ -116,9 +165,8 @@ impl Users {
             if next
                 .get(key)
                 .is_none_or(|current| !Arc::ptr_eq(account, current))
-                && let Some(user) = account.user.get_or_init(|| None)
             {
-                user.removed.cancel();
+                account.revoke();
             }
         }
         self.active.store(Arc::new(next));
@@ -163,12 +211,7 @@ impl Users {
             .load()
             .get(&user_key(uuid))
             .filter(|account| !exact || account.spec.uuid == uuid)
-            .and_then(|account| {
-                account
-                    .user
-                    .get_or_init(|| Some(Arc::new(User::new(account.spec))))
-                    .clone()
-            })
+            .and_then(|account| account.acquire(self.reports.as_deref()))
             .context("unknown user")
     }
 
@@ -245,6 +288,11 @@ impl User {
 }
 
 impl Session {
+    /// Keep revocation attached to a reconnectable channel without holding a device open.
+    pub fn account(&self) -> Arc<User> {
+        Arc::clone(&self.user)
+    }
+
     pub fn uuid(&self) -> Uuid {
         self.user.spec.uuid
     }

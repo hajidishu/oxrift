@@ -7,7 +7,10 @@ use std::{
     future::{Future, poll_fn},
     io,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll, ready},
     time::Duration,
 };
@@ -91,27 +94,44 @@ pub enum Flow {
 
 pub struct RateLimit {
     mbps: u32,
-    next: Mutex<Instant>,
+    epoch: Instant,
+    next_ns: AtomicU64,
 }
 
 impl RateLimit {
     pub fn new(mbps: u32) -> Option<Self> {
         (mbps != 0).then(|| Self {
             mbps,
-            next: Mutex::new(Instant::now()),
+            epoch: Instant::now(),
+            next_ns: AtomicU64::new(0),
         })
     }
 
-    fn until(&self, bytes: usize) -> Instant {
-        let mut next = self.next.lock().expect("rate limit lock poisoned");
-        let now = Instant::now();
-        let time = (*next).max(now);
-        *next = time + Duration::from_nanos(bytes as u64 * 8_000 / u64::from(self.mbps));
-        *next
+    fn elapsed_ns(&self) -> u64 {
+        self.epoch.elapsed().as_nanos() as u64
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        self.next_ns.load(Ordering::Relaxed) > self.elapsed_ns()
+    }
+
+    fn reserve(&self, bytes: usize) -> Option<Instant> {
+        let now = self.elapsed_ns();
+        let cost = (bytes as u64 * 8_000).div_ceil(u64::from(self.mbps));
+        // One timeline per user across both directions and all connections.
+        let previous = self
+            .next_ns
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                Some(next.max(now).saturating_add(cost))
+            })
+            .expect("rate reservation always succeeds");
+        (previous > now).then(|| self.epoch + Duration::from_nanos(previous))
     }
 
     pub async fn wait(&self, bytes: usize) {
-        sleep_until(self.until(bytes)).await;
+        if let Some(deadline) = self.reserve(bytes) {
+            sleep_until(deadline).await;
+        }
     }
 }
 
@@ -209,7 +229,8 @@ async fn drive(
 ) -> io::Result<()> {
     let mut closed = [false; 2];
     let mut deadline = Instant::now() + idle;
-    let mut idle_timer = Box::pin(sleep_until(deadline));
+    let idle_timer = sleep_until(deadline);
+    tokio::pin!(idle_timer);
     poll_fn(|cx| {
         let mut runnable = closed.map(|closed| !closed);
         let mut more = false;
@@ -353,8 +374,7 @@ impl Direction {
         let bytes = buffer.filled();
         self.bulk = rate.is_none() && bytes.len() >= CHUNK;
         if !bytes.is_empty() {
-            if let Some(rate) = rate {
-                let deadline = rate.until(bytes.len());
+            if let Some(deadline) = rate.and_then(|rate| rate.reserve(bytes.len())) {
                 match &mut self.rate_timer {
                     Some(timer) => timer.as_mut().reset(deadline),
                     None => self.rate_timer = Some(Box::pin(sleep_until(deadline))),

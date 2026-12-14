@@ -10,7 +10,7 @@ use proxy_core::{
     protocol::{Destination, datagram::DatagramLink, xudp::GlobalId},
     relay::Flow,
     routing::{UdpSourceKey, sniff::Sniffed},
-    users::Session,
+    users::{Session, User},
 };
 use tokio::{
     sync::{mpsc, watch},
@@ -50,7 +50,7 @@ struct Key {
 struct Channel {
     packets: mpsc::Sender<Queued>,
     binding: watch::Sender<Option<Arc<Binding>>>,
-    removed: CancellationToken,
+    account: Arc<User>,
 }
 
 struct Binding {
@@ -155,7 +155,7 @@ impl Carrier<'_> {
             .expect("XUDP registry lock poisoned");
         if let Some(channel) = sessions.get(&key)
             && !channel.packets.is_closed()
-            && !channel.removed.is_cancelled()
+            && !channel.account.removed.is_cancelled()
         {
             if let Some(old) = channel.binding.send_replace(Some(binding.clone())) {
                 old.active.cancel();
@@ -172,7 +172,7 @@ impl Carrier<'_> {
         let channel = Arc::new(Channel {
             packets,
             binding: send_binding,
-            removed: self.user.cancel().clone(),
+            account: self.user.account(),
         });
         let cleanup = Cleanup {
             registry: Arc::downgrade(registry),
@@ -184,7 +184,7 @@ impl Carrier<'_> {
         let router = self.node.router.clone();
         let destination = destination.clone();
         let registry_shutdown = registry.shutdown.clone();
-        let removed = channel.removed.clone();
+        let account = Arc::clone(&channel.account);
         tokio::spawn(async move {
             let _cleanup = cleanup;
             let _permit = permit;
@@ -196,7 +196,7 @@ impl Carrier<'_> {
             tokio::select! {
                 _ = shared.shutdown.cancelled() => {},
                 _ = registry_shutdown.cancelled() => {},
-                _ = removed.cancelled() => {},
+                _ = account.removed.cancelled() => {},
                 _ = forward => {},
             }
         });
