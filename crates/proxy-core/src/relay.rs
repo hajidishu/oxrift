@@ -18,7 +18,7 @@ use std::{
 
 use bytes::{Buf, Bytes};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
+    io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf},
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, Sleep, sleep_until},
 };
@@ -202,19 +202,40 @@ pub async fn relay_streams(
     if let Some(tls) = (inbound as &mut dyn std::any::Any)
         .downcast_mut::<tokio_rustls::server::TlsStream<tokio::net::TcpStream>>()
     {
+        if rate.is_none()
+            && let Some(socket) =
+                (outbound as &mut dyn std::any::Any).downcast_mut::<tokio::net::TcpStream>()
+        {
+            let mut download = Direction::<TLS_CHUNK>::new(budget);
+            let mut eof = false;
+            return drive(idle, count, |cx, flow| match flow {
+                Flow::Upload => {
+                    // Borrow rustls plaintext in place. A partial write leaves the
+                    // remainder in the TLS reader, without a second relay queue.
+                    if !eof {
+                        let data = ready!(Pin::new(&mut *tls).poll_fill_buf(cx))?;
+                        if !data.is_empty() {
+                            let n = ready!(Pin::new(&mut *socket).poll_write(cx, data))?;
+                            if n == 0 {
+                                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                            }
+                            Pin::new(&mut *tls).consume(n);
+                            return Poll::Ready(Ok(n));
+                        }
+                        eof = true;
+                    }
+                    ready!(Pin::new(&mut *socket).poll_shutdown(cx))?;
+                    Poll::Ready(Ok(0))
+                }
+                Flow::Download => download.poll_tls(cx, socket, tls, None),
+            })
+            .await;
+        }
         let mut upload = Direction::<BULK_CHUNK>::new(budget);
         let mut download = Direction::<TLS_CHUNK>::new(budget);
         return drive(idle, count, |cx, flow| match flow {
             Flow::Upload => upload.poll(cx, tls, outbound, rate),
-            Flow::Download => {
-                // tokio-rustls already tries to send ciphertext during poll_write.
-                // Drain any remainder before taking more plaintext from the upstream.
-                if tls.get_ref().1.wants_write() {
-                    ready!(Pin::new(&mut *tls).poll_flush(cx))?;
-                }
-                download.needs_flush = false;
-                download.poll(cx, outbound, tls, rate)
-            }
+            Flow::Download => download.poll_tls(cx, outbound, tls, rate),
         })
         .await;
     }
@@ -281,6 +302,7 @@ async fn drive(
         let mut runnable = closed.map(|closed| !closed);
         let mut more = false;
         let mut transferred = [0; 2];
+        let mut bulk_started = None;
         let mut error = None;
         // Bound both bytes and polls so a busy stream cannot monopolize a worker.
         for _ in 0..POLLS_PER_DIRECTION {
@@ -309,6 +331,16 @@ async fn drive(
             }
             if error.is_some() || runnable == [false; 2] {
                 break;
+            }
+            // Bound expensive encryption or framing work even below the byte cap.
+            // Short exchanges stay off the clock-reading path.
+            if transferred[0] + transferred[1] >= CHUNK {
+                let now = std::time::Instant::now();
+                if now.duration_since(*bulk_started.get_or_insert(now))
+                    >= Duration::from_micros(100)
+                {
+                    break;
+                }
             }
         }
         for (flow, size) in [Flow::Upload, Flow::Download].into_iter().zip(transferred) {
@@ -369,6 +401,21 @@ impl<const BURST: usize> Direction<BURST> {
             needs_flush: false,
             eof: false,
         }
+    }
+
+    fn poll_tls(
+        &mut self,
+        cx: &mut Context<'_>,
+        reader: &mut (impl AsyncRead + Unpin + ?Sized),
+        tls: &mut tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+        rate: Option<&RateLimit>,
+    ) -> Poll<io::Result<usize>> {
+        // Drain pending ciphertext before taking more plaintext from upstream.
+        if tls.get_ref().1.wants_write() {
+            ready!(Pin::new(&mut *tls).poll_flush(cx))?;
+        }
+        self.needs_flush = false;
+        self.poll(cx, reader, tls, rate)
     }
 
     fn poll(
