@@ -23,8 +23,10 @@ impl SharedSocket {
     }
 
     pub(super) async fn bind(address: SocketAddr) -> io::Result<Self> {
+        let socket = UdpSocket::listen_with_opts(&address, AcceptOpts::default()).await?;
+        crate::protocol::datagram::tune_listener(&socket);
         Ok(Self(
-            Arc::new(UdpSocket::listen_with_opts(&address, AcceptOpts::default()).await?),
+            Arc::new(socket),
             #[cfg(target_os = "linux")]
             Default::default(),
         ))

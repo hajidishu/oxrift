@@ -4,7 +4,7 @@ use anyhow::Result;
 use proxy_core::{
     protocol::{
         Destination,
-        datagram::{DatagramBuffer, MAX_DATAGRAM},
+        datagram::{BURST_PACKETS, DatagramBuffer, MAX_DATAGRAM},
         shadowsocks::{PacketWindow, ServerDatagram, UdpReply, UdpServer},
     },
     relay::Flow,
@@ -155,7 +155,7 @@ pub async fn serve(
         let Ok(connection) = shared.permits.clone().try_acquire_owned() else {
             continue;
         };
-        let (sender, receiver) = mpsc::channel(8);
+        let (sender, receiver) = mpsc::channel(BURST_PACKETS);
         if sender.try_send(payload).is_err() {
             continue;
         }
