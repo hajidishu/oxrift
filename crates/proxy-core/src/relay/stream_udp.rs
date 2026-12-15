@@ -184,10 +184,11 @@ pub async fn forward(
                         _ = send.closed() => return Ok::<(), anyhow::Error>(()),
                         packet = queue.recv() => {
                             let Some(packet) = packet else { return Ok(()); };
-                            link.send(&target, &packet.data).await?;
-                            if let Some(account) = &account {
-                                account.count(Flow::Upload, packet.data.len());
-                            }
+                            queue.send_ready(packet, &mut link, &target, |p| &p.data, |size| {
+                                if let Some(account) = &account {
+                                    account.count(Flow::Upload, size);
+                                }
+                            }).await?;
                         }
                         data = timeout(idle, link.receive_from()) => {
                             let (data, source) = data??;

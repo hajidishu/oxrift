@@ -239,9 +239,16 @@ async fn associate(
             _ = &mut idle => return Ok(()),
             packet = packets.recv() => {
                 let Some(packet) = packet else { return Ok(()); };
-                if let Some(rate) = session.and_then(Session::rate) { rate.wait(packet.bytes.len()).await; }
-                link.send(destination, &packet.bytes).await?;
-                if let Some(session) = session { session.count(Flow::Upload, packet.bytes.len()); }
+                let count = |size| {
+                    if let Some(session) = session { session.count(Flow::Upload, size); }
+                };
+                if let Some(rate) = session.and_then(Session::rate) {
+                    rate.wait(packet.bytes.len()).await;
+                    link.send(destination, &packet.bytes).await?;
+                    count(packet.bytes.len());
+                } else {
+                    packets.send_ready(packet, &mut link, destination, |p| &p.bytes, count).await?;
+                }
             }
             packet = link.receive_from() => {
                 let (packet, source) = packet?;

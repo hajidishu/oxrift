@@ -21,6 +21,45 @@ pub struct UdpPackets<T> {
 }
 
 impl<T> UdpPackets<T> {
+    // A queue has a single destination. Never wait for more packets to form a batch.
+    pub async fn send_ready(
+        &mut self,
+        first: T,
+        link: &mut UdpTunnel,
+        target: &Destination,
+        payload: impl Fn(&T) -> &[u8],
+        mut count: impl FnMut(usize),
+    ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let DatagramLink::Direct(socket) = &link.link
+            && self.pending.len() == 0
+            && !self.incoming.is_empty()
+        {
+            // The first packet is already owned by the caller. Keep the others
+            // on the stack unless a short send forces us to save them for retry.
+            let mut queue = std::iter::from_fn(|| self.incoming.try_recv().ok()).fuse();
+            let rest: [_; 3] = std::array::from_fn(|_| queue.next());
+            let batch = std::iter::once(&first).chain(rest.iter().flatten());
+            let (sent, bytes) = send_batch(socket, batch.map(&payload))?;
+            let mut unsent = rest
+                .into_iter()
+                .flatten()
+                .skip(sent.saturating_sub(1))
+                .peekable();
+            if unsent.peek().is_some() {
+                self.pending = unsent.collect::<Vec<_>>().into_iter();
+            }
+            if sent != 0 {
+                count(bytes);
+                return Ok(());
+            }
+        }
+        let bytes = payload(&first);
+        link.send(target, bytes).await?;
+        count(bytes.len());
+        Ok(())
+    }
+
     pub async fn recv(&mut self) -> Option<T> {
         if let Some(packet) = self.pending.next() {
             if self.pending.len() == 0 {
@@ -108,5 +147,59 @@ impl UdpTunnel {
                 source
             },
         ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn send_batch<'a>(
+    socket: &tokio::net::UdpSocket,
+    packets: impl Iterator<Item = &'a [u8]>,
+) -> std::io::Result<(usize, usize)> {
+    use std::{io, os::fd::AsRawFd};
+    use tokio::io::Interest;
+
+    let result = socket.try_io(Interest::WRITABLE, || {
+        // SAFETY: zero is a valid empty header. The connected destination needs no
+        // sockaddr. Each header borrows a live, read-only payload for this call.
+        let mut headers: [libc::mmsghdr; 4] = unsafe { std::mem::zeroed() };
+        let mut vectors = [libc::iovec {
+            iov_base: std::ptr::null_mut(),
+            iov_len: 0,
+        }; 4];
+        let mut count = 0;
+        for ((header, vector), bytes) in headers.iter_mut().zip(&mut vectors).zip(packets) {
+            count += 1;
+            vector.iov_base = bytes.as_ptr().cast_mut().cast();
+            vector.iov_len = bytes.len();
+            header.msg_hdr.msg_iov = vector;
+            header.msg_hdr.msg_iovlen = 1;
+        }
+
+        let n = unsafe {
+            libc::sendmmsg(
+                socket.as_raw_fd(),
+                headers.as_mut_ptr(),
+                count as _,
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if n < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            let sent = n as usize;
+            Ok((
+                sent,
+                headers[..sent].iter().map(|h| h.msg_len as usize).sum(),
+            ))
+        }
+    });
+    match result {
+        Err(err)
+            if err.kind() == io::ErrorKind::WouldBlock
+                || matches!(err.raw_os_error(), Some(libc::ENOSYS | libc::EPERM)) =>
+        {
+            Ok((0, 0))
+        }
+        result => result,
     }
 }
