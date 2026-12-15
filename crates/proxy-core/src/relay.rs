@@ -206,27 +206,32 @@ pub async fn relay_streams(
             && let Some(socket) =
                 (outbound as &mut dyn std::any::Any).downcast_mut::<tokio::net::TcpStream>()
         {
+            let mut upload = Direction::<BULK_CHUNK>::new(budget);
             let mut download = Direction::<TLS_CHUNK>::new(budget);
-            let mut eof = false;
+            let mut coalesce = false;
             return drive(idle, count, |cx, flow| match flow {
-                Flow::Upload => {
-                    // Borrow rustls plaintext in place. A partial write leaves the
-                    // remainder in the TLS reader, without a second relay queue.
-                    if !eof {
-                        let data = ready!(Pin::new(&mut *tls).poll_fill_buf(cx))?;
-                        if !data.is_empty() {
-                            let n = ready!(Pin::new(&mut *socket).poll_write(cx, data))?;
-                            if n == 0 {
-                                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                            }
-                            Pin::new(&mut *tls).consume(n);
-                            return Poll::Ready(Ok(n));
-                        }
-                        eof = true;
+                Flow::Upload if !coalesce => {
+                    // Forward small requests in place. For bulk transfers switch to
+                    // AsyncRead, which combines several TLS records per TCP write.
+                    // Stay on AsyncRead thereafter so deferred read errors surface.
+                    let data = ready!(Pin::new(&mut *tls).poll_fill_buf(cx))?;
+                    if data.is_empty() {
+                        ready!(Pin::new(&mut *socket).poll_shutdown(cx))?;
+                        return Poll::Ready(Ok(0));
                     }
-                    ready!(Pin::new(&mut *socket).poll_shutdown(cx))?;
-                    Poll::Ready(Ok(0))
+                    if data.len() >= CHUNK {
+                        coalesce = true;
+                        upload.bulk = true;
+                        return upload.poll(cx, tls, socket, None);
+                    }
+                    let n = ready!(Pin::new(&mut *socket).poll_write(cx, data))?;
+                    if n == 0 {
+                        return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                    }
+                    Pin::new(&mut *tls).consume(n);
+                    Poll::Ready(Ok(n))
                 }
+                Flow::Upload => upload.poll(cx, tls, socket, None),
                 Flow::Download => download.poll_tls(cx, socket, tls, None),
             })
             .await;
@@ -334,7 +339,7 @@ async fn drive(
             }
             // Bound expensive encryption or framing work even below the byte cap.
             // Short exchanges stay off the clock-reading path.
-            if transferred[0] + transferred[1] >= CHUNK {
+            if transferred[0] + transferred[1] >= BULK_CHUNK {
                 let now = std::time::Instant::now();
                 if now.duration_since(*bulk_started.get_or_insert(now))
                     >= Duration::from_micros(100)
