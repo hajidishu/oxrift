@@ -310,7 +310,15 @@ impl Session {
     }
 
     pub fn count(&self, flow: Flow, size: usize) {
+        match flow {
+            Flow::Upload => self.count_transfer(size, 0),
+            Flow::Download => self.count_transfer(0, size),
+        }
+    }
+
+    pub fn count_transfer(&self, upload: usize, download: usize) {
         let Some(reports) = &self.reports else { return };
+        let size = upload + download;
         if reports.minimum.load(Ordering::Relaxed) != 0 && size != 0 {
             // Lazily attach even sessions opened before a threshold was enabled.
             let bytes = self.device_bytes.get_or_init(|| {
@@ -322,11 +330,19 @@ impl Session {
             });
             bytes.fetch_add(size as u64, Ordering::Relaxed);
         }
-        let counter = match flow {
-            Flow::Upload => &self.user.uploaded,
-            Flow::Download => &self.user.downloaded,
-        };
-        if size != 0 && counter.fetch_add(size as u64, Ordering::Relaxed) == 0 {
+        let first_upload = upload != 0
+            && self
+                .user
+                .uploaded
+                .fetch_add(upload as u64, Ordering::Relaxed)
+                == 0;
+        let first_download = download != 0
+            && self
+                .user
+                .downloaded
+                .fetch_add(download as u64, Ordering::Relaxed)
+                == 0;
+        if first_upload || first_download {
             reports.record_traffic(&self.user);
         }
     }

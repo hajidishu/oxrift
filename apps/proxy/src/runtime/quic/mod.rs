@@ -318,7 +318,7 @@ async fn tcp(
         &shared.budget,
         shared.idle,
         session.rate(),
-        |flow, size| session.count(flow, size),
+        |up, down| session.count_transfer(up, down),
     )
     .await?;
     Ok(())

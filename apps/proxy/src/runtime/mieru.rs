@@ -256,7 +256,7 @@ async fn forward(
                 &shared.budget,
                 shared.idle,
                 user.rate(),
-                |flow, count| user.count(flow, count),
+                |up, down| user.count_transfer(up, down),
             )
             .await?;
         }

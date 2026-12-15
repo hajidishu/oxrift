@@ -226,9 +226,9 @@ pub(super) async fn connection(
                 result = relay::relay_streams(
                     &mut *stream, &mut *target, &shared.budget, shared.idle,
                     account.as_ref().and_then(Session::rate),
-                    |flow, size| {
+                    |up, down| {
                         if let Some(account) = &account {
-                            account.count(flow, size);
+                            account.count_transfer(up, down);
                         }
                     },
                 ) => result?,
@@ -318,7 +318,7 @@ pub(super) async fn connection(
                             &shared.budget,
                             shared.idle,
                             account.rate(),
-                            |flow, count| account.count(flow, count),
+                            |up, down| account.count_transfer(up, down),
                         )
                         .await?;
                     }
@@ -367,7 +367,7 @@ pub(super) async fn connection(
                             &shared.budget,
                             shared.idle,
                             account.rate(),
-                            |flow, count| account.count(flow, count),
+                            |up, down| account.count_transfer(up, down),
                         )
                         .await?;
                     }
@@ -469,7 +469,7 @@ pub(super) async fn connection(
                         .finish(plan, &mut *stream, Some(&session))
                         .await?;
                     tokio::select! {
-                        result = relay::relay_streams(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |flow, count| session.count(flow, count)) => result?,
+                        result = relay::relay_streams(&mut *stream, &mut *target, &shared.budget, shared.idle, session.rate(), |up, down| session.count_transfer(up, down)) => result?,
                         _ = session.cancel().cancelled() => {}
                         _ = cancellation.cancelled() => {}
                     }
@@ -543,8 +543,8 @@ pub(super) async fn connection(
             // Established relays only need their session and the chosen sockets.
             drop(node);
             tokio::select! {
-                result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.as_ref().and_then(|session| session.rate()), |flow, count| {
-                    if let Some(session) = &session { session.count(flow, count); }
+                result = relay::relay(&mut *stream, &mut *target, &shared.budget, shared.idle, session.as_ref().and_then(|session| session.rate()), |up, down| {
+                    if let Some(session) = &session { session.count_transfer(up, down); }
                 }) => result?,
                 _ = async {
                     if let Some(session) = &session { session.cancel().cancelled().await; }

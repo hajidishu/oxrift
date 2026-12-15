@@ -143,7 +143,7 @@ pub async fn relay<A, B>(
     budget: &BufferBudget,
     idle: Duration,
     rate: Option<&RateLimit>,
-    count: impl FnMut(Flow, usize),
+    count: impl FnMut(usize, usize),
 ) -> io::Result<()>
 where
     A: AsyncRead + AsyncWrite + Unpin + ?Sized,
@@ -164,7 +164,7 @@ pub async fn relay_streams(
     budget: &BufferBudget,
     idle: Duration,
     rate: Option<&RateLimit>,
-    count: impl FnMut(Flow, usize),
+    count: impl FnMut(usize, usize),
 ) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if budget.splice_enabled()
@@ -291,7 +291,7 @@ impl AsyncWrite for Prefixed {
 
 async fn drive(
     idle: Duration,
-    mut count: impl FnMut(Flow, usize),
+    mut count: impl FnMut(usize, usize),
     mut poll_direction: impl FnMut(&mut Context<'_>, Flow) -> Poll<io::Result<usize>>,
 ) -> io::Result<()> {
     let mut closed = [false; 2];
@@ -343,10 +343,9 @@ async fn drive(
                 }
             }
         }
-        for (flow, size) in [Flow::Upload, Flow::Download].into_iter().zip(transferred) {
-            if size != 0 {
-                count(flow, size);
-            }
+        // Publish both directions before yielding, including on partial failure.
+        if transferred != [0; 2] {
+            count(transferred[0], transferred[1]);
         }
         if let Some(error) = error {
             return Poll::Ready(Err(error));

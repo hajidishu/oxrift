@@ -63,9 +63,9 @@ pub(super) async fn serve(
     if let Ok((upgrade, plan, account)) = tunnel.try_recv() {
         let upgrade = upgrade.await?;
         let rate = account.as_ref().and_then(Session::rate);
-        let count = |flow, size| {
+        let count = |up, down| {
             if let Some(account) = &account {
-                account.count(flow, size);
+                account.count_transfer(up, down);
             }
         };
         let forward = async {
@@ -261,7 +261,7 @@ fn limited_upstream(
     tokio::spawn(async move {
         tokio::select! {
             _ = cancellation.cancelled() => {}
-            _ = relay::relay(&mut stream, &mut *remote, &budget, idle, account.rate(), |flow, size| account.count(flow, size)) => {}
+            _ = relay::relay(&mut stream, &mut *remote, &budget, idle, account.rate(), |up, down| account.count_transfer(up, down)) => {}
         }
     });
     Box::new(local)

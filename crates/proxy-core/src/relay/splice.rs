@@ -20,7 +20,7 @@ pub(super) async fn relay(
     outbound: &mut dyn ProxyIo,
     budget: &BufferBudget,
     idle: Duration,
-    count: impl FnMut(Flow, usize),
+    count: impl FnMut(usize, usize),
 ) -> io::Result<()> {
     let mut upload = Transfer::new(budget);
     let mut download = Transfer::new(budget);
