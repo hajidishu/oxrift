@@ -233,7 +233,7 @@ impl Panel for V2Node {
             match self.get::<UserResponse>(id, USERS, etag, true).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
                 Update::Changed { value, etag } => Ok(Update::Changed {
-                    value: value.decode()?,
+                    value: value.users,
                     etag,
                 }),
             }

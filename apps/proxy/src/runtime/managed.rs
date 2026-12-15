@@ -215,10 +215,12 @@ async fn sync(
     let user_result = async {
         let changed = match user_update? {
             Update::Changed { value, etag } => {
-                let has_limits = value.specs.iter().any(|s| s.device_limit != 0);
                 let registry = accounts.users.clone();
-                tokio::task::spawn_blocking(move || registry.replace(value.specs)).await??;
-                *limited = has_limits;
+                *limited = tokio::task::spawn_blocking(move || {
+                    let limited = value.specs.iter().any(|s| s.device_limit != 0);
+                    registry.replace(value.specs).map(|()| limited)
+                })
+                .await??;
                 accounts.password_overrides = Arc::new(value.password_overrides);
                 *user_tag = etag;
                 true

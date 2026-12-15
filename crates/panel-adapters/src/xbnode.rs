@@ -329,7 +329,7 @@ impl Panel for Xboard {
             match self.get::<UserResponse>(id, USERS, etag).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
                 Update::Changed { value, etag } => Ok(Update::Changed {
-                    value: value.decode()?,
+                    value: value.users,
                     etag,
                 }),
             }

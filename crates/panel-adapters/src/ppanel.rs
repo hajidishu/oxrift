@@ -315,7 +315,7 @@ impl Ppanel {
         let etag = header_value(&response, header::ETAG);
         let value: UserResponse = json(response).await?;
         Ok(Update::Changed {
-            value: value.decode()?,
+            value: value.users,
             etag,
         })
     }

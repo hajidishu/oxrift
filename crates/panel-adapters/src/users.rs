@@ -1,35 +1,57 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
-use anyhow::{Context, Result};
 use proxy_core::users::UserSpec;
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{Error, SeqAccess, Visitor},
+};
 use uuid::Uuid;
 
 use crate::UserList;
 
 #[derive(Deserialize)]
 pub(crate) struct UserResponse {
-    users: Vec<RemoteUser>,
+    pub users: UserList,
 }
 
 #[derive(Deserialize)]
-struct RemoteUser {
+struct RemoteUser<'a> {
     id: u64,
-    uuid: String,
+    #[serde(borrow)]
+    uuid: Cow<'a, str>,
     speed_limit: Option<u32>,
     device_limit: Option<usize>,
 }
 
-impl UserResponse {
-    pub(crate) fn decode(self) -> Result<UserList> {
-        let mut specs = Vec::with_capacity(self.users.len());
+// Decode directly into the published representation on the adapter's decode
+// worker. Only noncanonical passwords need to outlive the response body.
+impl<'de> Deserialize<'de> for UserList {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_seq(UsersVisitor)
+    }
+}
+
+struct UsersVisitor;
+
+impl<'de> Visitor<'de> for UsersVisitor {
+    type Value = UserList;
+
+    fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.write_str("a list of panel users")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut users: A) -> Result<UserList, A::Error> {
+        let mut specs = Vec::with_capacity(users.size_hint().unwrap_or(0).min(16384));
         let mut password_overrides = HashMap::new();
-        for user in self.users {
-            let uuid: Uuid = user.uuid.parse().context("invalid panel user UUID")?;
+        while let Some(user) = users.next_element::<RemoteUser<'de>>()? {
+            let uuid: Uuid = user
+                .uuid
+                .parse()
+                .map_err(|_| A::Error::custom("invalid panel user UUID"))?;
             let mut canonical = [0; 36];
-            if user.uuid.as_str() != uuid.hyphenated().encode_lower(&mut canonical) {
+            if user.uuid.as_ref() != uuid.hyphenated().encode_lower(&mut canonical) {
                 // Classic Shadowsocks subscriptions use the original UUID string as a password.
-                password_overrides.insert(uuid, user.uuid);
+                password_overrides.insert(uuid, user.uuid.into_owned());
             }
             specs.push(UserSpec {
                 uid: user.id,
