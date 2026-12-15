@@ -227,7 +227,7 @@ impl Pipe {
             offset += read;
         }
         Ok(Some(Queued {
-            data,
+            data: data.into(),
             offset: 0,
             _permit: self.budget,
             delayed: false,

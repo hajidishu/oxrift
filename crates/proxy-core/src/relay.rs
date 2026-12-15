@@ -1,3 +1,4 @@
+mod backlog;
 #[cfg(target_os = "linux")]
 mod splice;
 
@@ -352,7 +353,7 @@ struct Direction<const BURST: usize = BULK_CHUNK> {
 }
 
 struct Queued {
-    data: Box<[u8]>,
+    data: backlog::Buffer,
     offset: usize,
     _permit: OwnedSemaphorePermit,
     delayed: bool,
@@ -425,7 +426,7 @@ impl<const BURST: usize> Direction<BURST> {
                     None => self.rate_timer = Some(Box::pin(sleep_until(deadline))),
                 }
                 self.queued = Some(Queued {
-                    data: bytes.into(),
+                    data: backlog::Buffer::copy(bytes),
                     offset: 0,
                     _permit: permit,
                     delayed: true,
@@ -445,7 +446,7 @@ impl<const BURST: usize> Direction<BURST> {
                     drop(permit.split(permit.num_permits() - units));
                 }
                 self.queued = Some(Queued {
-                    data: bytes[count..].into(),
+                    data: backlog::Buffer::copy(&bytes[count..]),
                     offset: 0,
                     _permit: permit,
                     delayed: false,
