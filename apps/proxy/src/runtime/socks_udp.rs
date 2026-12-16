@@ -14,7 +14,7 @@ use proxy_core::{
     Stream,
     protocol::{
         Destination,
-        datagram::{BURST_PACKETS, DatagramBuffer, receive_from, tune_listener},
+        datagram::{BURST_PACKETS, DatagramBuffer, receive_from, tune_receive_queue},
         socks5,
     },
     relay::Flow,
@@ -63,7 +63,7 @@ pub(super) async fn serve(
         listen = SocketAddr::new(listen.ip().to_canonical(), 0);
     }
     let socket = Arc::new(UdpSocket::bind(listen).await?);
-    tune_listener(&socket);
+    tune_receive_queue(&socket);
     let association = NEXT_ASSOCIATION.fetch_add(1, Ordering::Relaxed);
     socks5::respond_at(&mut control, 0, socket.local_addr()?).await?;
     let shutdown = cancellation.child_token();

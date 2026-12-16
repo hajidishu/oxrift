@@ -14,9 +14,9 @@ use crate::{
 // packet also holds its own permit from the shared relay budget.
 pub const BURST_PACKETS: usize = 128;
 
-pub fn tune_listener(socket: &UdpSocket) {
+pub fn tune_receive_queue(socket: &UdpSocket) {
     // Linux accounts receive queue space in kernel bytes, including packet
-    // metadata. Request headroom only for fan-in sockets, not per destination.
+    // metadata. Request headroom for listeners and busy direct routes only.
     #[cfg(target_os = "linux")]
     {
         let socket = socket2::SockRef::from(socket);

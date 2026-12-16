@@ -17,6 +17,8 @@ use crate::{
 // packets (and their budget permits) until the normal relay consumes them.
 pub struct UdpPackets<T> {
     pending: IntoIter<T>,
+    #[cfg(target_os = "linux")]
+    burst: bool,
     incoming: mpsc::Receiver<T>,
 }
 
@@ -35,6 +37,12 @@ impl<T> UdpPackets<T> {
             && self.pending.len() == 0
             && !self.incoming.is_empty()
         {
+            // A send burst can generate replies faster than the relay drains
+            // them. Raise the socket ceiling once, only on a backlogged route.
+            if !self.burst && self.incoming.len() >= 8 {
+                self.burst = true;
+                crate::protocol::datagram::tune_receive_queue(socket);
+            }
             // The first packet is already owned by the caller. Keep the others
             // on the stack unless a short send forces us to save them for retry.
             let mut queue = std::iter::from_fn(|| self.incoming.try_recv().ok()).fuse();
@@ -92,6 +100,8 @@ impl Router {
         (
             UdpPackets {
                 pending: pending.into_iter(),
+                #[cfg(target_os = "linux")]
+                burst: false,
                 incoming,
             },
             found,
