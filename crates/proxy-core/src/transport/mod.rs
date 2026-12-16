@@ -234,6 +234,8 @@ impl Ingress {
         } else if let Some(tls) = &self.tls {
             if self.switchable {
                 Switchable::wrap(tls.accept(RecordSocket::new(socket)).await?)
+            } else if matches!(self.transport, Transport::Raw) {
+                Box::new(tls.accept(crate::relay::TlsSocket::new(socket)).await?)
             } else {
                 Box::new(tls.accept(socket).await?)
             }
