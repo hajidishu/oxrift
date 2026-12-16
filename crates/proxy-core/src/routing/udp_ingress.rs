@@ -59,6 +59,11 @@ impl<T> UdpPackets<T> {
             }
             if sent != 0 {
                 count(bytes);
+                // Keep the association from draining the entire backlog in a
+                // single poll while the listener and reply tasks need CPU.
+                if self.burst && bytes >= 8 * 1024 && !self.incoming.is_empty() {
+                    tokio::task::yield_now().await;
+                }
                 return Ok(());
             }
         }
