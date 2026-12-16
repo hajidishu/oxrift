@@ -30,6 +30,8 @@ use crate::{Stream, transport::ProxyIo};
 
 const CHUNK: usize = 8 * 1024;
 const BULK_CHUNK: usize = 128 * 1024;
+#[cfg(target_os = "linux")]
+const RAW_CHUNK: usize = 2 * BULK_CHUNK;
 const TLS_CHUNK: usize = 64 * 1024;
 const POLLS_PER_DIRECTION: usize = 8;
 
@@ -183,8 +185,9 @@ pub async fn relay_streams(
             (outbound as &mut dyn std::any::Any).downcast_mut::<tokio::net::TcpStream>(),
         )
     {
-        let mut upload = Direction::<BULK_CHUNK>::new(budget);
-        let mut download = Direction::<BULK_CHUNK>::new(budget);
+        // A full raw socket read can use the entire per-poll byte allowance.
+        let mut upload = Direction::<RAW_CHUNK>::new(budget);
+        let mut download = Direction::<RAW_CHUNK>::new(budget);
         let mut duplex = false;
         return drive(idle, count, |cx, flow| {
             // Limit unsent bytes only on sustained two-way traffic, without capping the TCP window.
