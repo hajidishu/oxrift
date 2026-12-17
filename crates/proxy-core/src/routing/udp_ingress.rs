@@ -18,8 +18,34 @@ use crate::{
 pub struct UdpPackets<T> {
     pending: IntoIter<T>,
     #[cfg(target_os = "linux")]
-    burst: bool,
+    burst: DirectBurst,
     incoming: mpsc::Receiver<T>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct DirectBurst {
+    tuned: bool,
+    bytes: usize,
+    resume: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl DirectBurst {
+    fn sent(&mut self, bytes: usize) {
+        // Leave room for replies twice at the start of a large burst. A
+        // continuous backlog must not acquire a permanent throughput cap.
+        const STEP: usize = 128 * 1024;
+        if self.bytes < 2 * STEP {
+            let previous = self.bytes;
+            self.bytes += bytes;
+            if previous / STEP != self.bytes / STEP {
+                self.resume = Some(Box::pin(tokio::time::sleep(
+                    std::time::Duration::from_millis(1),
+                )));
+            }
+        }
+    }
 }
 
 impl<T> UdpPackets<T> {
@@ -41,8 +67,8 @@ impl<T> UdpPackets<T> {
             // them. Raise the socket ceiling once, only on a backlogged route.
             // Include the first packet already dequeued by the caller.
             let queued = self.incoming.len() + 1;
-            if !self.burst && queued >= 8 {
-                self.burst = true;
+            if !self.burst.tuned && queued >= 8 {
+                self.burst.tuned = true;
                 crate::protocol::datagram::tune_receive_queue(socket);
             }
             // The first packet is already owned by the caller. Keep the others
@@ -63,7 +89,11 @@ impl<T> UdpPackets<T> {
                 count(bytes);
                 // Keep the association from draining the entire backlog in a
                 // single poll while the listener and reply tasks need CPU.
-                if self.burst && bytes >= 8 * 1024 && !self.incoming.is_empty() {
+                if self.burst.tuned && bytes >= 8 * 1024 && !self.incoming.is_empty() {
+                    // Small stream queues need immediate draining.
+                    if queued >= 8 && self.incoming.max_capacity() > 8 {
+                        self.burst.sent(bytes);
+                    }
                     tokio::task::yield_now().await;
                 }
                 return Ok(());
@@ -81,6 +111,18 @@ impl<T> UdpPackets<T> {
                 self.pending = Default::default();
             }
             return Some(packet);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Only delay the next upload. Keep the same timer when select!
+            // processes replies first. Only active bursts allocate a timer.
+            if let Some(timer) = &mut self.burst.resume {
+                timer.await;
+                self.burst.resume = None;
+            }
+            if self.incoming.len() < 8 {
+                self.burst.bytes = 0;
+            }
         }
         self.incoming.recv().await
     }
@@ -108,7 +150,7 @@ impl Router {
             UdpPackets {
                 pending: pending.into_iter(),
                 #[cfg(target_os = "linux")]
-                burst: false,
+                burst: DirectBurst::default(),
                 incoming,
             },
             found,
