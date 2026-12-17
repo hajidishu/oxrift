@@ -39,7 +39,9 @@ impl<T> UdpPackets<T> {
         {
             // A send burst can generate replies faster than the relay drains
             // them. Raise the socket ceiling once, only on a backlogged route.
-            if !self.burst && self.incoming.len() >= 8 {
+            // Include the first packet already dequeued by the caller.
+            let queued = self.incoming.len() + 1;
+            if !self.burst && queued >= 8 {
                 self.burst = true;
                 crate::protocol::datagram::tune_receive_queue(socket);
             }
