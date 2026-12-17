@@ -36,6 +36,16 @@ pub(crate) struct TlsSocket {
     socket: TcpStream,
     budget: Option<BufferBudget>,
     pending: Option<Ciphertext>,
+    warmup: usize,
+}
+
+pub(super) fn prepare_download(stream: &mut dyn crate::transport::ProxyIo, budget: &BufferBudget) {
+    let transport = crate::protocol::vless::response_transport(stream);
+    if let Some(tls) = transport.downcast_mut::<tokio_rustls::client::TlsStream<TlsSocket>>() {
+        let socket = tls.get_mut().0;
+        socket.enable_read_ahead(budget);
+        socket.warmup = CHUNK;
+    }
 }
 
 impl TlsSocket {
@@ -44,6 +54,7 @@ impl TlsSocket {
             socket,
             budget: None,
             pending: None,
+            warmup: 0,
         }
     }
 
@@ -66,6 +77,13 @@ impl AsyncRead for TlsSocket {
             let Some(budget) = &this.budget else {
                 return Pin::new(&mut this.socket).poll_read(cx, dst);
             };
+            // Leave short responses on the direct read path.
+            if this.warmup != 0 {
+                let before = dst.filled().len();
+                ready!(Pin::new(&mut this.socket).poll_read(cx, dst))?;
+                this.warmup = this.warmup.saturating_sub(dst.filled().len() - before);
+                return Poll::Ready(Ok(()));
+            }
             ready!(this.socket.poll_read_ready(cx))?;
             // Leave room to forward already buffered data in both directions.
             let Ok(mut permit) = budget.try_packet(TLS_CHUNK + 2 * CHUNK) else {

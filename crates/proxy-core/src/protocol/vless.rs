@@ -184,6 +184,19 @@ struct ResponseHeader {
     skip: usize,
 }
 
+// The response header must still be consumed by ResponseStream. Only expose
+// the inner transport to the relay for socket tuning.
+pub(crate) fn response_transport(stream: &mut dyn std::any::Any) -> &mut dyn std::any::Any {
+    if stream.is::<ResponseStream>() {
+        let response = stream
+            .downcast_mut::<ResponseStream>()
+            .expect("VLESS response");
+        &mut *response.stream
+    } else {
+        stream
+    }
+}
+
 impl AsyncRead for ResponseStream {
     fn poll_read(
         self: Pin<&mut Self>,

@@ -303,6 +303,7 @@ pub struct Egress {
 
 #[derive(Clone)]
 struct TcpDial {
+    raw_tls: bool,
     resolver: crate::dns::NodeResolver,
     tls: Option<tls::Connector>,
     server_name: Option<rustls::pki_types::ServerName<'static>>,
@@ -315,6 +316,8 @@ impl TcpDial {
         socket.set_nodelay(true)?;
         if let Some(reality) = &self.reality {
             reality.connect(socket).await
+        } else if self.raw_tls {
+            self.connect_tls(crate::relay::TlsSocket::new(socket)).await
         } else if self.tls.is_some() {
             self.connect_tls(socket).await
         } else {
@@ -355,6 +358,8 @@ impl Egress {
             (tls, server_name, None)
         };
         let tcp = TcpDial {
+            raw_tls: matches!(transport, Transport::Raw)
+                && matches!(tls, Some(tls::Connector::Rustls(_))),
             resolver,
             tls,
             server_name,

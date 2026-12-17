@@ -204,6 +204,9 @@ pub async fn relay_streams(
         })
         .await;
     }
+    if rate.is_none() {
+        tls_socket::prepare_download(outbound, budget);
+    }
     if let Some(tls) = (inbound as &mut dyn std::any::Any)
         .downcast_mut::<tokio_rustls::server::TlsStream<TlsSocket>>()
     {
