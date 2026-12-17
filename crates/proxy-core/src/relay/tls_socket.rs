@@ -48,6 +48,35 @@ pub(super) fn prepare_download(stream: &mut dyn crate::transport::ProxyIo, budge
     }
 }
 
+// A fast source can queue megabytes while the TLS receiver catches up.
+// Leave Linux receive autotuning alone on paths with appreciable latency.
+#[cfg(target_os = "linux")]
+pub(super) fn tune_source(source: &TcpStream) {
+    use std::{mem, os::fd::AsRawFd};
+
+    let mut info = mem::MaybeUninit::<libc::tcp_info>::zeroed();
+    let mut len = mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+    // SAFETY: the live socket and writable, zero-filled TCP_INFO buffer cover
+    // the entire requested length. Older kernels may return a shorter prefix.
+    let result = unsafe {
+        libc::getsockopt(
+            source.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            info.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if result != 0 || (len as usize) < mem::offset_of!(libc::tcp_info, tcpi_rtt) + 4 {
+        return;
+    }
+    // SAFETY: the kernel returned the RTT field and the struct contains only integers.
+    let rtt_us = unsafe { info.assume_init() }.tcpi_rtt;
+    if (1..=250).contains(&rtt_us) {
+        let _ = socket2::SockRef::from(source).set_recv_buffer_size(512 * 1024);
+    }
+}
+
 impl TlsSocket {
     pub(crate) fn new(socket: TcpStream) -> Self {
         Self {

@@ -212,6 +212,8 @@ pub async fn relay_streams(
     {
         let mut upload = Direction::<BULK_CHUNK>::new(budget);
         let mut download = Direction::<TLS_CHUNK>::new(budget);
+        #[cfg(target_os = "linux")]
+        let mut check_source = rate.is_none();
         let plain_tcp = (outbound as &dyn std::any::Any).is::<tokio::net::TcpStream>();
         return drive(idle, count, 2 * BULK_CHUNK, |cx, flow| match flow {
             Flow::Upload => {
@@ -225,7 +227,18 @@ pub async fn relay_streams(
                 }
                 upload.poll(cx, tls, outbound, rate)
             }
-            Flow::Download => download.poll_tls(cx, outbound, tls, rate),
+            Flow::Download => {
+                #[cfg(target_os = "linux")]
+                if check_source && download.bulk {
+                    check_source = false;
+                    if let Some(source) =
+                        (outbound as &dyn std::any::Any).downcast_ref::<tokio::net::TcpStream>()
+                    {
+                        tls_socket::tune_source(source);
+                    }
+                }
+                download.poll_tls(cx, outbound, tls, rate)
+            }
         })
         .await;
     }
