@@ -155,7 +155,7 @@ where
 {
     let mut upload = Direction::<BULK_CHUNK>::new(budget);
     let mut download = Direction::<BULK_CHUNK>::new(budget);
-    drive(idle, count, |cx, flow| match flow {
+    drive(idle, count, 2 * BULK_CHUNK, |cx, flow| match flow {
         Flow::Upload => upload.poll(cx, inbound, outbound, rate),
         Flow::Download => download.poll(cx, outbound, inbound, rate),
     })
@@ -185,11 +185,11 @@ pub async fn relay_streams(
             (outbound as &mut dyn std::any::Any).downcast_mut::<tokio::net::TcpStream>(),
         )
     {
-        // A full raw socket read can use the entire per-poll byte allowance.
+        // Allow consecutive raw uploads without allocating a larger scratch buffer.
         let mut upload = Direction::<RAW_CHUNK>::new(budget);
         let mut download = Direction::<RAW_CHUNK>::new(budget);
         let mut duplex = false;
-        return drive(idle, count, |cx, flow| {
+        return drive(idle, count, 4 * RAW_CHUNK, |cx, flow| {
             // Limit unsent bytes only on sustained two-way traffic, without capping the TCP window.
             if !duplex && upload.bulk && download.bulk {
                 duplex = true;
@@ -213,7 +213,7 @@ pub async fn relay_streams(
         let mut upload = Direction::<BULK_CHUNK>::new(budget);
         let mut download = Direction::<TLS_CHUNK>::new(budget);
         let plain_tcp = (outbound as &dyn std::any::Any).is::<tokio::net::TcpStream>();
-        return drive(idle, count, |cx, flow| match flow {
+        return drive(idle, count, 2 * BULK_CHUNK, |cx, flow| match flow {
             Flow::Upload => {
                 // AsyncRead combines multiple TLS records in one TCP write.
                 // A plain socket has no userspace write buffer to flush.
@@ -282,6 +282,7 @@ impl AsyncWrite for Prefixed {
 async fn drive(
     idle: Duration,
     mut count: impl FnMut(usize, usize),
+    upload_limit: usize,
     mut poll_direction: impl FnMut(&mut Context<'_>, Flow) -> Poll<io::Result<usize>>,
 ) -> io::Result<()> {
     let mut closed = [false; 2];
@@ -307,7 +308,7 @@ async fn drive(
                     }
                     Poll::Ready(Ok(size)) => {
                         transferred[direction] += size;
-                        if transferred[direction] >= 2 * BULK_CHUNK {
+                        if transferred[direction] >= [upload_limit, 2 * BULK_CHUNK][direction] {
                             runnable[direction] = false;
                             more = true;
                         }

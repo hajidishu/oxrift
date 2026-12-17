@@ -24,7 +24,7 @@ pub(super) async fn relay(
 ) -> io::Result<()> {
     let mut upload = Transfer::new(budget);
     let mut download = Transfer::new(budget);
-    drive(idle, count, |cx, flow| match flow {
+    drive(idle, count, RAW_CHUNK, |cx, flow| match flow {
         Flow::Upload => upload.poll(cx, inbound, outbound, budget),
         Flow::Download => download.poll(cx, outbound, inbound, budget),
     })
