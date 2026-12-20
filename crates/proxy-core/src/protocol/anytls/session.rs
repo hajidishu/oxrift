@@ -18,6 +18,9 @@ use crate::Stream;
 
 pub(super) const HEADER_SIZE: usize = 7;
 const STREAM_BUFFER: usize = 8 * 1024;
+// A larger server pipe amortizes task wakeups on bulk transfers. Tokio
+// allocates the duplex storage on demand as bytes are written.
+const SERVER_BUFFER: usize = 4 * STREAM_BUFFER;
 const MAX_STREAMS: usize = 128;
 const QUEUE_SIZE: usize = 16;
 
@@ -85,8 +88,12 @@ impl Reader {
                         body: buffer.split_to(length).freeze(),
                     });
                 }
+                // Grow with the received body rather than a large announced length.
+                let missing = HEADER_SIZE + length - buffer.len();
+                buffer.reserve(missing.min(buffer.len().max(STREAM_BUFFER)));
+            } else {
+                buffer.reserve(1024);
             }
-            buffer.reserve(STREAM_BUFFER);
             ensure!(reader.read_buf(buffer).await? > 0, "AnyTLS carrier closed");
         }
     }
@@ -142,7 +149,11 @@ impl Drop for LogicalStream {
 
 impl Session {
     fn open(&mut self, id: u32, lease: Option<Lease>) -> Stream {
-        let (local, carrier) = tokio::io::duplex(STREAM_BUFFER);
+        let capacity = match self.role {
+            Role::Server(_) => SERVER_BUFFER,
+            Role::Client { .. } => STREAM_BUFFER,
+        };
+        let (local, carrier) = tokio::io::duplex(capacity);
         let (outbound, inbound) = tokio::io::split(carrier);
         let closed = CancellationToken::new();
         self.streams.insert(
@@ -338,7 +349,7 @@ async fn pump(
 ) -> Result<()> {
     loop {
         let output = poll_fn(|cx| {
-            let mut bytes = [std::mem::MaybeUninit::uninit(); STREAM_BUFFER];
+            let mut bytes = [std::mem::MaybeUninit::uninit(); SERVER_BUFFER];
             let mut buffer = ReadBuf::uninit(&mut bytes);
             match Pin::new(&mut reader).poll_read(cx, &mut buffer) {
                 Poll::Ready(Ok(())) if buffer.filled().is_empty() => Poll::Ready(Ok(None)),
@@ -382,7 +393,13 @@ async fn drive(
     idle: Duration,
 ) -> Result<()> {
     let pad_writes = matches!(role, Role::Client { .. });
-    let (writer, packets) = mpsc::channel(QUEUE_SIZE);
+    // Keep the same upper bound on queued PUSH payloads in both roles.
+    let slots = if pad_writes {
+        QUEUE_SIZE
+    } else {
+        QUEUE_SIZE * STREAM_BUFFER / SERVER_BUFFER
+    };
+    let (writer, packets) = mpsc::channel(slots);
     let (read, write) = tokio::io::split(stream);
     let session = Session {
         role,

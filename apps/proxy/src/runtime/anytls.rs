@@ -94,6 +94,7 @@ pub(super) async fn serve(
     drop(handshake);
     let account = Arc::new(initial.users.connect_managed(user, peer.ip(), true).await?);
     let (incoming, mut streams) = mpsc::channel(16);
+    let stream = relay::buffered_upload(stream, &shared.budget);
     let carrier = anytls::serve(stream, incoming, config.padding.clone(), shared.idle);
     tokio::pin!(carrier);
     let mut tasks = JoinSet::new();
