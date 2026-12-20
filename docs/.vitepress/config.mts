@@ -31,6 +31,7 @@ export default defineConfig({
     nav: [
       { text: '安装', link: installGuide },
       { text: '配置', link: '/configuration' },
+      { text: '性能对比', link: '/performance' },
       { text: '版本发布', link: `${repository}/releases` },
     ],
     sidebar: [
@@ -41,6 +42,7 @@ export default defineConfig({
           { text: '配置参考', link: '/configuration' },
           { text: '系统代理', link: '/system-proxy' },
           { text: '推荐配置示例', link: '/configuration-example' },
+          { text: '性能对比', link: '/performance' },
           { text: 'V2Node 面板接入', link: '/panels/v2node' },
           { text: 'Xboard 机器模式', link: '/panels/xbnode' },
           { text: 'PPanel 接入', link: '/panels/ppanel' },
