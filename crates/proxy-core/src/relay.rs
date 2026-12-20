@@ -1,6 +1,7 @@
 mod backlog;
-mod tls_socket;
-pub(crate) use tls_socket::TlsSocket;
+mod buffered_socket;
+pub(crate) use buffered_socket::BufferedSocket;
+pub use buffered_socket::buffered_upload;
 #[cfg(target_os = "linux")]
 mod splice;
 
@@ -205,10 +206,10 @@ pub async fn relay_streams(
         .await;
     }
     if rate.is_none() {
-        tls_socket::prepare_download(outbound, budget);
+        buffered_socket::prepare_download(outbound, budget);
     }
     if let Some(tls) = (inbound as &mut dyn std::any::Any)
-        .downcast_mut::<tokio_rustls::server::TlsStream<TlsSocket>>()
+        .downcast_mut::<tokio_rustls::server::TlsStream<BufferedSocket>>()
     {
         let mut upload = Direction::<BULK_CHUNK>::new(budget);
         let mut download = Direction::<TLS_CHUNK>::new(budget);
@@ -234,7 +235,7 @@ pub async fn relay_streams(
                     if let Some(source) =
                         (outbound as &dyn std::any::Any).downcast_ref::<tokio::net::TcpStream>()
                     {
-                        tls_socket::tune_source(source);
+                        buffered_socket::tune_source(source);
                     }
                 }
                 download.poll_tls(cx, outbound, tls, rate)
@@ -413,7 +414,7 @@ impl<const BURST: usize> Direction<BURST> {
         &mut self,
         cx: &mut Context<'_>,
         reader: &mut (impl AsyncRead + Unpin + ?Sized),
-        tls: &mut tokio_rustls::server::TlsStream<TlsSocket>,
+        tls: &mut tokio_rustls::server::TlsStream<BufferedSocket>,
         rate: Option<&RateLimit>,
     ) -> Poll<io::Result<usize>> {
         // Drain pending ciphertext before taking more plaintext from upstream.

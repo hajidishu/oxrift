@@ -30,25 +30,48 @@ impl Drop for Ciphertext {
     }
 }
 
-// rustls may request only a few KiB per read. Feed it several records from
-// one socket read, retaining a budget permit only while bytes remain.
-pub(crate) struct TlsSocket {
+// Share one read-ahead implementation for TLS and Shadowsocks records.
+// Only unread ciphertext retains a permit from the relay budget.
+pub(crate) struct BufferedSocket {
     socket: TcpStream,
     budget: Option<BufferBudget>,
     pending: Option<Ciphertext>,
     warmup: usize,
+    #[cfg(target_os = "linux")]
+    tune_upload: bool,
+}
+
+// Record-oriented protocols often read a small header followed by the body.
+// Start read-ahead only after the initial exchange has become a bulk upload.
+pub fn buffered_upload(mut stream: crate::Stream, budget: &BufferBudget) -> crate::Stream {
+    use std::any::Any;
+    let io = &mut *stream as &mut dyn Any;
+    if let Some(tls) = io.downcast_mut::<tokio_rustls::server::TlsStream<BufferedSocket>>() {
+        tls.get_mut().0.prepare_read_ahead(budget);
+    } else if io.is::<TcpStream>() {
+        let socket = (stream as Box<dyn Any>)
+            .downcast::<TcpStream>()
+            .expect("raw socket");
+        let mut socket = BufferedSocket::new(*socket);
+        socket.prepare_read_ahead(budget);
+        // Only the raw Shadowsocks input needs extra TCP backpressure.
+        #[cfg(target_os = "linux")]
+        {
+            socket.tune_upload = true;
+        }
+        return Box::new(socket);
+    }
+    stream
 }
 
 pub(super) fn prepare_download(stream: &mut dyn crate::transport::ProxyIo, budget: &BufferBudget) {
     let transport = crate::protocol::vless::response_transport(stream);
-    if let Some(tls) = transport.downcast_mut::<tokio_rustls::client::TlsStream<TlsSocket>>() {
-        let socket = tls.get_mut().0;
-        socket.enable_read_ahead(budget);
-        socket.warmup = CHUNK;
+    if let Some(tls) = transport.downcast_mut::<tokio_rustls::client::TlsStream<BufferedSocket>>() {
+        tls.get_mut().0.prepare_read_ahead(budget);
     }
 }
 
-// A fast source can queue megabytes while the TLS receiver catches up.
+// A fast source can queue megabytes while the relay catches up.
 // Leave Linux receive autotuning alone on paths with appreciable latency.
 #[cfg(target_os = "linux")]
 pub(super) fn tune_source(source: &TcpStream) {
@@ -77,14 +100,21 @@ pub(super) fn tune_source(source: &TcpStream) {
     }
 }
 
-impl TlsSocket {
+impl BufferedSocket {
     pub(crate) fn new(socket: TcpStream) -> Self {
         Self {
             socket,
             budget: None,
             pending: None,
             warmup: 0,
+            #[cfg(target_os = "linux")]
+            tune_upload: false,
         }
+    }
+
+    fn prepare_read_ahead(&mut self, budget: &BufferBudget) {
+        self.enable_read_ahead(budget);
+        self.warmup = CHUNK;
     }
 
     pub(super) fn enable_read_ahead(&mut self, budget: &BufferBudget) {
@@ -92,7 +122,7 @@ impl TlsSocket {
     }
 }
 
-impl AsyncRead for TlsSocket {
+impl AsyncRead for BufferedSocket {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -114,6 +144,11 @@ impl AsyncRead for TlsSocket {
                 return Poll::Ready(Ok(()));
             }
             ready!(this.socket.poll_read_ready(cx))?;
+            #[cfg(target_os = "linux")]
+            if this.tune_upload {
+                this.tune_upload = false;
+                tune_source(&this.socket);
+            }
             // Leave room to forward already buffered data in both directions.
             let Ok(mut permit) = budget.try_packet(TLS_CHUNK + 2 * CHUNK) else {
                 return Pin::new(&mut this.socket).poll_read(cx, dst);
@@ -145,7 +180,7 @@ impl AsyncRead for TlsSocket {
     }
 }
 
-impl AsyncWrite for TlsSocket {
+impl AsyncWrite for BufferedSocket {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

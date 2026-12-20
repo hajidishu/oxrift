@@ -235,7 +235,10 @@ impl Ingress {
             if self.switchable {
                 Switchable::wrap(tls.accept(RecordSocket::new(socket)).await?)
             } else if matches!(self.transport, Transport::Raw) {
-                Box::new(tls.accept(crate::relay::TlsSocket::new(socket)).await?)
+                Box::new(
+                    tls.accept(crate::relay::BufferedSocket::new(socket))
+                        .await?,
+                )
             } else {
                 Box::new(tls.accept(socket).await?)
             }
@@ -317,7 +320,8 @@ impl TcpDial {
         if let Some(reality) = &self.reality {
             reality.connect(socket).await
         } else if self.raw_tls {
-            self.connect_tls(crate::relay::TlsSocket::new(socket)).await
+            self.connect_tls(crate::relay::BufferedSocket::new(socket))
+                .await
         } else if self.tls.is_some() {
             self.connect_tls(socket).await
         } else {

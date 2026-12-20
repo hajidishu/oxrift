@@ -520,6 +520,7 @@ pub(super) async fn connection(
                 .shadowsocks
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Shadowsocks listener was not configured"))?;
+            let stream = relay::buffered_upload(stream, &shared.budget);
             let (mut stream, destination, uid) =
                 timeout(shared.handshake, server.accept(stream, peer.ip())).await??;
             let session = match uid {
