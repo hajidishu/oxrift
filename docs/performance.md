@@ -6,9 +6,9 @@
 
 ## VLESS + REALITY + TCP
 
-[VLESS](./inbounds/vless.md 轮） 使用 [RAW TCP](./transports/raw.md 轮） 和 [REALITY](./security/reality.md 轮），未启用 Vision。客户端使用 Chrome 指纹，REALITY 握手目标是本机 TLS 1.3 服务。
+[VLESS](./inbounds/vless.md) 使用 [RAW TCP](./transports/raw.md) 和 [REALITY](./security/reality.md)，未启用 Vision。客户端使用 Chrome 指纹，REALITY 握手目标是本机 TLS 1.3 服务。
 
-| Metric | Oxrift | Xray | sing-box |
+| 指标 | Oxrift | Xray | sing-box |
 |---|---:|---:|---:|
 | 空载 RSS（MiB） | 16.80 （第 3 轮） | 41.55 （第 5 轮） | 57.06 （第 3 轮） |
 | 常驻连接 RSS（MiB） | 20.80 （第 6 轮） | 51.95 （第 5 轮） | 65.82 （第 3 轮） |
@@ -22,9 +22,9 @@
 
 ## AnyTLS + TCP
 
-[AnyTLS](./inbounds/anytls.md 轮） 使用原生 TCP 和 TLS。Xray 26.11.9 不支持 AnyTLS（`unknown config id: anytls`）。
+[AnyTLS](./inbounds/anytls.md) 使用原生 TCP 和 TLS。Xray 26.11.9 不支持 AnyTLS（`unknown config id: anytls`）。
 
-| Metric | Oxrift | sing-box |
+| 指标 | Oxrift | sing-box |
 |---|---:|---:|
 | 空载 RSS（MiB） | 16.86 （第 5 轮） | 58.28 （第 1 轮） |
 | 常驻连接 RSS（MiB） | 21.32 （第 6 轮） | 70.33 （第 1 轮） |
@@ -38,9 +38,9 @@
 
 ## Shadowsocks AES-256-GCM
 
-[Shadowsocks](./inbounds/shadowsocks.md 轮） 使用经典 AEAD `aes-256-gcm`，单个共享密码，只测 TCP 转发。
+[Shadowsocks](./inbounds/shadowsocks.md) 使用经典 AEAD `aes-256-gcm`，单个共享密码，只测 TCP 转发。
 
-| Metric | Oxrift | Xray | sing-box |
+| 指标 | Oxrift | Xray | sing-box |
 |---|---:|---:|---:|
 | 空载 RSS（MiB） | 13.67 （第 1 轮） | 31.95 （第 5 轮） | 56.49 （第 5 轮） |
 | 常驻连接 RSS（MiB） | 16.71 （第 1 轮） | 41.59 （第 5 轮） | 65.38 （第 5 轮） |
@@ -56,8 +56,8 @@
 
 - **环境**　Linux x86-64 虚拟机；流量走本机回环，客户端、服务端和压测程序共享 CPU。
 - **版本**　Xray 26.11.9、sing-box 1.14.7；客户端使用 sing-box 1.14.7。
-- **轮次**　每组 6 轮，轮换内核顺序并重启服务端和客户端。48 条 full 记录全部成功，错误数为 0。
+- **轮次**　每组 6 轮，轮换内核顺序并重启服务端和客户端。48 条 full 记录全部成功，错误数为 0。每个指标分别从六轮中选最佳值，因此各项可能来自不同轮次。
 - **内存**　空载 RSS 在加载配置并监听后采样；常驻 RSS 在建立 150 条连接后采样；峰值为该轮服务端进程最高 RSS。均不含客户端和内核套接字占用。
 - **短连接**　每轮以 16 并发发起 300 次请求，从 SOCKS5 入口计时至收到正确的 8 字节回显。
-- **吞吐**　每个方向使用 4 条连接，每条传输并校验 48 MiB；下载和上传各持续至少 65 秒。
+- **吞吐**　每个方向建立 4 条连接并逐块校验传输数据；下载持续至少 65 秒后再进行上传，上传也持续至少 65 秒。
 - **CPU**　每转发 1 GiB 数据，服务端进程消耗的用户态和内核态 CPU 秒数。
