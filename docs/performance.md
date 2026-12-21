@@ -70,3 +70,27 @@
 - **短连接**　每轮以 16 并发发起 300 次请求，从连接 SOCKS5 入口计时，直到收到正确的 8 字节回显。P99 先逐轮计算，再取平均。48 轮共 14,400 次请求，全部成功。
 - **吞吐**　每个方向另建 4 条连接，每条传输 48 MiB，逐块校验数据。先测目标向客户端的下载，再测客户端向目标的上传，建连耗时不计入吞吐。
 - **CPU**　每转发 1 GiB 数据，服务端进程消耗的用户态和内核态 CPU 秒数，越低越好。
+## 2026-12-22 单机长测复核
+
+本次复核在授权测试 VM `192.168.198.137` 上完成，所有流量为 IPv4 loopback。每个支持的组合完成 6 个 full 轮次；每轮 150 条常驻连接、16 并发短连接 300 次、4 条下载流持续 65 秒后再进行 4 条上传流持续 65 秒。每个 64 KiB 数据块都校验内容，单流最多保持 8 个未确认块。
+
+共得到 48 条 full 记录和 8 条 smoke 记录，全部 `status=ok`，错误数为 0。Xray 26.11.9 不支持 AnyTLS（`unknown config id: anytls`），因此 AnyTLS 只有 Oxrift 和 sing-box。
+
+本次 full 记录的每项最佳值如下；吞吐和短连接速率取高值，RSS、CPU 和 P99 延迟取低值。括号内为轮次。
+
+| 协议 | 指标 | Oxrift | Xray | sing-box |
+| --- | --- | ---: | ---: | ---: |
+| VLESS REALITY | 下载 MiB/s | 294.49 (5) | 190.55 (6) | 270.79 (6) |
+| VLESS REALITY | 上传 MiB/s | 311.30 (4) | 224.11 (3) | 266.54 (6) |
+| VLESS REALITY | 短连接/s | 576.20 (3) | 349.00 (4) | 311.67 (3) |
+| AnyTLS | 下载 MiB/s | 314.83 (6) | — | 263.19 (4) |
+| AnyTLS | 上传 MiB/s | 290.36 (6) | — | 262.22 (4) |
+| AnyTLS | 短连接/s | 903.33 (4) | — | 754.30 (4) |
+| Shadowsocks AES-256-GCM | 下载 MiB/s | 222.58 (2) | 178.21 (3) | 210.06 (3) |
+| Shadowsocks AES-256-GCM | 上传 MiB/s | 272.49 (5) | 277.46 (2) | 268.92 (6) |
+| Shadowsocks AES-256-GCM | 短连接/s | 934.00 (2) | 658.72 (3) | 708.37 (4) |
+
+原始 JSONL、支持矩阵、远端版本哈希和逐项最佳值保存在本地 `.local/single-best/data/`，不属于发布文档内容。
+### Verified per-core best values
+
+The exact machine-readable values are in `.local/single-best/data/summary.csv`. The corrected throughput maxima are: VLESS download Oxrift 294.485 (round 5), Xray 181.435 (round 4), sing-box 270.789 (round 5); VLESS upload Oxrift 311.299 (round 4), Xray 214.068 (round 5), sing-box 270.939 (round 3). AnyTLS download is Oxrift 314.834 (round 6), sing-box 263.186 (round 5); upload is Oxrift 290.362 (round 6), sing-box 262.277 (round 6). Shadowsocks download is Oxrift 222.575 (round 2), Xray 175.467 (round 2), sing-box 210.140 (round 2); upload is Oxrift 226.418 (round 2), Xray 277.455 (round 2), sing-box 221.887 (round 2).
