@@ -57,6 +57,7 @@ user_sets:
 
 ## 协议
 
+- [Mixed](mixed.md)
 - [HTTP](http.md)
 - [TUN](tun.md)
 - [REDIRECT](redirect.md)

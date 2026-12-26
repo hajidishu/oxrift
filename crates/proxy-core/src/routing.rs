@@ -839,7 +839,7 @@ impl RouteOutbound {
             Protocol::Http => Ok(Self::Http(Box::new(
                 crate::protocol::http_proxy::Client::new(config, base, resolver)?,
             ))),
-            Protocol::Tun | Protocol::Redirect | Protocol::Tproxy => {
+            Protocol::Mixed | Protocol::Tun | Protocol::Redirect | Protocol::Tproxy => {
                 bail!("protocol is only supported for inbounds")
             }
             Protocol::Direct => Ok(Self::Direct),

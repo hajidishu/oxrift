@@ -208,12 +208,12 @@ fn prepare_node(
                 tproxy = Some((address, settings));
             }
         }
-        Protocol::Http | Protocol::Socks5 => {
-            if spec.protocol == Protocol::Http {
+        Protocol::Http | Protocol::Mixed | Protocol::Socks5 => {
+            if matches!(spec.protocol, Protocol::Http | Protocol::Mixed) {
                 ensure!(
                     matches!(spec.transport, Transport::Raw)
                         && matches!(spec.security, Security::None),
-                    "HTTP uses a plain TCP listener"
+                    "HTTP and Mixed require plain TCP"
                 );
             }
             if let Some(group) = &spec.user_set {
@@ -227,7 +227,7 @@ fn prepare_node(
             }
             ensure!(
                 credentials.is_some() || address.ip().is_loopback(),
-                "HTTP and SOCKS5 listeners outside loopback require user_set"
+                "HTTP, SOCKS5 and Mixed listeners outside loopback require user_set"
             );
         }
         Protocol::Naive => {

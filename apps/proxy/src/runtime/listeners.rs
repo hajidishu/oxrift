@@ -235,7 +235,7 @@ async fn serve_tcp(
                         carriers.spawn(async move {
                             let node = states.borrow().clone();
                             let Some(ingress) = &node.ingress else { return; };
-                            let local = (node.protocol == proxy_config::Protocol::Socks5 || node.router.needs_origin())
+                            let local = (matches!(node.protocol, proxy_config::Protocol::Socks5 | proxy_config::Protocol::Mixed) || node.router.needs_origin())
                                 .then(|| socket.local_addr().ok())
                                 .flatten();
                             let mut peer = peer;

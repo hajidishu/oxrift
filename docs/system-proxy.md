@@ -1,7 +1,7 @@
 
 # 系统代理
 
-Windows 上可以让 Oxrift 启动时把当前用户的系统代理指向一个 [HTTP 入站](inbounds/http.md)。
+Windows 上可以让 Oxrift 启动时把当前用户的系统代理指向一个 [HTTP 入站](inbounds/http.md) 或 [Mixed 入站](inbounds/mixed.md)。
 
 ```yaml
 schema_version: 2

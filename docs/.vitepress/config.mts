@@ -62,6 +62,7 @@ export default defineConfig({
         collapsed: true,
         items: [
           { text: '通用字段', link: '/inbounds/README' },
+          { text: 'Mixed', link: '/inbounds/mixed' },
           { text: 'HTTP', link: '/inbounds/http' },
           { text: 'TUN', link: '/inbounds/tun' },
           { text: 'REDIRECT', link: '/inbounds/redirect' },

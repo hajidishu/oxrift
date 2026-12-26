@@ -136,7 +136,25 @@ pub(super) async fn connection(
 ) -> Result<()> {
     ensure!(node.fresh(), "panel user data is stale");
     let peer = addresses.remote;
-    match node.protocol {
+    let protocol = if node.protocol == Protocol::Mixed {
+        // Mixed only accepts raw TCP. Leave the first byte for the existing parser.
+        let socket = (&*stream as &dyn std::any::Any)
+            .downcast_ref::<tokio::net::TcpStream>()
+            .context("Mixed requires a raw TCP socket")?;
+        let mut head = [0];
+        ensure!(
+            timeout(shared.handshake, socket.peek(&mut head)).await?? != 0,
+            "empty Mixed request"
+        );
+        match head[0] {
+            5 => Protocol::Socks5,
+            b'A'..=b'Z' | b'a'..=b'z' => Protocol::Http,
+            _ => anyhow::bail!("unsupported Mixed request"),
+        }
+    } else {
+        node.protocol
+    };
+    match protocol {
         Protocol::Masque => {
             let server = node
                 .masque

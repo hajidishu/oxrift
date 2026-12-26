@@ -153,8 +153,11 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
                 .find(|(_, node)| node.name == inbound)
                 .context("system_proxy references an unknown local inbound")?;
             ensure!(
-                node.protocol == proxy_config::Protocol::Http && address.port() > 0,
-                "system_proxy requires an HTTP inbound with a fixed port"
+                matches!(
+                    node.protocol,
+                    proxy_config::Protocol::Http | proxy_config::Protocol::Mixed
+                ) && address.port() > 0,
+                "system_proxy requires an HTTP or Mixed inbound with a fixed port"
             );
             Ok::<_, anyhow::Error>(*address)
         })

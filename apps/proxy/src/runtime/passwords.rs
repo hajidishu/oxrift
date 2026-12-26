@@ -36,14 +36,15 @@ impl Named {
                 .read(base)?;
             ensure!(!name.is_empty(), "empty proxy username");
             ensure!(!password.is_empty(), "empty password for {name}");
-            if protocol == Protocol::Http {
+            if matches!(protocol, Protocol::Http | Protocol::Mixed) {
                 ensure!(
                     !name.contains(':')
                         && !name.chars().any(char::is_control)
                         && !password.chars().any(char::is_control),
                     "invalid HTTP proxy credentials for {name}"
                 );
-            } else {
+            }
+            if matches!(protocol, Protocol::Socks5 | Protocol::Mixed) {
                 ensure!(
                     name.len() <= 255 && password.len() <= 255,
                     "SOCKS5 username and password must fit in 255 bytes for {name}"
