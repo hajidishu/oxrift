@@ -156,6 +156,7 @@ pub enum SecretValue {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
+    Ssh,
     Tun,
     Redirect,
     Tproxy,
@@ -346,7 +347,16 @@ pub struct MasqueOutbound {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Ssh {
+    pub host_key: String,
+    pub private_key: Option<SecretValue>,
+    pub private_key_passphrase: Option<SecretValue>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Outbound {
+    pub ssh: Option<Ssh>,
     /// Display name for graphical clients.
     pub name: Option<String>,
     pub protocol: Protocol,

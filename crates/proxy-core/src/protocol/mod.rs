@@ -11,6 +11,7 @@ pub mod quic;
 pub mod shadowsocks;
 pub mod snell;
 pub mod socks5;
+pub(crate) mod ssh;
 pub mod trojan;
 pub mod tuic;
 pub mod uot;

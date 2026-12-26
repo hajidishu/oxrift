@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "key-ecdsa", "key-rsa", "key-encryption"] }
 aes.workspace = true
 anyhow.workspace = true
 arc-swap.workspace = true

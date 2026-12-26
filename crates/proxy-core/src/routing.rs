@@ -146,6 +146,7 @@ impl ConfiguredOutbound {
 }
 
 enum RouteOutbound {
+    Ssh(Box<crate::protocol::ssh::Client>),
     Direct,
     Reject,
     Socks5(Box<socks5::Client>, Option<uot::Version>),
@@ -659,6 +660,7 @@ impl RouteOutbound {
         match self {
             Self::Socks5(client, _) => client.connect(target).await,
             Self::Http(client) => client.connect(target).await,
+            Self::Ssh(client) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
             Self::Masque(client) => client.connect(target).await,
             Self::Naive(client, _) => client.connect(target).await,
@@ -717,6 +719,7 @@ impl RouteOutbound {
             Self::Vless(outbound, None) => outbound.udp(target, association).await,
             Self::Naive(_, None) => bail!("Naive UDP requires udp_over_tcp"),
             Self::Http(_) => bail!("HTTP CONNECT supports only TCP"),
+            Self::Ssh(_) => bail!("Ssh supports only TCP"),
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
         }
     }
@@ -784,7 +787,14 @@ impl RouteOutbound {
             config.protocol == Protocol::Masque || config.masque.is_none(),
             "masque requires the MASQUE protocol"
         );
+        ensure!(
+            config.protocol == Protocol::Ssh || config.ssh.is_none(),
+            "ssh requires the Ssh protocol"
+        );
         match config.protocol {
+            Protocol::Ssh => Ok(Self::Ssh(Box::new(crate::protocol::ssh::Client::new(
+                config, base, resolver,
+            )?))),
             Protocol::Naive => Ok(Self::Naive(
                 Box::new(crate::protocol::naive::Client::new(config, base, resolver)?),
                 uot,
