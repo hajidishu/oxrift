@@ -124,7 +124,7 @@ impl RealityClient {
             .with_custom_certificate_verifier(auth.clone())
             .with_no_client_auth();
         config.client_hello_customizer = Some(Arc::new(Plan {
-            profile: BrowserHello(self.fingerprint),
+            profile: BrowserHello(self.fingerprint, Vec::new()),
             auth: auth.clone(),
         }));
         fingerprint::configure(&mut config, self.fingerprint);

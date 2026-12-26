@@ -78,8 +78,9 @@ impl Client {
             } else {
                 &["h2"]
             };
-            let (connector, name) = tls::naive_connector(
+            let (connector, name) = tls::connector(
                 &tls::with_alpn_protocols(&config.security, protocols),
+                &Transport::Raw,
                 &server,
                 base,
             )?;
@@ -89,7 +90,13 @@ impl Client {
                 name: name.context("Naive requires a TLS server name")?,
             }
         } else {
-            let (mut config, name) = quic::naive_client_config(&config.security, &server, base)?;
+            let (mut config, name) = quic::client_config(
+                &config.security,
+                &server,
+                base,
+                false,
+                proxy_config::Congestion::Cubic,
+            )?;
             config.transport_config(h3::transport(true, proxy_config::Congestion::Cubic));
             Carrier::H3 { config, name }
         };

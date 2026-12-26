@@ -1,5 +1,3 @@
-use super::super::trust_anchor_ids;
-
 use proxy_config::Fingerprint;
 use shaped_tls::{
     ClientConfig, Error,
@@ -13,8 +11,7 @@ use shaped_tls::{
 };
 
 use super::super::fingerprint::{
-    SERVER_PADDING, ZstdCertificate, base_plan, grease_ech, random_bytes, server_padding,
-    u16_vector,
+    ZstdCertificate, base_plan, chrome_extensions, grease_ech, random_bytes, u16_vector,
 };
 
 const SERVER_NAME: u16 = 0;
@@ -36,19 +33,7 @@ const ECH: u16 = 0xfe0d;
 const RENEGOTIATION_INFO: u16 = 0xff01;
 
 #[derive(Debug)]
-pub(super) struct BrowserHello(pub Fingerprint);
-
-#[derive(Debug)]
-pub(super) struct NaiveChromeHello(pub Vec<u8>);
-
-impl ClientHelloCustomizer for NaiveChromeHello {
-    fn build_client_hello_plan(
-        &self,
-        context: ClientHelloContext<'_>,
-    ) -> Result<Option<ClientHelloPlan>, Error> {
-        chrome(context, true, &self.0).map(Some)
-    }
-}
+pub(super) struct BrowserHello(pub Fingerprint, pub Vec<u8>);
 
 pub(super) fn configure(config: &mut ClientConfig, fingerprint: Fingerprint) {
     config.cert_decompressors = match fingerprint {
@@ -65,18 +50,14 @@ impl ClientHelloCustomizer for BrowserHello {
     ) -> Result<Option<ClientHelloPlan>, Error> {
         match self.0 {
             Fingerprint::Rustls => Ok(None),
-            Fingerprint::Chrome => chrome(context, false, &[]).map(Some),
+            Fingerprint::Chrome => chrome(context, &self.1).map(Some),
             Fingerprint::Firefox => firefox().map(Some),
         }
     }
 }
 
-// Fields from Chromium 156 HTTP/3 initial handshakes with TLS Trust Anchor IDs disabled.
-fn chrome(
-    context: ClientHelloContext<'_>,
-    naive: bool,
-    anchor_ids: &[u8],
-) -> Result<ClientHelloPlan, Error> {
+// Chromium 158 HTTP/3 ClientHello.
+fn chrome(context: ClientHelloContext<'_>, anchor_ids: &[u8]) -> Result<ClientHelloPlan, Error> {
     let [size, config_id] = random_bytes::<2>()?;
     let mut order = vec![
         SERVER_NAME,
@@ -113,14 +94,7 @@ fn chrome(
             b"\x00\x03\x02h3".to_vec(),
         )?);
     }
-    if naive {
-        order.push(SERVER_PADDING);
-        raw_extensions.push(server_padding()?);
-        if let Some(extension) = trust_anchor_ids::extension(anchor_ids)? {
-            order.push(trust_anchor_ids::EXTENSION);
-            raw_extensions.push(extension);
-        }
-    }
+    chrome_extensions(&mut order, &mut raw_extensions, anchor_ids)?;
     if !raw_extensions.is_empty() {
         plan = plan.with_raw_extensions(raw_extensions.try_into()?);
     }

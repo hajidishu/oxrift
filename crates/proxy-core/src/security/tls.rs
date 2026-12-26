@@ -9,7 +9,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{
     certificate_pin::PinnedCertificate,
-    fingerprint::{self, BrowserHello, NaiveChromeHello},
+    fingerprint::{self, BrowserHello},
     shaped_io::TlsStream,
     switchable::{RecordSocket, Switchable},
     trust_anchor_ids,
@@ -238,24 +238,6 @@ pub(crate) fn connector(
     server: &str,
     base: &Path,
 ) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
-    connector_with_profile(security, transport, server, base, false)
-}
-
-pub(crate) fn naive_connector(
-    security: &Security,
-    server: &str,
-    base: &Path,
-) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
-    connector_with_profile(security, &Transport::Raw, server, base, true)
-}
-
-fn connector_with_profile(
-    security: &Security,
-    transport: &Transport,
-    server: &str,
-    base: &Path,
-    naive: bool,
-) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
     match security {
         Security::None => Ok((None, None)),
         Security::Reality { .. } => bail!("REALITY is not implemented"),
@@ -281,21 +263,17 @@ fn connector_with_profile(
                     shaped_tls::crypto::aws_lc_rs::default_provider(),
                 ))
                 .with_safe_default_protocol_versions()?;
-                let naive_chrome = naive && fingerprint == Fingerprint::Chrome;
                 let (mut config, anchor_ids) = shaped_client_config_with_ids(
                     builder,
                     ca_file.as_deref(),
                     *pinned_peer_cert_sha256,
                     base,
-                    naive_chrome,
+                    fingerprint == Fingerprint::Chrome,
                 )?;
                 config.alpn_protocols = protocols;
                 fingerprint::configure(&mut config, fingerprint);
-                config.client_hello_customizer = Some(if naive_chrome {
-                    Arc::new(NaiveChromeHello(anchor_ids))
-                } else {
-                    Arc::new(BrowserHello(fingerprint))
-                });
+                config.client_hello_customizer =
+                    Some(Arc::new(BrowserHello(fingerprint, anchor_ids)));
                 Connector::Browser(Arc::new(config))
             };
             Ok((Some(connector), Some(name)))

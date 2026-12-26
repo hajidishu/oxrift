@@ -47,9 +47,11 @@ security:
   pinned_peer_cert_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"  # 替换为节点的证书 SHA-256
 ```
 
-流式 TLS 使用 Chrome 133 或 Firefox 148 的 uTLS 模板。QUIC 使用 Chromium 156（关闭 Trust Anchor IDs）或 Firefox 148 的 HTTP/3 ClientHello。QUIC 传输参数由 Quinn 生成，HTTP/3 帧由 Oxrift 的 HTTP/3 实现处理。Hysteria2 和 TUIC 使用各自的原生 QUIC 握手。
+流式 TLS 和 QUIC 的 `chrome` 指纹均参考 Chrome 158，分别使用 TCP 和 HTTP/3 的 ClientHello。Chrome 会按本地信任库发送已知的根证书标识（Trust Anchor IDs），使用 `pinned_peer_cert_sha256` 时省略。REALITY 使用独立的身份验证，也不发送这些标识。
 
-NaïveProxy 出站的 `chrome` 指纹使用独立的握手配置。选择 H2 时可回退到 HTTP/1.1，选择 H3 时使用 NaïveProxy 的 QUIC 会话参数。Chrome 指纹会随握手发送已知且受信任的根证书标识。使用证书指纹校验时，按所填指纹验证。
+`firefox` 参考 Firefox 148。浏览器指纹只调整 TLS 握手。QUIC 传输参数由 Quinn 生成，HTTP/3 帧由 Oxrift 处理。Hysteria2 和 TUIC 使用各自的原生 QUIC 握手。
+
+NaïveProxy 出站使用 `chrome` 时，H2 可回退到 HTTP/1.1，H3 使用 NaïveProxy 的 QUIC 会话参数。
 
 使用浏览器指纹时，RAW 和 mKCP 出站默认提供 `h2` 和 `http/1.1`，可用 `alpn` 自定义。QUIC 和 XHTTP 的 HTTP/3 模式使用各自的握手配置。
 
