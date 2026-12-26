@@ -156,6 +156,7 @@ pub enum SecretValue {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
+    Wireguard,
     Ssh,
     Tun,
     Redirect,
@@ -347,6 +348,20 @@ pub struct MasqueOutbound {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct WireGuard {
+    pub addresses: Vec<ipnet::IpNet>,
+    pub private_key: SecretValue,
+    pub public_key: String,
+    pub pre_shared_key: Option<SecretValue>,
+    #[serde(default)]
+    pub allowed_ips: Vec<ipnet::IpNet>,
+    pub mtu: Option<u16>,
+    pub persistent_keepalive: Option<u16>,
+    pub remote_nameserver: Option<Vec<std::net::IpAddr>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ssh {
     pub host_key: String,
     pub private_key: Option<SecretValue>,
@@ -356,6 +371,7 @@ pub struct Ssh {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outbound {
+    pub wireguard: Option<WireGuard>,
     pub ssh: Option<Ssh>,
     /// Display name for graphical clients.
     pub name: Option<String>,

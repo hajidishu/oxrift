@@ -115,6 +115,11 @@ fn uses_local_resources(outbound: &Outbound) -> bool {
             .ssh
             .as_ref()
             .and_then(|s| s.private_key_passphrase.as_ref()),
+        outbound.wireguard.as_ref().map(|w| &w.private_key),
+        outbound
+            .wireguard
+            .as_ref()
+            .and_then(|w| w.pre_shared_key.as_ref()),
         outbound.uuid.as_ref(),
         outbound.password.as_ref(),
         outbound.encryption.as_ref(),

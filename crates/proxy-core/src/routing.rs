@@ -146,6 +146,7 @@ impl ConfiguredOutbound {
 }
 
 enum RouteOutbound {
+    Wireguard(Box<crate::protocol::wireguard::Client>),
     Ssh(Box<crate::protocol::ssh::Client>),
     Direct,
     Reject,
@@ -660,6 +661,7 @@ impl RouteOutbound {
         match self {
             Self::Socks5(client, _) => client.connect(target).await,
             Self::Http(client) => client.connect(target).await,
+            Self::Wireguard(client) => client.connect(target).await,
             Self::Ssh(client) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
             Self::Masque(client) => client.connect(target).await,
@@ -703,7 +705,7 @@ impl RouteOutbound {
             Self::Mieru(client) => Ok(DatagramLink::Mieru(Box::new(client.udp().await?))),
             Self::Socks5(client, None) => Ok(DatagramLink::Socks5(Box::new(client.udp().await?))),
             Self::Snell(client) => Ok(DatagramLink::Snell(Box::new(client.udp().await?))),
-            Self::Masque(client) => Ok(DatagramLink::Masque(Box::new(client.udp(target).await?))),
+            Self::Masque(client) => Ok(DatagramLink::IpTunnel(Box::new(client.udp(target).await?))),
             Self::Shadowsocks(client, None) => {
                 Ok(DatagramLink::Shadowsocks(Box::new(client.udp().await?)))
             }
@@ -719,6 +721,9 @@ impl RouteOutbound {
             Self::Vless(outbound, None) => outbound.udp(target, association).await,
             Self::Naive(_, None) => bail!("Naive UDP requires udp_over_tcp"),
             Self::Http(_) => bail!("HTTP CONNECT supports only TCP"),
+            Self::Wireguard(client) => {
+                Ok(DatagramLink::IpTunnel(Box::new(client.udp(target).await?)))
+            }
             Self::Ssh(_) => bail!("Ssh supports only TCP"),
             Self::Direct | Self::Reject => bail!("expected a proxy outbound"),
         }
@@ -791,7 +796,14 @@ impl RouteOutbound {
             config.protocol == Protocol::Ssh || config.ssh.is_none(),
             "ssh requires the Ssh protocol"
         );
+        ensure!(
+            config.protocol == Protocol::Wireguard || config.wireguard.is_none(),
+            "wireguard requires the Wireguard protocol"
+        );
         match config.protocol {
+            Protocol::Wireguard => Ok(Self::Wireguard(Box::new(
+                crate::protocol::wireguard::Client::new(config, base, resolver)?,
+            ))),
             Protocol::Ssh => Ok(Self::Ssh(Box::new(crate::protocol::ssh::Client::new(
                 config, base, resolver,
             )?))),

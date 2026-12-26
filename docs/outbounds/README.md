@@ -71,6 +71,7 @@ outbounds:
 - [VMess](vmess.md)
 - [Trojan](trojan.md)
 - [HTTP](http.md)
+- [WireGuard](wireguard.md)
 - [SSH](ssh.md)
 - [SOCKS5](socks5.md)
 - [AnyTLS](anytls.md)

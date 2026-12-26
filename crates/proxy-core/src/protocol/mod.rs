@@ -3,6 +3,7 @@ pub mod anytls;
 pub mod datagram;
 pub(crate) mod http_proxy;
 pub mod hysteria2;
+mod ip_tunnel;
 pub mod masque;
 pub mod mieru;
 pub mod mux;
@@ -17,6 +18,7 @@ pub mod tuic;
 pub mod uot;
 pub mod vless;
 pub mod vmess;
+pub(crate) mod wireguard;
 pub mod xudp;
 
 pub use address::Destination;

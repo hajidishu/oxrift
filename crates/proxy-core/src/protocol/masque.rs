@@ -10,9 +10,9 @@ use std::{
     time::Duration,
 };
 
+use super::ip_tunnel::{Datagrams, Session, address};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
-use futures_util::future::BoxFuture;
 use http::{
     HeaderMap, HeaderValue, Uri,
     uri::{Authority, PathAndQuery},
@@ -26,14 +26,9 @@ use tokio::{
 
 use crate::{
     Stream,
-    dns::{self, NodeResolver, ProxyDial},
-    network::stack::{Stack, Udp},
-    protocol::{
-        Destination,
-        address::Host,
-        datagram::{DatagramBuffer, DatagramLink},
-        quic,
-    },
+    dns::NodeResolver,
+    network::stack::Stack,
+    protocol::{Destination, quic},
     security::tls::{self, Connector},
 };
 
@@ -88,48 +83,6 @@ pub(crate) struct Client {
     remote_nameserver: Option<Vec<IpAddr>>,
     resolver: NodeResolver,
     session: Mutex<crate::network::source::Cache<Arc<Session>>>,
-}
-
-struct Session {
-    stack: Arc<Stack>,
-    assigned: Vec<IpAddr>,
-}
-
-impl Session {
-    fn source(&self, target: SocketAddr) -> Result<IpAddr> {
-        self.assigned
-            .iter()
-            .copied()
-            .find(|source| source.is_ipv4() == target.is_ipv4())
-            .context("MASQUE peer did not assign an address of this family")
-    }
-
-    async fn tcp(&self, target: SocketAddr) -> Result<Stream> {
-        let socket = self.stack.client_tcp(self.source(target)?, target)?;
-        socket.ready().await?;
-        Ok(Box::new(socket))
-    }
-
-    fn udp(&self, target: SocketAddr) -> Result<Datagrams> {
-        Ok(Datagrams {
-            socket: self.stack.client_udp(self.source(target)?)?,
-            target,
-        })
-    }
-}
-
-impl ProxyDial for Session {
-    fn tcp(&self, target: Destination) -> BoxFuture<'_, Result<Stream>> {
-        Box::pin(async move { self.tcp(ip_endpoint(&target)?).await })
-    }
-
-    fn udp(&self, target: Destination) -> BoxFuture<'_, Result<DatagramLink>> {
-        Box::pin(async move {
-            Ok(DatagramLink::Masque(Box::new(
-                self.udp(ip_endpoint(&target)?)?,
-            )))
-        })
-    }
 }
 
 impl Client {
@@ -290,64 +243,27 @@ impl Client {
         .await??;
         let stack = Stack::new(&assigned, false, MTU, MAX_FLOWS)?;
         start_client(&stack, wire);
-        let session = Arc::new(Session { stack, assigned });
+        let session = Arc::new(Session {
+            stack,
+            assigned,
+            allowed: Vec::new(),
+        });
         cached.put(source, session.clone());
         Ok(session)
     }
 
-    async fn targets(&self, tunnel: &Session, target: &Destination) -> Result<Vec<SocketAddr>> {
-        let addresses = match &target.host {
-            Host::Ip(ip) => vec![SocketAddr::new(*ip, target.port)],
-            Host::Domain(name) => {
-                let defaults = [
-                    IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
-                    "2606:4700:4700::1111".parse()?,
-                ];
-                let servers = self.remote_nameserver.as_deref().unwrap_or(&defaults);
-                if servers.is_empty() {
-                    tokio::net::lookup_host((name.as_str(), target.port))
-                        .await?
-                        .collect()
-                } else {
-                    let servers = servers
-                        .iter()
-                        .copied()
-                        .map(|ip| SocketAddr::new(ip, 53))
-                        .filter(|ip| tunnel.source(*ip).is_ok())
-                        .collect::<Vec<_>>();
-                    dns::resolve_tunnel(name, target.port, &servers, tunnel).await?
-                }
-            }
-        };
-        let addresses = addresses
-            .into_iter()
-            .filter(|ip| tunnel.source(*ip).is_ok())
-            .collect::<Vec<_>>();
-        ensure!(
-            !addresses.is_empty(),
-            "MASQUE target address family is not assigned"
-        );
-        Ok(addresses)
-    }
-
     pub async fn connect(&self, target: &Destination) -> Result<Stream> {
-        let tunnel = self.tunnel().await?;
-        let targets = self.targets(&tunnel, target).await?;
-        let mut last = None;
-        for target in targets {
-            match timeout(Duration::from_secs(3), tunnel.tcp(target)).await {
-                Ok(Ok(stream)) => return Ok(stream),
-                Ok(Err(error)) => last = Some(error),
-                Err(error) => last = Some(error.into()),
-            }
-        }
-        Err(last.expect("resolved at least one target"))
+        self.tunnel()
+            .await?
+            .connect(target, self.remote_nameserver.as_deref())
+            .await
     }
 
     pub async fn udp(&self, target: &Destination) -> Result<Datagrams> {
-        let tunnel = self.tunnel().await?;
-        let targets = self.targets(&tunnel, target).await?;
-        tunnel.udp(targets[0])
+        self.tunnel()
+            .await?
+            .datagrams(target, self.remote_nameserver.as_deref())
+            .await
     }
 }
 
@@ -386,22 +302,6 @@ fn start_client(stack: &Arc<Stack>, wire: Wire) {
             stack.shutdown();
         }
     });
-}
-
-pub struct Datagrams {
-    socket: Udp,
-    target: SocketAddr,
-}
-
-impl Datagrams {
-    pub async fn send(&self, data: &[u8]) -> Result<()> {
-        self.socket.send(self.target, data).await
-    }
-
-    pub async fn receive(&self) -> Result<(DatagramBuffer, Destination)> {
-        let (packet, source) = self.socket.receive().await?;
-        Ok((packet, address(source)))
-    }
 }
 
 fn path(value: Option<String>) -> Result<PathAndQuery> {
@@ -443,18 +343,4 @@ fn quic_transport(client: bool) -> quinn::TransportConfig {
         transport.keep_alive_interval(Some(Duration::from_secs(10)));
     }
     transport
-}
-
-fn address(endpoint: SocketAddr) -> Destination {
-    Destination {
-        host: Host::Ip(endpoint.ip()),
-        port: endpoint.port(),
-    }
-}
-
-fn ip_endpoint(target: &Destination) -> Result<SocketAddr> {
-    let Host::Ip(ip) = target.host else {
-        anyhow::bail!("MASQUE internal target must be an IP address");
-    };
-    Ok(SocketAddr::new(ip, target.port))
 }
