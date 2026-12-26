@@ -105,6 +105,7 @@ pub struct Client {
     port: u16,
     profile: Profile,
     resolver: NodeResolver,
+    layers: Option<Box<crate::transport::TcpLayers>>,
 }
 
 impl Client {
@@ -115,6 +116,7 @@ impl Client {
         version: u8,
         mode: Option<SnellMode>,
         resolver: NodeResolver,
+        layers: Option<Box<crate::transport::TcpLayers>>,
     ) -> Result<Self> {
         ensure!(!server.is_empty() && port != 0, "invalid Snell endpoint");
         Ok(Self {
@@ -122,12 +124,25 @@ impl Client {
             port,
             profile: Profile::new(psk, version, mode)?,
             resolver,
+            layers,
         })
     }
 
     async fn dial(&self, request: &[u8]) -> Result<Stream> {
         let socket = self.resolver.tcp(&self.server, self.port).await?;
         socket.set_nodelay(true)?;
+        if let Some(layers) = &self.layers {
+            let stream = Box::pin(layers.connect(socket)).await?;
+            return self.start(stream, request).await;
+        }
+        self.start(socket, request).await
+    }
+
+    async fn start(
+        &self,
+        socket: impl crate::transport::ProxyIo,
+        request: &[u8],
+    ) -> Result<Stream> {
         let mut stream = RecordStream::new(socket, self.profile.clone());
         stream.write_all(request).await?;
         stream.flush().await?;

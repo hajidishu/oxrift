@@ -4,6 +4,10 @@
 outbounds:
   office:  # “office”为可自定义的出站名
     protocol: vless
+    # wrapper:  # 可选，仅用于 RAW TCP，需替换下方 ws 传输
+    #   type: shadowtls
+    #   password: "replace-with-shadowtls-password"
+    #   server_name: "www.example.com"
     server: "proxy.example.net"
     port: 443
     uuid: "4b39503a-89ba-4e56-912b-99a97345983a"
@@ -28,6 +32,7 @@ outbounds:
 
 | 字段 | 说明 |
 | --- | --- |
+| `wrapper` | 可选。[ShadowTLS v3](../wrappers/shadowtls.md#出站) 仅支持 RAW TCP，不能搭配 REALITY。 搭配 Vision 时需启用 VLESS Encryption。 |
 | `uuid` | 必填。填写服务端分配的 UUID 。 |
 | `encryption` | 可选。填写与服务端配对的 VLESS Encryption 配置字符串。省略或填 `none` 时关闭。 |
 | `flow` | 可选。服务端用户启用 Vision 时填写 `xtls-rprx-vision`。可以启用 `encryption`，也可以用 [RAW](../transports/raw.md) 搭配 TLS 1.3 或 REALITY。 |

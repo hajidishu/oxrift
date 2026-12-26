@@ -6,6 +6,10 @@
 inbounds:
   edge:  # “edge”为可自定义的入站名
     protocol: vless
+    # wrapper:  # 可选，仅用于 RAW TCP
+    #   type: shadowtls
+    #   password: "replace-with-shadowtls-password"
+    #   handshake_server: "www.example.com:443"
     listen: "127.0.0.1:10443"
     user_set: edge_users  # 引用下方同名用户集合
     transport: { type: raw }
@@ -32,6 +36,7 @@ user_sets:
 
 | 字段 | 说明 |
 | --- | --- |
+| `wrapper` | 可选。[ShadowTLS v3](../wrappers/shadowtls.md#入站) 仅支持 RAW TCP，不能搭配 REALITY。 搭配 Vision 时需启用 VLESS Encryption。 |
 | `protocol` | 填 `vless`，使用 VLESS 协议。 |
 | `listen` | 必填，监听地址和端口。 |
 | `udp_over_tcp` | 可选，默认关闭。见 [UDP over TCP](#udp-over-tcp)。 |

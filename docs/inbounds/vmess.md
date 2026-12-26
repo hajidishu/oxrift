@@ -6,6 +6,10 @@
 inbounds:
   vmess_edge:  # “vmess_edge”为可自定义的入站名
     protocol: vmess
+    # wrapper:  # 可选，仅用于 RAW TCP
+    #   type: shadowtls
+    #   password: "replace-with-shadowtls-password"
+    #   handshake_server: "www.example.com:443"
     listen: "0.0.0.0:443"
     user_set: vmess_users  # 引用下方同名用户集合
     transport: { type: raw }
@@ -35,6 +39,7 @@ user_sets:
 
 | 字段 | 配置文档 |
 | --- | --- |
+| `wrapper` | 可选。[ShadowTLS v3](../wrappers/shadowtls.md#入站) 仅支持 RAW TCP，不能搭配 REALITY。 外层不加密业务数据，建议使用 VMess 加密。 |
 | `protocol` | 填 `vmess`，使用 VMess 协议。 |
 | `listen` | 必填，监听地址和端口。 |
 | `udp_over_tcp` | 可选，默认关闭。见 [UDP over TCP](#udp-over-tcp)。 |

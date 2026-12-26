@@ -370,6 +370,7 @@ pub struct Egress {
 
 #[derive(Clone)]
 struct TcpDial {
+    wrapper: Option<Arc<wrapper::Client>>,
     raw_tls: bool,
     resolver: crate::dns::NodeResolver,
     tls: Option<tls::Connector>,
@@ -381,6 +382,13 @@ impl TcpDial {
     async fn connect(&self, server: &str, port: u16) -> Result<Stream> {
         let socket = self.resolver.tcp(server, port).await?;
         socket.set_nodelay(true)?;
+        if let Some(wrapper) = &self.wrapper {
+            let stream = Box::pin(wrapper.connect(socket)).await?;
+            if self.tls.is_some() {
+                return Box::pin(self.connect_tls(stream)).await;
+            }
+            return Ok(stream);
+        }
         if let Some(reality) = &self.reality {
             reality.connect(socket).await
         } else if self.raw_tls {
@@ -405,7 +413,9 @@ impl Egress {
     pub(crate) fn new(
         transport: Transport,
         security: &Security,
+        wrapper: Option<proxy_config::Wrapper>,
         server: &str,
+        port: u16,
         base: &Path,
         resolver: crate::dns::NodeResolver,
     ) -> Result<Self> {
@@ -426,6 +436,9 @@ impl Egress {
             (tls, server_name, None)
         };
         let tcp = TcpDial {
+            wrapper: wrapper
+                .map(|w| wrapper::Client::new(w, server, port, base).map(Arc::new))
+                .transpose()?,
             raw_tls: matches!(transport, Transport::Raw)
                 && matches!(tls, Some(tls::Connector::Rustls(_))),
             resolver,
@@ -510,8 +523,8 @@ impl Egress {
 
     pub(crate) async fn connect_vision(&self, server: &str, port: u16) -> Result<Stream> {
         ensure!(
-            matches!(self.transport, Transport::Raw),
-            "Vision requires RAW transport"
+            matches!(self.transport, Transport::Raw) && self.tcp.wrapper.is_none(),
+            "Vision TLS switching requires unwrapped RAW transport"
         );
         let socket = self.tcp.resolver.tcp(server, port).await?;
         socket.set_nodelay(true)?;

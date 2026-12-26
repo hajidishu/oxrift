@@ -1,6 +1,8 @@
 # ShadowTLS v3
 
-ShadowTLS 为 [Shadowsocks](../inbounds/shadowsocks.md) 的 TCP 连接增加一层握手认证。两端的 `wrapper.password` 必须一致。Shadowsocks 的密码或密钥单独配置，和外层密码分开使用。
+ShadowTLS v3 可用于 Shadowsocks、Snell、VLESS、VMess、Trojan 和 AnyTLS 的 RAW TCP 连接。把 `wrapper` 放在节点的 `protocol` 同级。两端使用相同的 `wrapper.password`，代理协议自身的凭据另行配置。
+
+> ShadowTLS 验证外层握手和数据完整性，握手结束后不为代理数据提供加密。使用 Trojan、AnyTLS 或未启用 VLESS Encryption 的 VLESS 时，建议两端[同时启用 TLS](#同时使用-tls)，否则代理凭据和未加密的业务数据可能暴露。
 
 ## 入站
 
@@ -27,7 +29,7 @@ inbounds:
 | `handshake_server` | 必填。握手目标的域名或 IP 和端口。请勿指向本入站自身。 |
 | `strict` | 默认 `true`，要求目标站协商 TLS 1.3。设为 `false` 可放宽入站的版本检查。 |
 
-未通过外层认证的普通 TLS 握手会转发到固定的 `handshake_server`。使用 AEAD-2022 AES 多用户时，仍由内层 [Shadowsocks 用户集合](../inbounds/shadowsocks.md) 区分用户、计费和限速。
+未通过外层认证的普通 TLS 握手会转发到固定的 `handshake_server`。多用户节点仍通过内层代理协议的用户集合区分账号、计费和限速。
 
 ## 出站
 
@@ -57,11 +59,23 @@ outbounds:
 
 Oxrift 出站要求握手站支持 TLS 1.3，并验证证书链和域名。入站放宽版本检查不会改变这一要求。
 
+## 协议搭配
+
+| 协议 | 配置要点 |
+| --- | --- |
+| [Shadowsocks](../outbounds/shadowsocks.md) | 经典 AEAD 和 2022 均支持。与 simple-obfs 二选一。 |
+| [Snell](../outbounds/snell.md) | 保留 `snell.psk` 和版本配置。v6 使用 `unshaped`。 |
+| [VMess](../outbounds/vmess.md) | 建议使用 `auto`、`aes-128-gcm` 或 `chacha20-poly1305` 加密。 |
+| [VLESS](../outbounds/vless.md) | 可搭配 VLESS Encryption。使用 Vision 时必须同时启用 VLESS Encryption。 |
+| [Trojan](../outbounds/trojan.md)、[AnyTLS](../outbounds/anytls.md) | 对端只用 ShadowTLS 时省略 `security`。对端另有内层 TLS 时，两边都要配置。 |
+
+使用 sing-box 1.14.7 的 AnyTLS 出站连接 Oxrift 时，客户端要求 AnyTLS 自身启用 TLS。请在 Oxrift 入站同时配置 `security.type: tls` 和 `wrapper.type: shadowtls`。Mihomo 的单层 ShadowTLS 配置则省略 Oxrift 的 `security`。
+
 ## 传输与 UDP
 
-仅支持 RAW TCP，省略 `transport` 即可。每个节点只能选择一种 `wrapper`。
+仅支持 RAW TCP，省略 `transport` 即可。每个节点只能选择一种 `wrapper`，不能搭配 REALITY。
 
-原生 UDP 使用 Shadowsocks 自身的 UDP 通道。需要通过 ShadowTLS 转发 UDP 时，在入站和出站分别启用 [UDP over TCP](../outbounds/shadowsocks.md#udp-over-tcp)。
+通过 TCP 承载的 UDP 会经过 ShadowTLS。Shadowsocks 的原生 UDP 走独立通道，如需一起封装，在 Shadowsocks 入站和出站分别启用 [UDP over TCP](../outbounds/shadowsocks.md#udp-over-tcp)。
 
 ## 同时使用 TLS
 

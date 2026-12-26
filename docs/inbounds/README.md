@@ -35,7 +35,7 @@ user_sets:
 | `listen` | 套接字入站必填，TUN 使用 `tun` 块。监听地址和端口，例如 `"127.0.0.1:1080"` 或 `"[::1]:1080"`。进程内的所有监听地址统一检查冲突。 |
 | `user_set` | 引用本文件的[用户集合](#用户集合)，是否必填由协议决定。 |
 | `transport` | 可选，默认 RAW (TCP)。见[传输方式及字段](../transports/README.md)。使用内建传输的协议按协议页填写。 |
-| `wrapper` | 可选。Shadowsocks 的[外层封装](../wrappers/README.md)。 |
+| `wrapper` | 可选。[外层封装](../wrappers/README.md)支持 ShadowTLS 或 simple-obfs，按协议选择。 |
 | `security` | 可选。示例使用 [TLS 入站](../security/tls.md#入站)，可用类型见[安全设置](../security/README.md)。 |
 | `multiplex` | 可选。在 [VLESS](vless.md#多路复用) 或 [VMess](vmess.md#多路复用) 入站接受 sing-mux。 |
 | `udp_over_tcp` | 可选。见 [SOCKS5](socks5.md#udp-over-tcp)、[VLESS](vless.md#udp-over-tcp)、[VMess](vmess.md#udp-over-tcp)、[Shadowsocks](shadowsocks.md#udp-over-tcp) 或 [NaïveProxy](naive.md#udp-over-tcp)。 |

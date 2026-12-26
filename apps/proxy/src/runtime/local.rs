@@ -271,8 +271,9 @@ fn prepare_node(
         }
         Protocol::Snell => {
             ensure!(
-                matches!(spec.transport, Transport::Raw) && matches!(spec.security, Security::None),
-                "Snell uses its native TCP transport and encryption"
+                matches!(spec.transport, Transport::Raw)
+                    && (matches!(spec.security, Security::None) || spec.wrapper.is_some()),
+                "Snell requires RAW; extra TLS requires ShadowTLS"
             );
             ensure!(
                 spec.user_set.is_none(),
@@ -315,8 +316,8 @@ fn prepare_node(
         }
         Protocol::Trojan => {
             ensure!(
-                !matches!(spec.security, Security::None),
-                "Trojan requires TLS or REALITY"
+                !matches!(spec.security, Security::None) || spec.wrapper.is_some(),
+                "Trojan requires TLS, REALITY or ShadowTLS"
             );
             let group = spec
                 .user_set
@@ -440,6 +441,10 @@ fn prepare_node(
         _ => anyhow::bail!("unsupported inbound protocol"),
     }
     if vision && vless_encryption.is_none() {
+        ensure!(
+            spec.wrapper.is_none(),
+            "Vision over ShadowTLS requires VLESS Encryption"
+        );
         ensure!(
             matches!(spec.transport, Transport::Raw) && !matches!(spec.security, Security::None),
             "Vision requires VLESS Encryption or RAW with TLS or REALITY"

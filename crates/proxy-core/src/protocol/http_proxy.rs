@@ -55,7 +55,15 @@ impl Client {
             );
         }
         let security = security::with_alpn(&config.security, "http/1.1");
-        let transport = Egress::new(config.transport, &security, &server, base, resolver)?;
+        let transport = Egress::new(
+            config.transport,
+            &security,
+            None,
+            &server,
+            port,
+            base,
+            resolver,
+        )?;
         Ok(Self {
             server,
             port,

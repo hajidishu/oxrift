@@ -187,7 +187,7 @@ outbounds:
 | `outbounds.<名称>.sendThrough` | 可选。指定源 IP、CIDR、地址列表或单独填写 `origin`、`srcip`。见[绑定出站源 IP](outbounds/README.md#绑定出站源-ip)。 |
 | `user_sets.<集合名>.<用户名>` | `uuid`、`password`、`key` 是认证凭据。`flow` 用于 VLESS Vision。`speed_limit`、`device_limit` 分别控制速率和同时在线的来源 IP 数。见[用户集合](inbounds/README.md#用户集合)。 |
 | `outbounds.<名称>` | `name` 是可选显示名称，`protocol` 选择协议，`server`、`port` 指定远端节点。路由和 DNS 引用映射键。见[出站通用字段](outbounds/README.md)。 |
-| `wrapper` | Shadowsocks 的[外层封装](wrappers/README.md)，可与 TLS 同时使用。 |
+| `wrapper` | [ShadowTLS v3](wrappers/shadowtls.md) 支持 Shadowsocks、Snell、VLESS、VMess、Trojan 和 AnyTLS。[simple-obfs](wrappers/obfs.md) 仅用于 Shadowsocks。 |
 | `transport`、`security` | 入站和出站的[传输类型及子字段](transports/README.md)与[安全类型及子字段](security/README.md)按协议选择。 |
 
 | 协议 | 在通用字段之外可配置的选项 |
@@ -199,7 +199,7 @@ outbounds:
 | VMess | 出站 `cipher`、`packet_encoding`，两端均可配置 `multiplex`、`udp_over_tcp`。[入站](inbounds/vmess.md) · [出站](outbounds/vmess.md) |
 | Trojan | 入站通过用户集合配置密码，出站通过 `password` 认证。[入站](inbounds/trojan.md) · [出站](outbounds/trojan.md) |
 | Shadowsocks | `cipher` 选择算法，`password` 或 `server_key` 提供凭据，`wrapper` 可选 [simple-obfs](wrappers/obfs.md) 或 [ShadowTLS v3](wrappers/shadowtls.md)，`udp_over_tcp` 两端可选。2022 AES 入站可关联用户集合。[入站](inbounds/shadowsocks.md) · [出站](outbounds/shadowsocks.md) |
-| AnyTLS | 使用原生 TCP，安全性可选 TLS 或 [REALITY](security/reality.md)。入站 `anytls.padding_scheme` 控制填充，出站 `password` 用于认证。[入站](inbounds/anytls.md) · [出站](outbounds/anytls.md) |
+| AnyTLS | 使用原生 TCP，可搭配 TLS、[REALITY](security/reality.md) 或 [ShadowTLS](wrappers/shadowtls.md)。入站 `anytls.padding_scheme` 控制填充，出站 `password` 用于认证。[入站](inbounds/anytls.md) · [出站](outbounds/anytls.md) |
 | Hysteria2 | `hysteria2.bandwidth` 的 `up_mbps`、`down_mbps` 配上下行速率，`hysteria2.obfs` 的 `type`、`password` 配混淆。入站 `ignore_client_bandwidth` 控制协商，出站 `ports`、`hop_interval` 控制跳跃端口。[入站](inbounds/hysteria2.md) · [出站](outbounds/hysteria2.md) |
 | TUIC | `tuic.congestion_control` 选择拥塞控制，Brutal 使用 `brutal_mbps`。入站 `zero_rtt_handshake`、出站 `udp_relay_mode`。[入站](inbounds/tuic.md) · [出站](outbounds/tuic.md) |
 | Mieru | `mieru.network`、`mieru.mtu` 配网络类型和 UDP MTU，入站可要求 `require_user_hint`，出站用 `username`、`password`。[入站](inbounds/mieru.md) · [出站](outbounds/mieru.md) |

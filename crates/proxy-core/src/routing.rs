@@ -811,19 +811,29 @@ impl RouteOutbound {
             Protocol::Snell => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)
-                        && matches!(config.security, Security::None),
-                    "Snell uses its native TCP transport and encryption"
+                        && (matches!(config.security, Security::None) || config.wrapper.is_some()),
+                    "Snell requires RAW; extra TLS requires ShadowTLS"
                 );
                 let settings = config
                     .snell
                     .context("snell is required for Snell outbounds")?;
+                let server = config.server.context("server is required")?;
+                let port = config.port.context("port is required")?;
+                let layers = crate::transport::TcpLayers::new(
+                    config.wrapper,
+                    &config.security,
+                    &server,
+                    port,
+                    base,
+                )?;
                 Ok(Self::Snell(Box::new(crate::protocol::snell::Client::new(
-                    config.server.context("server is required")?,
-                    config.port.context("port is required")?,
+                    server,
+                    port,
                     settings.psk.read(base)?,
                     settings.version,
                     settings.mode,
                     resolver,
+                    layers,
                 )?)))
             }
             Protocol::Http => Ok(Self::Http(Box::new(
@@ -937,8 +947,15 @@ impl RouteOutbound {
                     "VMess XUDP requires a nonzero cipher"
                 );
                 let xudp_ids = xudp.then(xudp::SessionIds::new).transpose()?;
-                let transport =
-                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
+                let transport = Egress::new(
+                    config.transport,
+                    &config.security,
+                    config.wrapper,
+                    &server,
+                    port,
+                    base,
+                    resolver,
+                )?;
                 let multiplex = multiplex_pool(config.multiplex.as_ref())?;
                 Ok(Self::Vmess(
                     Arc::new(VmessOutbound {
@@ -955,8 +972,8 @@ impl RouteOutbound {
             }
             Protocol::Trojan => {
                 ensure!(
-                    !matches!(config.security, Security::None),
-                    "Trojan requires TLS or REALITY"
+                    !matches!(config.security, Security::None) || config.wrapper.is_some(),
+                    "Trojan requires TLS, REALITY or ShadowTLS"
                 );
                 ensure!(
                     config.uuid.is_none() && config.flow.is_none() && config.cipher.is_none(),
@@ -972,8 +989,15 @@ impl RouteOutbound {
                     .context("password is required")?
                     .read(base)?;
                 ensure!(!password.is_empty(), "Trojan password is empty");
-                let transport =
-                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
+                let transport = Egress::new(
+                    config.transport,
+                    &config.security,
+                    config.wrapper,
+                    &server,
+                    port,
+                    base,
+                    resolver,
+                )?;
                 Ok(Self::Trojan(Box::new(TrojanOutbound {
                     server,
                     port,
@@ -984,11 +1008,8 @@ impl RouteOutbound {
             Protocol::Anytls => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)
-                        && matches!(
-                            config.security,
-                            Security::Tls { .. } | Security::Reality { .. }
-                        ),
-                    "AnyTLS requires its native TCP transport and TLS or REALITY"
+                        && (!matches!(config.security, Security::None) || config.wrapper.is_some()),
+                    "AnyTLS requires RAW with TLS, REALITY or ShadowTLS"
                 );
                 ensure!(
                     config.uuid.is_none() && config.flow.is_none() && config.cipher.is_none(),
@@ -1003,8 +1024,15 @@ impl RouteOutbound {
                     .password
                     .context("password is required")?
                     .read(base)?;
-                let egress =
-                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
+                let egress = Egress::new(
+                    config.transport,
+                    &config.security,
+                    config.wrapper,
+                    &server,
+                    port,
+                    base,
+                    resolver,
+                )?;
                 Ok(Self::Anytls(Box::new(anytls::Client::new(
                     server, port, egress, &password,
                 )?)))
@@ -1044,13 +1072,24 @@ impl RouteOutbound {
                     .flatten();
                 if config.flow.is_some() && encryption.is_none() {
                     ensure!(
+                        config.wrapper.is_none(),
+                        "Vision over ShadowTLS requires VLESS Encryption"
+                    );
+                    ensure!(
                         matches!(config.transport, Transport::Raw)
                             && !matches!(config.security, Security::None),
                         "Vision requires VLESS Encryption or RAW with TLS or REALITY"
                     );
                 }
-                let transport =
-                    Egress::new(config.transport, &config.security, &server, base, resolver)?;
+                let transport = Egress::new(
+                    config.transport,
+                    &config.security,
+                    config.wrapper,
+                    &server,
+                    port,
+                    base,
+                    resolver,
+                )?;
                 let packet_encoding = config.packet_encoding.unwrap_or(if config.flow.is_some() {
                     PacketEncoding::Xudp
                 } else {

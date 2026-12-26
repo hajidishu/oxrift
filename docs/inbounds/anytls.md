@@ -6,6 +6,10 @@
 inbounds:
   edge:  # “edge”为可自定义的入站名
     protocol: anytls
+    # wrapper:  # 可选，仅用于 RAW TCP
+    #   type: shadowtls
+    #   password: "replace-with-shadowtls-password"
+    #   handshake_server: "www.example.com:443"
     listen: "0.0.0.0:443"
     user_set: edge_users  # 引用下方同名用户集合
     security:
@@ -30,9 +34,10 @@ user_sets:
 
 | 字段 | 说明 |
 | --- | --- |
+| `wrapper` | 可选。[ShadowTLS v3](../wrappers/shadowtls.md#入站) 仅支持 RAW TCP，不能搭配 REALITY。 |
 | `protocol` | 填 `anytls`。 |
 | `listen` | 必填，节点监听的 TCP 地址和端口。 |
-| `security` | 必填，选择 [TLS](../security/tls.md#入站) 或 [REALITY](../security/reality.md#入站)。 |
+| `security` | 通常填写 [TLS](../security/tls.md#入站) 或 [REALITY](../security/reality.md#入站)。仅当对端只用 ShadowTLS 时可省略，此时代理凭据和数据缺少传输加密。 |
 | `user_set` | 必填。引用本地用户集合。 |
 | `user_sets.<集合>.<用户>.password` | 必填。填写用户密码。同一集合中每个账号使用不同密码。 |
 | `anytls.padding_scheme` | 可选。使用 YAML 多行字符串填写 [AnyTLS 填充方案](https://github.com/anytls/anytls-go/blob/main/docs/protocol.md#cmdupdatepaddingscheme)。省略时使用协议默认方案。 |

@@ -267,10 +267,28 @@ impl crate::Wrapper {
         transport: &Transport,
         security: &Security,
     ) -> Result<()> {
-        ensure!(
-            protocol == crate::Protocol::Shadowsocks,
-            "wrapper requires Shadowsocks"
-        );
+        use crate::Protocol;
+        match self {
+            Self::Obfs { .. } => ensure!(
+                protocol == Protocol::Shadowsocks,
+                "simple-obfs requires Shadowsocks"
+            ),
+            Self::ShadowTls { version, .. } => {
+                ensure!(*version == 3, "only ShadowTLS version 3 is supported");
+                ensure!(
+                    matches!(
+                        protocol,
+                        Protocol::Shadowsocks
+                            | Protocol::Snell
+                            | Protocol::Vmess
+                            | Protocol::Vless
+                            | Protocol::Trojan
+                            | Protocol::Anytls
+                    ),
+                    "ShadowTLS is unsupported for {protocol:?}"
+                );
+            }
+        }
         ensure!(
             matches!(transport, Transport::Raw),
             "wrapper requires raw TCP"
@@ -279,9 +297,6 @@ impl crate::Wrapper {
             !matches!(security, Security::Reality { .. }),
             "wrapper cannot be combined with REALITY"
         );
-        if let Self::ShadowTls { version, .. } = self {
-            ensure!(*version == 3, "only ShadowTLS version 3 is supported");
-        }
         Ok(())
     }
 }
