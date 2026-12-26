@@ -113,7 +113,7 @@ pub(crate) fn acceptor(
 ) -> Result<Option<TlsAcceptor>> {
     match security {
         Security::None => Ok(None),
-        Security::Reality { .. } | Security::ShadowTls { .. } => bail!("expected standard TLS"),
+        Security::Reality { .. } => bail!("expected standard TLS"),
         Security::Tls {
             certificate_file,
             private_key,
@@ -195,7 +195,7 @@ pub(crate) fn client_config(
     Ok(config.with_no_client_auth())
 }
 
-pub(super) fn shaped_client_config_with_ids(
+pub(crate) fn shaped_client_config_with_ids(
     builder: shaped_tls::ConfigBuilder<shaped_tls::ClientConfig, shaped_tls::WantsVerifier>,
     ca_file: Option<&Path>,
     pin: Option<CertificatePin>,
@@ -240,7 +240,7 @@ pub(crate) fn connector(
 ) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
     match security {
         Security::None => Ok((None, None)),
-        Security::Reality { .. } | Security::ShadowTls { .. } => bail!("expected standard TLS"),
+        Security::Reality { .. } => bail!("expected standard TLS"),
         Security::Tls {
             server_name,
             ca_file,

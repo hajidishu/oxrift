@@ -191,7 +191,18 @@ impl Protocol {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ShadowsocksPlugin {
+pub enum Wrapper {
+    #[serde(rename = "shadowtls")]
+    ShadowTls {
+        #[serde(default = "shadowtls_version")]
+        version: u8,
+        password: SecretValue,
+        handshake_server: Option<String>,
+        strict: Option<bool>,
+        server_name: Option<String>,
+        ca_file: Option<PathBuf>,
+    },
+
     Obfs {
         mode: ObfsMode,
         host: Option<String>,
@@ -214,7 +225,7 @@ pub struct Inbound {
     pub tproxy: Option<TproxyInbound>,
     pub user_set: Option<String>,
     pub cipher: Option<String>,
-    pub plugin: Option<ShadowsocksPlugin>,
+    pub wrapper: Option<Wrapper>,
     pub password: Option<SecretValue>,
     pub server_key: Option<SecretValue>,
     pub decryption: Option<SecretValue>,
@@ -350,7 +361,7 @@ pub struct Outbound {
     pub udp_over_tcp: Option<crate::UdpOverTcp>,
     pub username: Option<String>,
     pub cipher: Option<String>,
-    pub plugin: Option<ShadowsocksPlugin>,
+    pub wrapper: Option<Wrapper>,
     pub password: Option<SecretValue>,
     #[serde(default)]
     pub transport: Transport,
@@ -447,16 +458,6 @@ pub enum Security {
         alpn: Vec<String>,
         fingerprint: Option<Fingerprint>,
     },
-    #[serde(rename = "shadowtls")]
-    ShadowTls {
-        #[serde(default = "shadowtls_version")]
-        version: u8,
-        password: SecretValue,
-        handshake_server: Option<String>,
-        strict: Option<bool>,
-        server_name: Option<String>,
-        ca_file: Option<PathBuf>,
-    },
     Reality {
         target: Option<String>,
         #[serde(default)]
@@ -485,7 +486,7 @@ impl Security {
 
     pub fn fingerprint(&self) -> Fingerprint {
         match self {
-            Self::None | Self::ShadowTls { .. } => Fingerprint::Rustls,
+            Self::None => Fingerprint::Rustls,
             Self::Tls { fingerprint, .. } | Self::Reality { fingerprint, .. } => {
                 fingerprint.unwrap_or_default()
             }

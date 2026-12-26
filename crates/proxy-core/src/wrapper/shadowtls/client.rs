@@ -5,7 +5,6 @@ use super::{
 };
 use crate::Stream;
 use anyhow::{Context, Result, ensure};
-use proxy_config::Security;
 use shaped_tls::{
     ClientConfig, ClientConnection, Error,
     client::{
@@ -55,27 +54,13 @@ pub(crate) struct Client {
 }
 
 impl Client {
-    pub(crate) fn from_security(security: &Security, base: &Path) -> Result<Option<Self>> {
-        let Security::ShadowTls {
-            password,
-            server_name,
-            ca_file,
-            handshake_server,
-            strict,
-            ..
-        } = security
-        else {
-            return Ok(None);
-        };
-        ensure!(
-            handshake_server.is_none() && strict.is_none(),
-            "ShadowTLS handshake_server and strict apply to inbounds"
-        );
-        let name = ServerName::try_from(
-            server_name
-                .clone()
-                .context("ShadowTLS requires server_name")?,
-        )?;
+    pub(in crate::wrapper) fn new(
+        password: &proxy_config::SecretValue,
+        server_name: &str,
+        ca_file: Option<&Path>,
+        base: &Path,
+    ) -> Result<Self> {
+        let name = ServerName::try_from(server_name.to_owned())?;
         ensure!(
             matches!(name, ServerName::DnsName(_)),
             "ShadowTLS server_name must be a DNS name"
@@ -83,21 +68,17 @@ impl Client {
         let secret = Arc::new(Secret::new(password, base)?);
         let builder = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_protocol_versions(&[&TLS13])?;
-        let (mut tls, _) = super::super::tls::shaped_client_config_with_ids(
-            builder,
-            ca_file.as_deref(),
-            None,
-            base,
-            false,
+        let (mut tls, _) = crate::security::tls::shaped_client_config_with_ids(
+            builder, ca_file, None, base, false,
         )?;
         tls.resumption = Resumption::disabled();
         tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         tls.client_hello_customizer = Some(Arc::new(Signer(secret.clone())));
-        Ok(Some(Self {
+        Ok(Self {
             name,
             tls: Arc::new(tls),
             secret,
-        }))
+        })
     }
 
     pub(crate) async fn connect(&self, mut socket: TcpStream) -> Result<Stream> {

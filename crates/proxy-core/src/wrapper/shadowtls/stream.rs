@@ -16,7 +16,7 @@ use tokio::{
 const PREFIX: usize = HEADER + TAG;
 const CHUNK: usize = 16384 - TAG;
 
-pub(crate) struct Tunnel {
+pub(super) struct Tunnel {
     socket: TcpStream,
     rx: Mac,
     tx: Mac,
@@ -24,7 +24,6 @@ pub(crate) struct Tunnel {
     incoming: Record,
     offset: usize,
     pending: Vec<u8>,
-    initial: Option<Vec<u8>>,
     written: usize,
 }
 
@@ -38,7 +37,6 @@ impl Tunnel {
             incoming: first,
             offset: PREFIX,
             pending: Vec::new(),
-            initial: None,
             written: 0,
         })
     }
@@ -52,7 +50,6 @@ impl Tunnel {
             incoming: Record::default(),
             offset: 0,
             pending: Vec::new(),
-            initial: None,
             written: 0,
         })
     }
@@ -79,27 +76,6 @@ impl AsyncRead for Tunnel {
         dst: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let s = self.get_mut();
-        if s.initial.is_some() && dst.remaining() > 0 {
-            let mut first = s.initial.take();
-            let result = crate::relay::read_initial(&mut first, dst, |buf| s.read_payload(cx, buf));
-            s.initial = first;
-            return result;
-        }
-        s.read_payload(cx, dst)
-    }
-}
-
-impl Tunnel {
-    pub(crate) fn coalesce_first_read(&mut self) {
-        self.initial = Some(Vec::new());
-    }
-
-    fn read_payload(
-        &mut self,
-        cx: &mut Context<'_>,
-        dst: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let s = self;
         while dst.remaining() > 0 {
             if s.offset != 0 && s.offset < s.incoming.bytes.len() {
                 let n = (s.incoming.bytes.len() - s.offset).min(dst.remaining());

@@ -90,10 +90,14 @@ fn uses_local_resources(outbound: &Outbound) -> bool {
             ..
         } => return true,
         Security::Reality { public_key, .. } => public_key.as_ref(),
-        Security::ShadowTls {
+
+        _ => None,
+    };
+    let wrapper_password = match &outbound.wrapper {
+        Some(proxy_config::Wrapper::ShadowTls {
             ca_file: Some(_), ..
-        } => return true,
-        Security::ShadowTls { password, .. } => Some(password),
+        }) => return true,
+        Some(proxy_config::Wrapper::ShadowTls { password, .. }) => Some(password),
         _ => None,
     };
     let obfs_password = outbound
@@ -110,6 +114,7 @@ fn uses_local_resources(outbound: &Outbound) -> bool {
         outbound.password.as_ref(),
         outbound.encryption.as_ref(),
         public_key,
+        wrapper_password,
         obfs_password,
         mkcp_seed,
         outbound.snell.as_ref().map(|settings| &settings.psk),

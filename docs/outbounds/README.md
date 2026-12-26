@@ -34,6 +34,7 @@ routing:
 | `server` | 远端代理必填，填写域名或 IP。 |
 | `port` | 远端代理必填，填写整数端口。 |
 | `transport` | 可选。选择[传输方式](../transports/README.md)，默认 RAW (TCP)。使用内建传输的协议沿用其协议页说明。 |
+| `wrapper` | 可选。Shadowsocks 的[外层封装](../wrappers/README.md)。 |
 | `security` | 可选。示例使用 [TLS 出站](../security/tls.md#出站)，可用类型见[安全设置](../security/README.md)。 |
 | `multiplex` | 可选。为普通 [VLESS](vless.md#多路复用) 或 [VMess](vmess.md#多路复用) 出站开启 sing-mux。 |
 | `udp_over_tcp` | 可选。见 [SOCKS5](socks5.md#udp-over-tcp)、[VLESS](vless.md#udp-over-tcp)、[VMess](vmess.md#udp-over-tcp)、[Shadowsocks](shadowsocks.md#udp-over-tcp) 或 [NaïveProxy](naive.md#udp-over-tcp)。 |

@@ -121,7 +121,7 @@ QUIC 拥塞控制支持 `bbr`（默认）、`cubic` 和 `reno`。这里的 UDP �
 
 [Shadowsocks](../inbounds/shadowsocks.md) 支持经典 AEAD（`aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`）和 AEAD-2022 AES。经典 AEAD 使用订阅中的用户 UUID 作为密码，AEAD-2022 AES 使用节点密钥和用户密钥。两种模式都按用户统计流量，在同一端口监听 TCP 和 UDP。
 
-Shadowsocks 节点可下发 `obfs: http` 或 `obfs: tls` 启用 [simple-obfs](../inbounds/shadowsocks.md#simple-obfs)。未指定 `obfs` 时，也可通过 `network: http` 或 `network: tls` 选择模式。两处同时设置时必须一致。订阅也需要向客户端提供对应的插件模式。
+Shadowsocks 节点可下发 `obfs: http` 或 `obfs: tls` 启用 [simple-obfs](../wrappers/obfs.md)。未指定 `obfs` 时，也可通过 `network: http` 或 `network: tls` 选择模式。两处同时设置时必须一致。订阅也需要向客户端提供对应的插件模式。
 
 在 shuv2b 的 V2Node 节点编辑页，选择 Shadowsocks 的「HTTP伪装」，在传输设置中填写 `Host`，供客户端订阅使用。该页面目前只提供 TCP 和 HTTP 伪装。
 

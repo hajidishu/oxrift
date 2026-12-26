@@ -27,7 +27,6 @@ pub(super) struct ObfsStream {
     inner: Stream,
     reader: Reader,
     prefix: Bytes,
-    initial: Option<Vec<u8>>,
     header: [u8; 5],
     filled: usize,
     remaining: usize,
@@ -36,18 +35,11 @@ pub(super) struct ObfsStream {
 }
 
 impl ObfsStream {
-    pub(super) fn wrap(
-        inner: Stream,
-        reader: Reader,
-        first: FirstWrite,
-        prefix: Bytes,
-        aead2022: bool,
-    ) -> Stream {
+    pub(super) fn wrap(inner: Stream, reader: Reader, first: FirstWrite, prefix: Bytes) -> Stream {
         Box::new(Self {
             inner,
             reader,
             prefix,
-            initial: aead2022.then(Vec::new),
             header: [0; 5],
             filled: 0,
             remaining: 0,
@@ -103,23 +95,6 @@ impl AsyncRead for ObfsStream {
         if dst.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        if s.initial.is_some() {
-            let mut first = s.initial.take();
-            let result = crate::relay::read_initial(&mut first, dst, |buf| s.read_payload(cx, buf));
-            s.initial = first;
-            return result;
-        }
-        s.read_payload(cx, dst)
-    }
-}
-
-impl ObfsStream {
-    fn read_payload(
-        &mut self,
-        cx: &mut Context<'_>,
-        dst: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let s = self;
         match &mut s.reader {
             Reader::Http(head) => {
                 s.prefix = ready!(http::response(head, &mut s.inner, cx))?;

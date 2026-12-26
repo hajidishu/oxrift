@@ -6,8 +6,7 @@ use super::{
 use crate::{network::outbound::tcp_authority, transport::Incoming};
 use anyhow::{Context, Result, ensure};
 use aws_lc_rs::constant_time::verify_slices_are_equal;
-use proxy_config::Security;
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 use tokio::{io::AsyncWriteExt, net::TcpStream};
 
 pub(crate) struct Server {
@@ -17,25 +16,12 @@ pub(crate) struct Server {
 }
 
 impl Server {
-    pub(crate) fn from_security(security: &Security, base: &Path) -> Result<Option<Arc<Self>>> {
-        let Security::ShadowTls {
-            password,
-            handshake_server,
-            strict,
-            server_name,
-            ca_file,
-            ..
-        } = security
-        else {
-            return Ok(None);
-        };
-        ensure!(
-            server_name.is_none() && ca_file.is_none(),
-            "ShadowTLS server_name and ca_file apply to outbounds"
-        );
-        let target = handshake_server
-            .as_ref()
-            .context("ShadowTLS requires handshake_server")?;
+    pub(in crate::wrapper) fn new(
+        password: &proxy_config::SecretValue,
+        target: &str,
+        strict: bool,
+        base: &Path,
+    ) -> Result<Self> {
         let addr: http::uri::Authority = target
             .parse()
             .context("invalid ShadowTLS handshake_server")?;
@@ -45,11 +31,11 @@ impl Server {
                 && addr.port_u16().is_some_and(|p| p != 0),
             "ShadowTLS handshake_server requires host:port"
         );
-        Ok(Some(Arc::new(Self {
-            target: target.clone(),
+        Ok(Self {
+            target: target.to_owned(),
             secret: Secret::new(password, base)?,
-            strict: strict.unwrap_or(true),
-        })))
+            strict,
+        })
     }
 
     fn authenticated(&self, data: &[u8]) -> bool {

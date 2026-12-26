@@ -103,7 +103,15 @@ export default defineConfig({
           { text: 'TLS', link: '/security/tls' },
           { text: 'ACME 自动证书', link: '/security/acme' },
           { text: 'REALITY', link: '/security/reality' },
-          { text: 'ShadowTLS', link: '/security/shadowtls' },
+        ],
+      },
+      {
+        text: '外层封装',
+        collapsed: true,
+        items: [
+          { text: '封装设置', link: '/wrappers/README' },
+          { text: 'simple-obfs', link: '/wrappers/obfs' },
+          { text: 'ShadowTLS', link: '/wrappers/shadowtls' },
         ],
       },
       {

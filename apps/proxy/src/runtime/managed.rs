@@ -503,6 +503,21 @@ async fn apply(
     }
     if let Some(ingress) = &mut ingress {
         ingress.set_forwarding(node.forwarding.clone());
+        if let NodeProtocol::ShadowsocksAead {
+            obfs: Some(mode), ..
+        }
+        | NodeProtocol::Shadowsocks2022 {
+            obfs: Some(mode), ..
+        } = &node.protocol
+        {
+            ingress.set_wrapper(
+                &proxy_config::Wrapper::Obfs {
+                    mode: *mode,
+                    host: None,
+                },
+                std::path::Path::new("."),
+            )?;
+        }
     }
     let anytls = match &node.protocol {
         NodeProtocol::Anytls { padding_scheme } => Some(super::anytls::InboundConfig::managed(
@@ -550,14 +565,13 @@ async fn apply(
                 .map(Arc::new);
             (Protocol::Vless, None, encryption)
         }
-        NodeProtocol::ShadowsocksAead { cipher, obfs } => {
+        NodeProtocol::ShadowsocksAead { cipher, .. } => {
             let previous = running
                 .as_ref()
                 .and_then(|current| current.state.borrow().shadowsocks.clone());
             let cipher = cipher.clone();
             let users = users.clone();
             let overrides = accounts.password_overrides.clone();
-            let obfs = *obfs;
             let server = tokio::task::spawn_blocking(move || {
                 let credentials = users.active_specs().into_iter().map(|user| {
                     let password = overrides
@@ -570,7 +584,6 @@ async fn apply(
                     &cipher,
                     credentials,
                     previous.as_ref(),
-                    obfs,
                 )
             })
             .await??;
@@ -600,7 +613,7 @@ async fn apply(
                 cipher,
                 server_key.clone(),
                 Some(keys),
-                *obfs,
+                obfs.is_some(),
             )?;
             (Protocol::Shadowsocks, Some(server), None)
         }

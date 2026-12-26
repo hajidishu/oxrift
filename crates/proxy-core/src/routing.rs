@@ -722,16 +722,9 @@ impl RouteOutbound {
     }
 
     fn new(config: Outbound, base: &Path, resolver: NodeResolver) -> Result<Self> {
-        ensure!(
-            config.plugin.is_none() || config.protocol == Protocol::Shadowsocks,
-            "plugin requires Shadowsocks"
-        );
         proxy_config::validate_layers(&config.transport, &config.security)?;
-        if matches!(config.security, Security::ShadowTls { .. }) {
-            ensure!(
-                config.protocol == Protocol::Shadowsocks && config.plugin.is_none(),
-                "ShadowTLS requires Shadowsocks without a plugin"
-            );
+        if let Some(wrapper) = &config.wrapper {
+            wrapper.validate(config.protocol, &config.transport, &config.security)?;
         }
         ensure!(
             !matches!(config.protocol, Protocol::Naive | Protocol::Masque)
@@ -886,8 +879,8 @@ impl RouteOutbound {
             Protocol::Shadowsocks => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)
-                        && matches!(config.security, Security::None | Security::ShadowTls { .. }),
-                    "Shadowsocks requires raw TCP with optional ShadowTLS"
+                        && matches!(config.security, Security::None | Security::Tls { .. }),
+                    "Shadowsocks requires raw TCP with optional TLS"
                 );
                 let server = config.server.context("server is required")?;
                 let port = config.port.context("port is required")?;
@@ -903,8 +896,13 @@ impl RouteOutbound {
                         &cipher,
                         password,
                         resolver,
-                        config.plugin,
-                        crate::security::shadowtls::Client::from_security(&config.security, base)?,
+                        crate::transport::TcpLayers::new(
+                            config.wrapper,
+                            &config.security,
+                            &server,
+                            port,
+                            base,
+                        )?,
                     )?),
                     uot,
                 ))

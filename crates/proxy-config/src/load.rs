@@ -152,14 +152,13 @@ pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {
 impl ProxyConfig {
     fn validate(&self) -> Result<()> {
         for (name, inbound) in &self.inbounds {
-            if let Some(crate::ShadowsocksPlugin::Obfs { host, .. }) = &inbound.plugin {
+            if let Some(wrapper) = &inbound.wrapper {
+                wrapper
+                    .validate(inbound.protocol, &inbound.transport, &inbound.security)
+                    .with_context(|| format!("inbounds.{name}.wrapper"))?;
                 ensure!(
-                    inbound.protocol == crate::Protocol::Shadowsocks,
-                    "inbounds.{name}.plugin requires Shadowsocks"
-                );
-                ensure!(
-                    host.is_none(),
-                    "inbounds.{name}.plugin.host applies only to outbounds"
+                    !matches!(wrapper, crate::Wrapper::Obfs { host: Some(_), .. }),
+                    "inbounds.{name}.wrapper.host applies only to outbounds"
                 );
             }
             ensure!(
@@ -197,12 +196,6 @@ impl ProxyConfig {
                 _ => bail!(
                     "inbounds.{name} requires listen and only TUN inbounds accept tun settings"
                 ),
-            }
-            if matches!(inbound.security, Security::ShadowTls { .. }) {
-                ensure!(
-                    inbound.protocol == crate::Protocol::Shadowsocks && inbound.plugin.is_none(),
-                    "inbounds.{name}: ShadowTLS requires Shadowsocks without a plugin"
-                );
             }
             validate_inbound_layers(&inbound.transport, &inbound.security)
                 .with_context(|| format!("inbounds.{name}"))?;
@@ -267,6 +260,32 @@ fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     yaml_serde::from_str(&text).with_context(|| format!("parse {}", path.display()))
 }
 
+impl crate::Wrapper {
+    pub fn validate(
+        &self,
+        protocol: crate::Protocol,
+        transport: &Transport,
+        security: &Security,
+    ) -> Result<()> {
+        ensure!(
+            protocol == crate::Protocol::Shadowsocks,
+            "wrapper requires Shadowsocks"
+        );
+        ensure!(
+            matches!(transport, Transport::Raw),
+            "wrapper requires raw TCP"
+        );
+        ensure!(
+            !matches!(security, Security::Reality { .. }),
+            "wrapper cannot be combined with REALITY"
+        );
+        if let Self::ShadowTls { version, .. } = self {
+            ensure!(*version == 3, "only ShadowTLS version 3 is supported");
+        }
+        Ok(())
+    }
+}
+
 pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()> {
     ensure!(
         !matches!(
@@ -279,13 +298,6 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
         ),
         "security.ca_file and security.pinned_peer_cert_sha256 cannot be combined"
     );
-    if let Security::ShadowTls { version, .. } = security {
-        ensure!(*version == 3, "only ShadowTLS version 3 is supported");
-        ensure!(
-            matches!(transport, Transport::Raw),
-            "ShadowTLS requires raw TCP"
-        );
-    }
     if security.fingerprint() == Fingerprint::RandomizedNoAlpn {
         ensure!(
             !transport.uses_h2()

@@ -382,8 +382,8 @@ fn prepare_node(
         Protocol::Shadowsocks => {
             ensure!(
                 matches!(spec.transport, Transport::Raw)
-                    && matches!(spec.security, Security::None | Security::ShadowTls { .. }),
-                "Shadowsocks requires raw TCP with optional ShadowTLS"
+                    && matches!(spec.security, Security::None | Security::Tls { .. }),
+                "Shadowsocks requires raw TCP with optional TLS"
             );
             let cipher = spec
                 .cipher
@@ -434,9 +434,7 @@ fn prepare_node(
                 cipher,
                 password,
                 (!keys.is_empty()).then_some(keys),
-                spec.plugin
-                    .as_ref()
-                    .map(|proxy_config::ShadowsocksPlugin::Obfs { mode, .. }| *mode),
+                spec.wrapper.is_some() || !matches!(spec.security, Security::None),
             )?);
         }
         _ => anyhow::bail!("unsupported inbound protocol"),
@@ -487,6 +485,9 @@ fn prepare_node(
         }
     } else if quic.is_none() && (quic_transport.is_none() || xhttp_h3) {
         let mut ingress = Ingress::with_certificate(spec.transport, &spec.security, base, live)?;
+        if let Some(wrapper) = &spec.wrapper {
+            ingress.set_wrapper(wrapper, base)?;
+        }
         if vision && vless_encryption.is_none() {
             ingress.enable_vision()?;
         }

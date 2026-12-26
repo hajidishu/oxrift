@@ -5,7 +5,7 @@ mod tls;
 use crate::Stream;
 use anyhow::{Result, ensure};
 use bytes::Bytes;
-use proxy_config::{ObfsMode, ShadowsocksPlugin};
+use proxy_config::ObfsMode;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::{io, net::Ipv6Addr, sync::Arc};
 use stream::{FirstWrite, ObfsStream, Reader};
@@ -18,14 +18,18 @@ fn random<const N: usize>() -> io::Result<[u8; N]> {
     Ok(bytes)
 }
 
-pub(super) struct Client {
+pub(crate) struct Client {
     mode: ObfsMode,
     host: Arc<str>,
 }
 
 impl Client {
-    pub(super) fn new(plugin: ShadowsocksPlugin, server: &str, port: u16) -> Result<Self> {
-        let ShadowsocksPlugin::Obfs { mode, host } = plugin;
+    pub(super) fn new(
+        mode: ObfsMode,
+        host: Option<String>,
+        server: &str,
+        port: u16,
+    ) -> Result<Self> {
         let mut host = host.unwrap_or_else(|| server.to_owned());
         let ipv6 = host.parse::<Ipv6Addr>().is_ok();
         ensure!(
@@ -35,7 +39,7 @@ impl Client {
                     || host
                         .bytes()
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))),
-            "invalid Shadowsocks plugin.host"
+            "invalid wrapper.host"
         );
         if mode == ObfsMode::Http {
             if ipv6 {
@@ -50,7 +54,7 @@ impl Client {
             host: host.into(),
         })
     }
-    pub(super) fn wrap(&self, socket: tokio::net::TcpStream, aead2022: bool) -> Stream {
+    pub(super) fn wrap(&self, socket: tokio::net::TcpStream) -> Stream {
         let (reader, writer) = match self.mode {
             ObfsMode::Http => (
                 Reader::Http(Default::default()),
@@ -61,11 +65,11 @@ impl Client {
                 FirstWrite::TlsRequest(self.host.clone()),
             ),
         };
-        ObfsStream::wrap(Box::new(socket), reader, writer, Bytes::new(), aead2022)
+        ObfsStream::wrap(Box::new(socket), reader, writer, Bytes::new())
     }
 }
 
-pub(super) async fn accept(mut stream: Stream, mode: ObfsMode, aead2022: bool) -> Result<Stream> {
+pub(super) async fn accept(mut stream: Stream, mode: ObfsMode) -> Result<Stream> {
     let (reader, writer, prefix) = match mode {
         ObfsMode::Http => {
             let (response, prefix) = http::accept(&mut stream).await?;
@@ -76,5 +80,5 @@ pub(super) async fn accept(mut stream: Stream, mode: ObfsMode, aead2022: bool) -
             (Reader::Records, FirstWrite::TlsResponse(session), prefix)
         }
     };
-    Ok(ObfsStream::wrap(stream, reader, writer, prefix, aead2022))
+    Ok(ObfsStream::wrap(stream, reader, writer, prefix))
 }

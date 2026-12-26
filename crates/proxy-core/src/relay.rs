@@ -246,45 +246,6 @@ pub async fn relay_streams(
     relay(inbound, outbound, budget, idle, rate, count).await
 }
 
-// shadowsocks-rust requests the complete authenticated AEAD-2022 header in
-// one read. A framing layer may split that header across multiple records.
-pub(crate) fn read_initial(
-    initial: &mut Option<Vec<u8>>,
-    dst: &mut ReadBuf<'_>,
-    mut read: impl FnMut(&mut ReadBuf<'_>) -> Poll<io::Result<()>>,
-) -> Poll<io::Result<()>> {
-    let mut prefix = initial.take().unwrap_or_default();
-    // Two 32-byte salts and the 27-byte authenticated header at most.
-    let size = dst.remaining();
-    if size > 91 || prefix.len() > size {
-        return Poll::Ready(Err(io::ErrorKind::InvalidInput.into()));
-    }
-    let mut bytes = [0; 91];
-    bytes[..prefix.len()].copy_from_slice(&prefix);
-    let mut header = ReadBuf::new(&mut bytes[..size]);
-    header.advance(prefix.len());
-    while header.remaining() > 0 {
-        let before = header.filled().len();
-        match read(&mut header) {
-            Poll::Pending => {
-                prefix.extend_from_slice(&header.filled()[prefix.len()..]);
-                *initial = Some(prefix);
-                return Poll::Pending;
-            }
-            Poll::Ready(result) => result?,
-        }
-        if header.filled().len() == before {
-            return if before == 0 {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()))
-            };
-        }
-    }
-    dst.put_slice(header.filled());
-    Poll::Ready(Ok(()))
-}
-
 pub fn with_prefix(stream: Stream, prefix: Bytes) -> Stream {
     if prefix.is_empty() {
         stream

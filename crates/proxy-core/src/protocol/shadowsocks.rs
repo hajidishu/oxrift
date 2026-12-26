@@ -1,5 +1,5 @@
 mod classic;
-mod obfs;
+mod initial;
 mod server_udp;
 mod udp_socket;
 
@@ -42,7 +42,7 @@ use crate::{
 pub struct Server {
     context: SharedContext,
     authentication: Authentication,
-    obfs: Option<proxy_config::ObfsMode>,
+    framed: bool,
 }
 
 #[derive(Clone)]
@@ -71,8 +71,7 @@ impl NativeServer {
 
 pub struct Client {
     resolver: NodeResolver,
-    plugin: Option<obfs::Client>,
-    shadow: Option<crate::security::shadowtls::Client>,
+    layers: Option<Box<crate::transport::TcpLayers>>,
     context: SharedContext,
     config: ServerConfig,
 }
@@ -115,7 +114,7 @@ impl Server {
         cipher: &str,
         password: String,
         user_keys: Option<Vec<(Uuid, String)>>,
-        obfs: Option<proxy_config::ObfsMode>,
+        framed: bool,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         let mut config = ServerConfig::new(listen, password, method)
@@ -151,7 +150,7 @@ impl Server {
         };
         Ok(Self {
             context: Context::new_shared(ServerType::Server),
-            obfs,
+            framed,
             authentication: Authentication::Native(Arc::new(NativeServer { config, users })),
         })
     }
@@ -160,7 +159,6 @@ impl Server {
         cipher: &str,
         users: impl IntoIterator<Item = (Uuid, String)>,
         previous: Option<&Self>,
-        obfs: Option<proxy_config::ObfsMode>,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         let accounts = classic::Accounts::new(method, users)?;
@@ -173,7 +171,7 @@ impl Server {
         });
         Ok(Self {
             context,
-            obfs,
+            framed: false,
             authentication: Authentication::Classic(Arc::new(accounts)),
         })
     }
@@ -183,13 +181,6 @@ impl Server {
         stream: Stream,
         source: IpAddr,
     ) -> Result<(Stream, Destination, Option<Uuid>)> {
-        let stream = match self.obfs {
-            Some(mode) => {
-                let aead2022 = matches!(&self.authentication, Authentication::Native(s) if s.config.method().is_aead_2022());
-                obfs::accept(stream, mode, aead2022).await?
-            }
-            None => stream,
-        };
         match &self.authentication {
             Authentication::Classic(accounts) => {
                 let (stream, address, user) = accounts
@@ -198,10 +189,11 @@ impl Server {
                 Ok((stream, from_address(address), Some(user)))
             }
             Authentication::Native(server) => {
-                let mut stream = stream;
-                if server.config.method().is_aead_2022() {
-                    coalesce_shadow_header(&mut stream);
-                }
+                let stream = if self.framed && server.config.method().is_aead_2022() {
+                    initial::wrap(stream)
+                } else {
+                    stream
+                };
                 let mut stream = ProxyServerStream::from_stream_with_user_manager(
                     self.context.clone(),
                     stream,
@@ -217,14 +209,6 @@ impl Server {
     }
 }
 
-fn coalesce_shadow_header(stream: &mut Stream) {
-    if let Some(tunnel) = (&mut **stream as &mut dyn std::any::Any)
-        .downcast_mut::<crate::security::shadowtls::Tunnel>()
-    {
-        tunnel.coalesce_first_read();
-    }
-}
-
 impl Client {
     pub(crate) fn new(
         server: &str,
@@ -232,8 +216,7 @@ impl Client {
         cipher: &str,
         password: String,
         resolver: NodeResolver,
-        plugin: Option<proxy_config::ShadowsocksPlugin>,
-        shadow: Option<crate::security::shadowtls::Client>,
+        layers: Option<Box<crate::transport::TcpLayers>>,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         ensure!(
@@ -248,10 +231,7 @@ impl Client {
             .map_err(|_| anyhow::anyhow!("invalid Shadowsocks client credentials"))?;
         Ok(Self {
             resolver,
-            shadow,
-            plugin: plugin
-                .map(|plugin| obfs::Client::new(plugin, server, port))
-                .transpose()?,
+            layers,
             context: Context::new_shared(ServerType::Local),
             config,
         })
@@ -265,11 +245,10 @@ impl Client {
         socket.set_nodelay(true)?;
         let address = to_address(target);
         let aead2022 = self.config.method().is_aead_2022();
-        if aead2022 || self.plugin.is_some() || self.shadow.is_some() {
-            let stream: Stream = match (&self.plugin, &self.shadow) {
-                (Some(plugin), _) => plugin.wrap(socket, aead2022),
-                (None, Some(shadow)) => Box::pin(shadow.connect(socket)).await?,
-                _ => Box::new(socket),
+        if aead2022 || self.layers.is_some() {
+            let stream: Stream = match &self.layers {
+                Some(layers) => Box::pin(layers.connect(socket)).await?,
+                None => Box::new(socket),
             };
             if aead2022 {
                 return self.start_2022(stream, address).await;
@@ -281,10 +260,12 @@ impl Client {
 
     async fn start_2022(&self, mut socket: Stream, address: Address) -> Result<Stream> {
         use std::{any::Any, io::Cursor};
-        coalesce_shadow_header(&mut socket);
+        if self.layers.is_some() {
+            socket = initial::wrap(socket);
+        }
         // With no application data SIP022 requires non-empty padding. The
         // library can choose zero. Stage only the first write so that an
-        // invalid request never reaches the network, even with a plugin.
+        // invalid request never reaches the network, even with a wrapper.
         let method = self.config.method();
         let unpadded = method.salt_len()
             + 16 * self.config.identity_keys().len()

@@ -23,10 +23,11 @@ use tokio_util::sync::CancellationToken;
 
 pub use crate::security::init_crypto;
 use crate::security::{
-    reality, shadowtls,
+    reality,
     switchable::{RecordSocket, Switchable},
     tls,
 };
+use crate::wrapper;
 pub use forwarding::Forwarding;
 
 pub trait ProxyIo: AsyncRead + AsyncWrite + Unpin + Send + Any {}
@@ -39,7 +40,7 @@ pub struct Ingress {
     transport: Transport,
     tls: Option<tokio_rustls::TlsAcceptor>,
     reality: Option<reality::RealityServer>,
-    shadow: Option<Arc<shadowtls::Server>>,
+    wrapper: Option<wrapper::Server>,
     xhttp: Option<Arc<xhttp::Server>>,
     mkcp: Option<Arc<mkcp::Config>>,
     switchable: bool,
@@ -70,10 +71,7 @@ impl Ingress {
     ) -> Result<Self> {
         proxy_config::validate_inbound_layers(&transport, security)?;
         let mkcp = mkcp_config(&transport, base)?;
-        let shadow = shadowtls::Server::from_security(security, base)?;
-        let (tls, reality) = if shadow.is_some() {
-            (None, None)
-        } else if matches!(security, Security::Reality { .. }) {
+        let (tls, reality) = if matches!(security, Security::Reality { .. }) {
             (
                 None,
                 Some(reality::RealityServer::new(security, &transport, base)?),
@@ -86,7 +84,7 @@ impl Ingress {
             mkcp,
             transport,
             tls,
-            shadow,
+            wrapper: None,
             reality,
             forwarding: Forwarding::default(),
             switchable: false,
@@ -118,7 +116,7 @@ impl Ingress {
             mkcp: mkcp_config(&transport, Path::new("."))?,
             transport,
             tls: Some(tls),
-            shadow: None,
+            wrapper: None,
             reality: None,
             forwarding: Forwarding::default(),
             switchable: false,
@@ -144,7 +142,7 @@ impl Ingress {
             mkcp: None,
             transport,
             tls: None,
-            shadow: None,
+            wrapper: None,
             reality,
             forwarding: Forwarding::default(),
             switchable: false,
@@ -199,6 +197,15 @@ impl Ingress {
             .map(|server| xhttp::serve_h3(connection, server.clone()))
     }
 
+    pub fn set_wrapper(&mut self, settings: &proxy_config::Wrapper, base: &Path) -> Result<()> {
+        ensure!(
+            matches!(self.transport, Transport::Raw) && self.reality.is_none(),
+            "wrapper requires raw TCP without REALITY"
+        );
+        self.wrapper = Some(wrapper::Server::new(settings, base)?);
+        Ok(())
+    }
+
     pub fn set_forwarding(&mut self, forwarding: Forwarding) {
         self.forwarding = forwarding;
     }
@@ -228,9 +235,17 @@ impl Ingress {
         if self.forwarding.xver != 0 && destination.is_none() {
             destination = Some(socket.local_addr()?);
         }
-        if let Some(server) = &self.shadow {
-            // Keep ShadowTLS handshake buffers out of other listeners' futures.
-            return Box::pin(server.accept(socket)).await;
+        if let Some(wrapper) = &self.wrapper {
+            // A handshake fallback must never enter the inner TLS or proxy layer.
+            let stream = match Box::pin(wrapper.accept(socket)).await? {
+                Incoming::One(stream) => stream,
+                fallback => return Ok(fallback),
+            };
+            return Ok(Incoming::One(if let Some(tls) = &self.tls {
+                Box::new(Box::pin(tls.accept(stream)).await?)
+            } else {
+                stream
+            }));
         }
         let stream: Stream = if let Some(reality) = &self.reality {
             match reality.accept(socket, self.switchable).await? {
@@ -305,6 +320,43 @@ fn xhttp_server(transport: &Transport) -> Result<Option<Arc<xhttp::Server>>> {
     };
     settings.validate()?;
     Ok(Some(Arc::new(xhttp::Server::new(settings.clone()))))
+}
+
+pub(crate) struct TcpLayers {
+    wrapper: Option<wrapper::Client>,
+    tls: Option<(tls::Connector, rustls::pki_types::ServerName<'static>)>,
+}
+
+impl TcpLayers {
+    pub(crate) fn new(
+        settings: Option<proxy_config::Wrapper>,
+        security: &Security,
+        server: &str,
+        port: u16,
+        base: &Path,
+    ) -> Result<Option<Box<Self>>> {
+        let wrapper = settings
+            .map(|s| wrapper::Client::new(s, server, port, base))
+            .transpose()?;
+        let (connector, name) = tls::connector(security, &Transport::Raw, server, base)?;
+        let tls = match (connector, name) {
+            (Some(connector), Some(name)) => Some((connector, name)),
+            (None, None) if matches!(security, Security::None) => None,
+            _ => bail!("incomplete TLS configuration"),
+        };
+        Ok((wrapper.is_some() || tls.is_some()).then(|| Box::new(Self { wrapper, tls })))
+    }
+
+    pub(crate) async fn connect(&self, socket: TcpStream) -> Result<Stream> {
+        let stream = match &self.wrapper {
+            Some(wrapper) => wrapper.connect(socket).await?,
+            None => Box::new(socket) as Stream,
+        };
+        match &self.tls {
+            Some((connector, name)) => connector.connect(name.clone(), stream).await,
+            None => Ok(stream),
+        }
+    }
 }
 
 #[derive(Clone)]

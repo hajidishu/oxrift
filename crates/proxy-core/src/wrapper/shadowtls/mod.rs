@@ -5,7 +5,6 @@ mod stream;
 
 pub(crate) use client::Client;
 pub(crate) use server::Server;
-pub(crate) use stream::Tunnel;
 
 use anyhow::{Result, ensure};
 use aws_lc_rs::constant_time::verify_slices_are_equal;
