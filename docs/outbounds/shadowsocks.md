@@ -8,6 +8,12 @@ outbounds:
     port: 8388
     cipher: chacha20-ietf-poly1305
     password: "replace-with-your-shadowsocks-password"
+    # security:  # 与 plugin 二选一
+    #   type: shadowtls
+    #   version: 3
+    #   password: "replace-with-shadowtls-password"
+    #   server_name: "www.example.com"
+    #   ca_file: "./certs/ca.pem"  # 可选
     # plugin: { type: obfs, mode: http, host: www.example.com }  # 对端启用时取消注释
     udp_over_tcp: false  # 对端支持时可开启
     # udp_over_tcp: { version: 1 }  # 要求 v1 时替换上一行
@@ -15,6 +21,7 @@ outbounds:
 
 | 字段 | 说明 |
 | --- | --- |
+| `security` | 可选。使用 [ShadowTLS v3](../security/shadowtls.md#出站) 时省略 `plugin`。 |
 | `plugin` | 可选，默认关闭。见 [simple-obfs](#simple-obfs)。 |
 | `udp_over_tcp` | 可选，见 [UDP over TCP](#udp-over-tcp)。 |
 | `cipher` | 必填。填写与服务端一致的算法，可使用经典 AEAD、AEAD-2022 AES 或 `2022-blake3-chacha20-poly1305`，见 [Shadowsocks 入站](../inbounds/shadowsocks.md)。 |

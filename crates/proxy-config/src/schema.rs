@@ -447,6 +447,16 @@ pub enum Security {
         alpn: Vec<String>,
         fingerprint: Option<Fingerprint>,
     },
+    #[serde(rename = "shadowtls")]
+    ShadowTls {
+        #[serde(default = "shadowtls_version")]
+        version: u8,
+        password: SecretValue,
+        handshake_server: Option<String>,
+        strict: Option<bool>,
+        server_name: Option<String>,
+        ca_file: Option<PathBuf>,
+    },
     Reality {
         target: Option<String>,
         #[serde(default)]
@@ -461,6 +471,10 @@ pub enum Security {
     },
 }
 
+fn shadowtls_version() -> u8 {
+    3
+}
+
 impl Security {
     pub fn acme(&self) -> Option<&crate::AcmeRequest> {
         match self {
@@ -471,7 +485,7 @@ impl Security {
 
     pub fn fingerprint(&self) -> Fingerprint {
         match self {
-            Self::None => Fingerprint::Rustls,
+            Self::None | Self::ShadowTls { .. } => Fingerprint::Rustls,
             Self::Tls { fingerprint, .. } | Self::Reality { fingerprint, .. } => {
                 fingerprint.unwrap_or_default()
             }

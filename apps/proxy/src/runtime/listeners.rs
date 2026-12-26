@@ -272,7 +272,7 @@ async fn serve_tcp(
                                 Ok(Ok(Incoming::Fallback(mut stream, target, reason, header))) => {
                                     drop(handshake);
                                     let _carrier = carrier;
-                                    log::debug!("REALITY fallback from {peer}: {reason:#}");
+                                    log::debug!("TLS fallback from {peer}: {reason:#}");
                                     if let Ok(Ok(mut remote)) = timeout(shared.connect, proxy_core::network::outbound::tcp_authority(&target)).await {
                                         if !header.is_empty() && !matches!(timeout(shared.handshake, remote.write_all(&header)).await, Ok(Ok(()))) {
                                             return;

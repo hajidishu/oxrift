@@ -727,6 +727,12 @@ impl RouteOutbound {
             "plugin requires Shadowsocks"
         );
         proxy_config::validate_layers(&config.transport, &config.security)?;
+        if matches!(config.security, Security::ShadowTls { .. }) {
+            ensure!(
+                config.protocol == Protocol::Shadowsocks && config.plugin.is_none(),
+                "ShadowTLS requires Shadowsocks without a plugin"
+            );
+        }
         ensure!(
             !matches!(config.protocol, Protocol::Naive | Protocol::Masque)
                 || config.security.fingerprint() != proxy_config::Fingerprint::RandomizedNoAlpn,
@@ -880,8 +886,8 @@ impl RouteOutbound {
             Protocol::Shadowsocks => {
                 ensure!(
                     matches!(config.transport, Transport::Raw)
-                        && matches!(config.security, Security::None),
-                    "Shadowsocks uses its native transport and encryption"
+                        && matches!(config.security, Security::None | Security::ShadowTls { .. }),
+                    "Shadowsocks requires raw TCP with optional ShadowTLS"
                 );
                 let server = config.server.context("server is required")?;
                 let port = config.port.context("port is required")?;
@@ -898,6 +904,7 @@ impl RouteOutbound {
                         password,
                         resolver,
                         config.plugin,
+                        crate::security::shadowtls::Client::from_security(&config.security, base)?,
                     )?),
                     uot,
                 ))

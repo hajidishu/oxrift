@@ -90,6 +90,10 @@ fn uses_local_resources(outbound: &Outbound) -> bool {
             ..
         } => return true,
         Security::Reality { public_key, .. } => public_key.as_ref(),
+        Security::ShadowTls {
+            ca_file: Some(_), ..
+        } => return true,
+        Security::ShadowTls { password, .. } => Some(password),
         _ => None,
     };
     let obfs_password = outbound

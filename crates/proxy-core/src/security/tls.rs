@@ -113,7 +113,7 @@ pub(crate) fn acceptor(
 ) -> Result<Option<TlsAcceptor>> {
     match security {
         Security::None => Ok(None),
-        Security::Reality { .. } => bail!("REALITY is not implemented"),
+        Security::Reality { .. } | Security::ShadowTls { .. } => bail!("expected standard TLS"),
         Security::Tls {
             certificate_file,
             private_key,
@@ -240,7 +240,7 @@ pub(crate) fn connector(
 ) -> Result<(Option<Connector>, Option<ServerName<'static>>)> {
     match security {
         Security::None => Ok((None, None)),
-        Security::Reality { .. } => bail!("REALITY is not implemented"),
+        Security::Reality { .. } | Security::ShadowTls { .. } => bail!("expected standard TLS"),
         Security::Tls {
             server_name,
             ca_file,

@@ -10,6 +10,12 @@ inbounds:
     cipher: 2022-blake3-aes-128-gcm
     server_key: "AAECAwQFBgcICQoLDA0ODw=="  # 替换为生成的 Base64 服务端密钥
     user_set: ss_users  # AES 多用户时引用下方集合，单用户可省略
+    # security:  # 与 plugin 二选一
+    #   type: shadowtls
+    #   version: 3
+    #   password: "replace-with-shadowtls-password"
+    #   handshake_server: "www.example.com:443"
+    #   strict: true
     # plugin: { type: obfs, mode: http }  # 对端启用 simple-obfs 时取消注释
     udp_over_tcp: false
     # 经典 AEAD 改用下面两项，并移除 server_key 和 user_set
@@ -29,6 +35,7 @@ user_sets:
 | --- | --- |
 | `protocol` | 填 `shadowsocks`。 |
 | `listen` | 必填，在相同地址和端口监听 TCP 和 UDP。 |
+| `security` | 可选。使用 [ShadowTLS v3](../security/shadowtls.md#入站) 时省略 `plugin`。 |
 | `plugin` | 可选，默认关闭。见 [simple-obfs](#simple-obfs)。 |
 | `udp_over_tcp` | 可选，默认关闭。见 [UDP over TCP](#udp-over-tcp)。 |
 | `cipher` | 经典 AEAD 支持 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`。AEAD-2022 支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm`、`2022-blake3-chacha20-poly1305`。 |

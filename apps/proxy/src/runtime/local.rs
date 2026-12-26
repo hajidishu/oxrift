@@ -381,8 +381,9 @@ fn prepare_node(
         }
         Protocol::Shadowsocks => {
             ensure!(
-                matches!(spec.transport, Transport::Raw) && matches!(spec.security, Security::None),
-                "Shadowsocks uses its native transport and encryption"
+                matches!(spec.transport, Transport::Raw)
+                    && matches!(spec.security, Security::None | Security::ShadowTls { .. }),
+                "Shadowsocks requires raw TCP with optional ShadowTLS"
             );
             let cipher = spec
                 .cipher

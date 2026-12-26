@@ -72,6 +72,7 @@ impl NativeServer {
 pub struct Client {
     resolver: NodeResolver,
     plugin: Option<obfs::Client>,
+    shadow: Option<crate::security::shadowtls::Client>,
     context: SharedContext,
     config: ServerConfig,
 }
@@ -197,6 +198,10 @@ impl Server {
                 Ok((stream, from_address(address), Some(user)))
             }
             Authentication::Native(server) => {
+                let mut stream = stream;
+                if server.config.method().is_aead_2022() {
+                    coalesce_shadow_header(&mut stream);
+                }
                 let mut stream = ProxyServerStream::from_stream_with_user_manager(
                     self.context.clone(),
                     stream,
@@ -212,6 +217,14 @@ impl Server {
     }
 }
 
+fn coalesce_shadow_header(stream: &mut Stream) {
+    if let Some(tunnel) = (&mut **stream as &mut dyn std::any::Any)
+        .downcast_mut::<crate::security::shadowtls::Tunnel>()
+    {
+        tunnel.coalesce_first_read();
+    }
+}
+
 impl Client {
     pub(crate) fn new(
         server: &str,
@@ -220,6 +233,7 @@ impl Client {
         password: String,
         resolver: NodeResolver,
         plugin: Option<proxy_config::ShadowsocksPlugin>,
+        shadow: Option<crate::security::shadowtls::Client>,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         ensure!(
@@ -234,6 +248,7 @@ impl Client {
             .map_err(|_| anyhow::anyhow!("invalid Shadowsocks client credentials"))?;
         Ok(Self {
             resolver,
+            shadow,
             plugin: plugin
                 .map(|plugin| obfs::Client::new(plugin, server, port))
                 .transpose()?,
@@ -250,10 +265,11 @@ impl Client {
         socket.set_nodelay(true)?;
         let address = to_address(target);
         let aead2022 = self.config.method().is_aead_2022();
-        if aead2022 || self.plugin.is_some() {
-            let stream: Stream = match &self.plugin {
-                Some(plugin) => plugin.wrap(socket, aead2022),
-                None => Box::new(socket),
+        if aead2022 || self.plugin.is_some() || self.shadow.is_some() {
+            let stream: Stream = match (&self.plugin, &self.shadow) {
+                (Some(plugin), _) => plugin.wrap(socket, aead2022),
+                (None, Some(shadow)) => Box::pin(shadow.connect(socket)).await?,
+                _ => Box::new(socket),
             };
             if aead2022 {
                 return self.start_2022(stream, address).await;
@@ -265,6 +281,7 @@ impl Client {
 
     async fn start_2022(&self, mut socket: Stream, address: Address) -> Result<Stream> {
         use std::{any::Any, io::Cursor};
+        coalesce_shadow_header(&mut socket);
         // With no application data SIP022 requires non-empty padding. The
         // library can choose zero. Stage only the first write so that an
         // invalid request never reaches the network, even with a plugin.

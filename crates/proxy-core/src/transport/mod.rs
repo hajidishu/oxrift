@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use crate::security::init_crypto;
 use crate::security::{
-    reality,
+    reality, shadowtls,
     switchable::{RecordSocket, Switchable},
     tls,
 };
@@ -39,6 +39,7 @@ pub struct Ingress {
     transport: Transport,
     tls: Option<tokio_rustls::TlsAcceptor>,
     reality: Option<reality::RealityServer>,
+    shadow: Option<Arc<shadowtls::Server>>,
     xhttp: Option<Arc<xhttp::Server>>,
     mkcp: Option<Arc<mkcp::Config>>,
     switchable: bool,
@@ -69,7 +70,10 @@ impl Ingress {
     ) -> Result<Self> {
         proxy_config::validate_inbound_layers(&transport, security)?;
         let mkcp = mkcp_config(&transport, base)?;
-        let (tls, reality) = if matches!(security, Security::Reality { .. }) {
+        let shadow = shadowtls::Server::from_security(security, base)?;
+        let (tls, reality) = if shadow.is_some() {
+            (None, None)
+        } else if matches!(security, Security::Reality { .. }) {
             (
                 None,
                 Some(reality::RealityServer::new(security, &transport, base)?),
@@ -82,6 +86,7 @@ impl Ingress {
             mkcp,
             transport,
             tls,
+            shadow,
             reality,
             forwarding: Forwarding::default(),
             switchable: false,
@@ -113,6 +118,7 @@ impl Ingress {
             mkcp: mkcp_config(&transport, Path::new("."))?,
             transport,
             tls: Some(tls),
+            shadow: None,
             reality: None,
             forwarding: Forwarding::default(),
             switchable: false,
@@ -138,6 +144,7 @@ impl Ingress {
             mkcp: None,
             transport,
             tls: None,
+            shadow: None,
             reality,
             forwarding: Forwarding::default(),
             switchable: false,
@@ -220,6 +227,10 @@ impl Ingress {
         }
         if self.forwarding.xver != 0 && destination.is_none() {
             destination = Some(socket.local_addr()?);
+        }
+        if let Some(server) = &self.shadow {
+            // Keep ShadowTLS handshake buffers out of other listeners' futures.
+            return Box::pin(server.accept(socket)).await;
         }
         let stream: Stream = if let Some(reality) = &self.reality {
             match reality.accept(socket, self.switchable).await? {

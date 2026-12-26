@@ -55,7 +55,7 @@ impl Client {
             Security::Tls { server_name, .. } | Security::Reality { server_name, .. } => {
                 server_name.clone()
             }
-            Security::None => None,
+            Security::None | Security::ShadowTls { .. } => None,
         };
         let io = match settings.http_version {
             HttpVersion::H1 => Http::H1(http::Client::new(tcp)),
