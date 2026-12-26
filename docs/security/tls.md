@@ -55,4 +55,4 @@ NaïveProxy 出站使用 `chrome` 时，H2 可回退到 HTTP/1.1，H3 使用 Na�
 
 使用浏览器指纹时，RAW 和 mKCP 出站默认提供 `h2` 和 `http/1.1`，可用 `alpn` 自定义。QUIC 和 XHTTP 的 HTTP/3 模式使用各自的握手配置。
 
-`firefox` 使用完整 TLS 握手。HTTP 传输仍可复用已建立的连接。
+`firefox` 在流式 TLS 1.3 中支持会话恢复。首次连接会声明支持 PSK-DHE，收到服务端签发的会话票据后，同一出站的后续连接可尝试恢复。没有可用票据或服务端拒绝恢复时，仍可完整握手。Firefox 的 TLS 1.2 连接仅允许通过会话 ID 恢复。REALITY 每次连接都执行完整握手。

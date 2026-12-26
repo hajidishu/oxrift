@@ -7,7 +7,7 @@ use shaped_tls::{
     client::{
         ClientHelloContext, ClientHelloCustomizer, ClientHelloExactExtension,
         ClientHelloForcedExtensions, ClientHelloGreaseExtension, ClientHelloGreasePlan,
-        ClientHelloPlan, ClientHelloRawExtension, Resumption,
+        ClientHelloPlan, ClientHelloRawExtension, Resumption, Tls12Resumption,
     },
     compress::{BROTLI_DECOMPRESSOR, CertDecompressor, DecompressionFailed, ZLIB_DECOMPRESSOR},
 };
@@ -57,8 +57,9 @@ pub(super) fn configure(config: &mut ClientConfig, fingerprint: Fingerprint) {
         Fingerprint::Rustls => Vec::new(),
         Fingerprint::Chrome => vec![BROTLI_DECOMPRESSOR],
         Fingerprint::Firefox => {
-            // The Firefox 148 template does not offer PSK key exchange modes.
-            config.resumption = Resumption::disabled();
+            // Keep TLS 1.2 tickets out of this profile. TLS 1.3 uses PSK-DHE.
+            config.resumption =
+                Resumption::in_memory_sessions(1).tls12_resumption(Tls12Resumption::SessionIdOnly);
             vec![ZLIB_DECOMPRESSOR, BROTLI_DECOMPRESSOR, &ZstdCertificate]
         }
     };
@@ -228,6 +229,7 @@ fn firefox() -> Result<ClientHelloPlan, Error> {
         STATUS_REQUEST,
         DELEGATED_CREDENTIALS,
         SCT,
+        PSK_MODES,
         KEY_SHARE,
         SUPPORTED_VERSIONS,
         SIGNATURE_ALGORITHMS,
@@ -254,7 +256,7 @@ fn firefox() -> Result<ClientHelloPlan, Error> {
         .try_into()?,
     )
     .with_key_share_plan(vec![X25519MLKEM768, X25519, secp256r1].try_into()?)
-    .with_extensions(vec![PSK_MODES, SESSION_TICKET].try_into()?)
+    .with_extensions(vec![SESSION_TICKET].try_into()?)
     .with_forced_extensions(
         ClientHelloForcedExtensions::new()
             .with_renegotiation_info_empty()
