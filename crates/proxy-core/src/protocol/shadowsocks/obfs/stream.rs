@@ -103,40 +103,11 @@ impl AsyncRead for ObfsStream {
         if dst.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        // shadowsocks-rust requests the exact AEAD-2022 header in one read.
-        // A split HTTP head or TLS record must not expose a partial header.
-        if let Some(mut initial) = s.initial.take() {
-            // At most two 32-byte salts plus the 27-byte authenticated header.
-            let mut bytes = [0; 91];
-            let size = dst.remaining();
-            if size > bytes.len() || initial.len() > size {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "unexpected SS2022 header size",
-                )));
-            }
-            bytes[..initial.len()].copy_from_slice(&initial);
-            let mut header = ReadBuf::new(&mut bytes[..size]);
-            header.advance(initial.len());
-            while header.remaining() > 0 {
-                let before = header.filled().len();
-                match s.read_payload(cx, &mut header) {
-                    Poll::Pending => {
-                        initial.extend_from_slice(&header.filled()[initial.len()..]);
-                        s.initial = Some(initial);
-                        return Poll::Pending;
-                    }
-                    Poll::Ready(result) => result?,
-                }
-                if header.filled().len() == before {
-                    if before == 0 {
-                        return Poll::Ready(Ok(()));
-                    }
-                    return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
-                }
-            }
-            dst.put_slice(header.filled());
-            return Poll::Ready(Ok(()));
+        if s.initial.is_some() {
+            let mut first = s.initial.take();
+            let result = crate::relay::read_initial(&mut first, dst, |buf| s.read_payload(cx, buf));
+            s.initial = first;
+            return result;
         }
         s.read_payload(cx, dst)
     }
