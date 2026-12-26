@@ -38,6 +38,8 @@ security:
 | `server_name` | 必填。填写入站 `server_names` 中的一项。 |
 | `public_key` | 必填。填写服务端公钥。 |
 | `short_id` | 必填。填写入站 `short_ids` 中的一项。 |
-| `fingerprint` | 可选。默认 `rustls`。也可选 `chrome` 或 `firefox`，版本见 [TLS 出站字段](tls.md#出站)。 |
+| `fingerprint` | 可选。默认 `rustls`。浏览器模板和随机模式见 [TLS 出站指纹](tls.md#出站指纹)。 |
+
+RAW 可使用 `randomizednoalpn`。部分 Xray 服务端搭配未确认 SNI 的目标站时，握手可能失败，此时可改用 `randomized`。gRPC 和 XHTTP H2 需要 ALPN。
 
 握手字段见 [REALITY 上游示例](https://github.com/XTLS/REALITY)。

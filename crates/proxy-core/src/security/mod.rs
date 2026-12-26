@@ -1,5 +1,6 @@
 mod certificate_pin;
 mod fingerprint;
+pub(crate) use fingerprint::Profile;
 mod live_certificate;
 pub(crate) mod quic;
 pub(crate) mod reality;

@@ -728,6 +728,11 @@ impl RouteOutbound {
         );
         proxy_config::validate_layers(&config.transport, &config.security)?;
         ensure!(
+            !matches!(config.protocol, Protocol::Naive | Protocol::Masque)
+                || config.security.fingerprint() != proxy_config::Fingerprint::RandomizedNoAlpn,
+            "Naive and MASQUE require ALPN"
+        );
+        ensure!(
             config.udp_over_tcp.is_none() || config.protocol.supports_udp_over_tcp(),
             "udp_over_tcp is unsupported for this protocol"
         );

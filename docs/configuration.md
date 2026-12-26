@@ -167,6 +167,7 @@ outbounds:
     security:
       type: tls
       server_name: "proxy.example.net"
+      fingerprint: rustls  # 可换成 chrome、firefox 或随机指纹，如 randomized
     encryption: none
     packet_encoding: native  # 可设为 xudp，启用 UoT 时省略
     # flow: xtls-rprx-vision  # Vision 使用 xudp，关闭 sing-mux 和 UoT

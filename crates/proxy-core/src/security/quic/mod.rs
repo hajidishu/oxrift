@@ -13,7 +13,7 @@ use quinn_proto::{
 };
 use shaped_tls::{ClientConfig, crypto::aws_lc_rs, quic as tls_quic, version::TLS13};
 
-use super::tls;
+use super::{Profile, tls};
 
 pub(crate) fn client_config(
     fingerprint: Fingerprint,
@@ -22,8 +22,9 @@ pub(crate) fn client_config(
     base: &Path,
     alpn: Vec<Vec<u8>>,
 ) -> Result<Arc<dyn crypto::ClientConfig>> {
+    let fingerprint = Profile::resolve(fingerprint)?;
     let mut provider = aws_lc_rs::default_provider();
-    if fingerprint == Fingerprint::Firefox {
+    if fingerprint == Profile::Firefox {
         provider.kx_groups.push(&kx::P521);
     }
     let builder = ClientConfig::builder_with_provider(Arc::new(provider))
@@ -33,7 +34,7 @@ pub(crate) fn client_config(
         ca_file,
         pin,
         base,
-        fingerprint == Fingerprint::Chrome,
+        fingerprint == Profile::Chrome,
     )?;
     tls.alpn_protocols = alpn;
     hello::configure(&mut tls, fingerprint);

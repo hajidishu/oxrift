@@ -273,6 +273,18 @@ pub fn validate_layers(transport: &Transport, security: &Security) -> Result<()>
         ),
         "security.ca_file and security.pinned_peer_cert_sha256 cannot be combined"
     );
+    if security.fingerprint() == Fingerprint::RandomizedNoAlpn {
+        ensure!(
+            !transport.uses_h2()
+                && !transport.is_xhttp_h3()
+                && !matches!(transport, Transport::Quic),
+            "randomizednoalpn cannot be used with HTTP/2, gRPC or QUIC"
+        );
+        ensure!(
+            !matches!(security, Security::Tls { alpn, .. } if !alpn.is_empty()),
+            "randomizednoalpn conflicts with security.alpn"
+        );
+    }
     if security.fingerprint() != Fingerprint::Rustls
         && let Security::Tls { alpn, .. } = security
     {

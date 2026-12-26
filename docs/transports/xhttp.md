@@ -30,7 +30,7 @@ transport:
 | `h2` | HTTP/2，使用 TCP | TLS、[REALITY](../security/reality.md)，或省略以使用 h2c |
 | `h3` | HTTP/3，使用 QUIC 和 UDP | TLS |
 
-用于 TLS 的 ALPN 随 HTTP 版本选择。使用 `h3` 时，服务端需要监听对应的 UDP 端口。出站设置 `security.fingerprint: chrome` 或 `firefox` 可使用对应的 [QUIC TLS 指纹](../security/tls.md)。
+用于 TLS 的 ALPN 随 HTTP 版本选择。使用 `h3` 时，服务端需要监听对应的 UDP 端口。出站可使用[浏览器模板或随机指纹](../security/tls.md#出站指纹)。仅 H1 可选 `randomizednoalpn`。
 
 ## 上下行方式
 

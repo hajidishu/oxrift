@@ -1,4 +1,3 @@
-use proxy_config::Fingerprint;
 use shaped_tls::{
     ClientConfig, Error,
     NamedGroup::*,
@@ -11,7 +10,8 @@ use shaped_tls::{
 };
 
 use super::super::fingerprint::{
-    ZstdCertificate, base_plan, chrome_extensions, grease_ech, random_bytes, u16_vector,
+    Profile, ZstdCertificate, base_plan, chrome_extensions, grease_ech, random_bytes, randomized,
+    u16_vector,
 };
 
 const SERVER_NAME: u16 = 0;
@@ -33,13 +33,16 @@ const ECH: u16 = 0xfe0d;
 const RENEGOTIATION_INFO: u16 = 0xff01;
 
 #[derive(Debug)]
-pub(super) struct BrowserHello(pub Fingerprint, pub Vec<u8>);
+pub(super) struct BrowserHello(pub Profile, pub Vec<u8>);
 
-pub(super) fn configure(config: &mut ClientConfig, fingerprint: Fingerprint) {
+pub(super) fn configure(config: &mut ClientConfig, fingerprint: Profile) {
     config.cert_decompressors = match fingerprint {
-        Fingerprint::Chrome => vec![BROTLI_DECOMPRESSOR],
-        Fingerprint::Firefox => vec![ZLIB_DECOMPRESSOR, &ZstdCertificate, BROTLI_DECOMPRESSOR],
-        Fingerprint::Rustls => return,
+        Profile::Chrome => vec![BROTLI_DECOMPRESSOR],
+        Profile::Firefox => vec![ZLIB_DECOMPRESSOR, &ZstdCertificate, BROTLI_DECOMPRESSOR],
+        Profile::Rustls => return,
+        Profile::Randomized | Profile::RandomizedNoAlpn => {
+            vec![BROTLI_DECOMPRESSOR, ZLIB_DECOMPRESSOR]
+        }
     };
 }
 
@@ -49,9 +52,12 @@ impl ClientHelloCustomizer for BrowserHello {
         context: ClientHelloContext<'_>,
     ) -> Result<Option<ClientHelloPlan>, Error> {
         match self.0 {
-            Fingerprint::Rustls => Ok(None),
-            Fingerprint::Chrome => chrome(context, &self.1).map(Some),
-            Fingerprint::Firefox => firefox().map(Some),
+            Profile::Rustls => Ok(None),
+            Profile::Chrome => chrome(context, &self.1).map(Some),
+            Profile::Firefox => firefox().map(Some),
+            Profile::Randomized | Profile::RandomizedNoAlpn => {
+                randomized::plan(context, self.0).map(Some)
+            }
         }
     }
 }

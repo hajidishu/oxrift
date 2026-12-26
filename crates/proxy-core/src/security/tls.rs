@@ -1,7 +1,7 @@
 use std::{fs, io::Cursor, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use proxy_config::{CertificatePin, Fingerprint, Security, Transport};
+use proxy_config::{CertificatePin, Security, Transport};
 use rustls::{ClientConfig, RootCertStore, ServerConfig, pki_types::ServerName};
 use shaped_tls::ClientConnection;
 use tokio::net::TcpStream;
@@ -9,7 +9,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::{
     certificate_pin::PinnedCertificate,
-    fingerprint::{self, BrowserHello},
+    fingerprint::{self, BrowserHello, Profile},
     shaped_io::TlsStream,
     switchable::{RecordSocket, Switchable},
     trust_anchor_ids,
@@ -248,15 +248,17 @@ pub(crate) fn connector(
             alpn: configured,
             ..
         } => {
-            let fingerprint = security.fingerprint();
+            let fingerprint = Profile::resolve(security.fingerprint())?;
             let name = ServerName::try_from(server_name.as_deref().unwrap_or(server).to_owned())?;
             let mut protocols = alpn(configured, transport);
-            let connector = if fingerprint == Fingerprint::Rustls {
+            let connector = if fingerprint == Profile::Rustls {
                 let mut config = client_config(ca_file.as_deref(), *pinned_peer_cert_sha256, base)?;
                 config.alpn_protocols = protocols;
                 Connector::Rustls(TlsConnector::from(Arc::new(config)))
             } else {
-                if protocols.is_empty() {
+                if fingerprint == Profile::RandomizedNoAlpn {
+                    protocols.clear();
+                } else if protocols.is_empty() {
                     protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
                 }
                 let builder = shaped_tls::ClientConfig::builder_with_provider(Arc::new(
@@ -268,7 +270,7 @@ pub(crate) fn connector(
                     ca_file.as_deref(),
                     *pinned_peer_cert_sha256,
                     base,
-                    fingerprint == Fingerprint::Chrome,
+                    fingerprint == Profile::Chrome,
                 )?;
                 config.alpn_protocols = protocols;
                 fingerprint::configure(&mut config, fingerprint);

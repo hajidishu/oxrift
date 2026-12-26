@@ -1,5 +1,6 @@
-use super::trust_anchor_ids;
+pub(super) mod randomized;
 
+use super::trust_anchor_ids;
 use proxy_config::Fingerprint;
 use ring::rand::{SecureRandom, SystemRandom};
 use shaped_tls::{
@@ -11,6 +12,28 @@ use shaped_tls::{
     },
     compress::{BROTLI_DECOMPRESSOR, CertDecompressor, DecompressionFailed, ZLIB_DECOMPRESSOR},
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Rustls,
+    Chrome,
+    Firefox,
+    Randomized,
+    RandomizedNoAlpn,
+}
+
+impl Profile {
+    pub(crate) fn resolve(value: Fingerprint) -> Result<Self, Error> {
+        Ok(match value {
+            Fingerprint::Rustls => Self::Rustls,
+            Fingerprint::Chrome => Self::Chrome,
+            Fingerprint::Firefox => Self::Firefox,
+            Fingerprint::Random => randomized::browser()?,
+            Fingerprint::Randomized => Self::Randomized,
+            Fingerprint::RandomizedNoAlpn => Self::RandomizedNoAlpn,
+        })
+    }
+}
 
 const SERVER_NAME: u16 = 0;
 const STATUS_REQUEST: u16 = 5;
@@ -50,13 +73,16 @@ const FIREFOX_SIGNATURES: &[u16] = &[
 const FIREFOX_DELEGATED_SIGNATURES: &[u16] = &[0x0403, 0x0503, 0x0603, 0x0203];
 
 #[derive(Debug)]
-pub(super) struct BrowserHello(pub Fingerprint, pub Vec<u8>);
+pub(super) struct BrowserHello(pub Profile, pub Vec<u8>);
 
-pub(super) fn configure(config: &mut ClientConfig, fingerprint: Fingerprint) {
+pub(super) fn configure(config: &mut ClientConfig, fingerprint: Profile) {
     config.cert_decompressors = match fingerprint {
-        Fingerprint::Rustls => Vec::new(),
-        Fingerprint::Chrome => vec![BROTLI_DECOMPRESSOR],
-        Fingerprint::Firefox => {
+        Profile::Rustls => Vec::new(),
+        Profile::Randomized | Profile::RandomizedNoAlpn => {
+            vec![BROTLI_DECOMPRESSOR, ZLIB_DECOMPRESSOR]
+        }
+        Profile::Chrome => vec![BROTLI_DECOMPRESSOR],
+        Profile::Firefox => {
             // Keep TLS 1.2 tickets out of this profile. TLS 1.3 uses PSK-DHE.
             config.resumption =
                 Resumption::in_memory_sessions(1).tls12_resumption(Tls12Resumption::SessionIdOnly);
@@ -89,9 +115,10 @@ impl ClientHelloCustomizer for BrowserHello {
         context: ClientHelloContext<'_>,
     ) -> Result<Option<ClientHelloPlan>, Error> {
         Ok(Some(match self.0 {
-            Fingerprint::Rustls => ClientHelloPlan::new(),
-            Fingerprint::Chrome => chrome(context, &self.1)?,
-            Fingerprint::Firefox => firefox()?,
+            Profile::Rustls => ClientHelloPlan::new(),
+            Profile::Chrome => chrome(context, &self.1)?,
+            Profile::Firefox => firefox()?,
+            Profile::Randomized | Profile::RandomizedNoAlpn => randomized::plan(context, self.0)?,
         }))
     }
 }

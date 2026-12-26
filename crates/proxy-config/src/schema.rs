@@ -424,6 +424,11 @@ pub enum Fingerprint {
     Rustls,
     Chrome,
     Firefox,
+    Random,
+    #[serde(alias = "randomizedalpn")]
+    Randomized,
+    #[serde(rename = "randomizednoalpn")]
+    RandomizedNoAlpn,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

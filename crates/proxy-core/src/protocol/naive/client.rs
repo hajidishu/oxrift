@@ -3,11 +3,16 @@ use std::{path::Path, sync::Arc, time::Duration};
 use anyhow::{Context, Result, ensure};
 use futures_util::{StreamExt, stream};
 use http::{HeaderValue, Request, Response, header};
-use proxy_config::{Fingerprint, Outbound, Transport};
+use proxy_config::{Outbound, Transport};
 use tokio::{sync::Mutex, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use crate::{Stream, dns::NodeResolver, protocol::quic, security::tls};
+use crate::{
+    Stream,
+    dns::NodeResolver,
+    protocol::quic,
+    security::{Profile, tls},
+};
 
 use super::{
     Destination, PADDING, authorization, h1, h2 as http2_profile, h3, padding,
@@ -72,7 +77,7 @@ impl Client {
             .context("password is required")?
             .read(base)?;
         let carrier = if h2 {
-            let fallback = config.security.fingerprint() == Fingerprint::Chrome;
+            let fallback = Profile::resolve(config.security.fingerprint())? == Profile::Chrome;
             let protocols: &[_] = if fallback {
                 &["h2", "http/1.1"]
             } else {

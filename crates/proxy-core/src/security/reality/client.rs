@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use aws_lc_rs::kem::{DecapsulationKey, ML_KEM_768};
-use proxy_config::{Fingerprint, Security, Transport};
+use proxy_config::{Security, Transport};
 use ring::{
     aead, hmac,
     rand::{SecureRandom, SystemRandom},
@@ -34,7 +34,7 @@ use super::{
 };
 use crate::Stream;
 use crate::security::{
-    fingerprint::{self, BrowserHello},
+    fingerprint::{self, BrowserHello, Profile},
     shaped_io::TlsStream,
     switchable::{RecordSocket, Switchable},
 };
@@ -46,7 +46,7 @@ pub(crate) struct RealityClient {
     short_id: [u8; 8],
     server_name: ServerName<'static>,
     h2: bool,
-    fingerprint: Fingerprint,
+    fingerprint: Profile,
     provider: Arc<CryptoProvider>,
 }
 
@@ -80,13 +80,13 @@ impl RealityClient {
             matches!(server_name, ServerName::DnsName(_)),
             "REALITY server name must be a DNS name"
         );
-        let fingerprint = security.fingerprint();
+        let fingerprint = Profile::resolve(security.fingerprint())?;
         let mut provider = shaped_tls::crypto::ring::default_provider();
         provider
             .cipher_suites
             .retain(|suite| suite.tls13().is_some());
         use shaped_tls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
-        provider.kx_groups = if fingerprint == Fingerprint::Rustls {
+        provider.kx_groups = if fingerprint == Profile::Rustls {
             vec![&Hybrid, X25519]
         } else {
             vec![&Hybrid, X25519, SECP256R1, SECP384R1]
@@ -129,7 +129,9 @@ impl RealityClient {
         }));
         fingerprint::configure(&mut config, self.fingerprint);
         config.resumption = Resumption::disabled();
-        config.alpn_protocols = if self.h2 {
+        config.alpn_protocols = if self.fingerprint == Profile::RandomizedNoAlpn {
+            Vec::new()
+        } else if self.h2 {
             vec![b"h2".to_vec()]
         } else {
             vec![b"h2".to_vec(), b"http/1.1".to_vec()]
