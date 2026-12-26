@@ -146,6 +146,7 @@ impl ConfiguredOutbound {
 }
 
 enum RouteOutbound {
+    Ssr(Box<crate::protocol::ssr::Client>),
     Wireguard(Box<crate::protocol::wireguard::Client>),
     Ssh(Box<crate::protocol::ssh::Client>),
     Direct,
@@ -661,6 +662,7 @@ impl RouteOutbound {
         match self {
             Self::Socks5(client, _) => client.connect(target).await,
             Self::Http(client) => client.connect(target).await,
+            Self::Ssr(client) => client.connect(target).await,
             Self::Wireguard(client) => client.connect(target).await,
             Self::Ssh(client) => client.connect(target).await,
             Self::Snell(client) => client.connect(target).await,
@@ -721,6 +723,7 @@ impl RouteOutbound {
             Self::Vless(outbound, None) => outbound.udp(target, association).await,
             Self::Naive(_, None) => bail!("Naive UDP requires udp_over_tcp"),
             Self::Http(_) => bail!("HTTP CONNECT supports only TCP"),
+            Self::Ssr(client) => Ok(DatagramLink::Ssr(Box::new(client.udp().await?))),
             Self::Wireguard(client) => {
                 Ok(DatagramLink::IpTunnel(Box::new(client.udp(target).await?)))
             }
@@ -800,7 +803,14 @@ impl RouteOutbound {
             config.protocol == Protocol::Wireguard || config.wireguard.is_none(),
             "wireguard requires the Wireguard protocol"
         );
+        ensure!(
+            config.protocol == Protocol::Ssr || config.ssr.is_none(),
+            "ssr requires the Ssr protocol"
+        );
         match config.protocol {
+            Protocol::Ssr => Ok(Self::Ssr(Box::new(crate::protocol::ssr::Client::new(
+                config, base, resolver,
+            )?))),
             Protocol::Wireguard => Ok(Self::Wireguard(Box::new(
                 crate::protocol::wireguard::Client::new(config, base, resolver)?,
             ))),

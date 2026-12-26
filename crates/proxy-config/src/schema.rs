@@ -156,6 +156,8 @@ pub enum SecretValue {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
+    #[serde(alias = "shadowsocksr")]
+    Ssr,
     Wireguard,
     Ssh,
     Tun,
@@ -348,6 +350,17 @@ pub struct MasqueOutbound {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ShadowsocksR {
+    pub protocol: String,
+    #[serde(default)]
+    pub protocol_param: String,
+    pub obfs: String,
+    #[serde(default)]
+    pub obfs_param: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WireGuard {
     pub addresses: Vec<ipnet::IpNet>,
     pub private_key: SecretValue,
@@ -371,6 +384,7 @@ pub struct Ssh {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Outbound {
+    pub ssr: Option<ShadowsocksR>,
     pub wireguard: Option<WireGuard>,
     pub ssh: Option<Ssh>,
     /// Display name for graphical clients.

@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ssr-client-rs = "=0.1.1"
 boringtun = { version = "=0.7.1", default-features = false }
 russh = { version = "=0.67.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "key-ecdsa", "key-rsa", "key-encryption"] }
 aes.workspace = true

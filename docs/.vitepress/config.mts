@@ -76,6 +76,7 @@ export default defineConfig({
         items: [
           { text: '通用字段', link: '/outbounds/README' },
           { text: 'HTTP', link: '/outbounds/http' },
+          { text: 'ShadowsocksR', link: '/outbounds/ssr' },
           { text: 'WireGuard', link: '/outbounds/wireguard' },
           { text: 'SSH', link: '/outbounds/ssh' },
           { text: '直连', link: '/outbounds/direct' },

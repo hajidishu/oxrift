@@ -33,6 +33,7 @@ pub enum DatagramLink {
     Direct(UdpSocket),
     Socks5(Box<socks5::Datagrams>),
     Snell(Box<super::snell::Datagrams>),
+    Ssr(Box<super::ssr::Datagrams>),
     IpTunnel(Box<super::ip_tunnel::Datagrams>),
     Mieru(Box<mieru::udp::Datagrams>),
     LengthPrefixed { stream: Stream, input: BytesMut },
@@ -57,6 +58,7 @@ impl DatagramLink {
             Self::Mieru(socket) => socket.send(destination, data).await?,
             Self::Socks5(socket) => socket.send(destination, data).await?,
             Self::Snell(socket) => socket.send(destination, data).await?,
+            Self::Ssr(socket) => socket.send(destination, data).await?,
             Self::IpTunnel(socket) => socket.send(data).await?,
             Self::Shadowsocks(socket) => socket.send(destination, data).await?,
             Self::Quic(socket) => socket.send(destination, data).await?,
@@ -90,6 +92,10 @@ impl DatagramLink {
                 Ok((packet.into(), Some(source)))
             }
             Self::Socks5(socket) => {
+                let (packet, source) = socket.receive().await?;
+                Ok((packet, Some(source)))
+            }
+            Self::Ssr(socket) => {
                 let (packet, source) = socket.receive().await?;
                 Ok((packet, Some(source)))
             }
