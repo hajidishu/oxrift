@@ -6,9 +6,10 @@ use std::{
     task::{Context, Poll, ready},
 };
 
+use super::http_head::{Head, MAX_HEAD};
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::{Buf, Bytes};
 use http::uri::Authority;
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
@@ -16,7 +17,6 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use super::Stream;
 
-const MAX_HEAD: usize = 12 * 1024;
 const MAX_HEADERS: usize = 64;
 
 pub(super) async fn accept(
@@ -166,50 +166,6 @@ fn is_upgrade(headers: &[httparse::Header<'_>]) -> bool {
                 .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
         })
         && header(headers, "upgrade").is_some_and(|value| value.eq_ignore_ascii_case(b"websocket"))
-}
-
-#[derive(Default)]
-struct Head {
-    bytes: BytesMut,
-    scan: usize,
-}
-
-impl Head {
-    fn poll(&mut self, stream: &mut Stream, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
-        let mut chunk = [0; 4096];
-        loop {
-            let available = (MAX_HEAD - self.bytes.len()).min(chunk.len());
-            if available == 0 {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "HTTPUpgrade headers are too large",
-                )));
-            }
-            let mut read = ReadBuf::new(&mut chunk[..available]);
-            ready!(Pin::new(&mut **stream).poll_read(cx, &mut read))?;
-            if read.filled().is_empty() {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "incomplete HTTPUpgrade headers",
-                )));
-            }
-            self.bytes.extend_from_slice(read.filled());
-            if let Some(offset) = self.bytes[self.scan..]
-                .windows(4)
-                .position(|bytes| bytes == b"\r\n\r\n")
-            {
-                return Poll::Ready(Ok(self.scan + offset + 4));
-            }
-            self.scan = self.bytes.len().saturating_sub(3);
-        }
-    }
-
-    fn remainder(&mut self, end: usize) -> Bytes {
-        if end == self.bytes.len() {
-            return Bytes::new();
-        }
-        Bytes::copy_from_slice(&self.bytes[end..])
-    }
 }
 
 struct ResponseHead {

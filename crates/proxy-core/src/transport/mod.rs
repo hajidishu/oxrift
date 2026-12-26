@@ -2,6 +2,7 @@ mod forwarding;
 pub(crate) mod h3_datagram;
 pub(crate) mod h3_qpack_backend;
 pub(crate) mod http2;
+pub(crate) mod http_head;
 mod http_upgrade;
 mod mkcp;
 mod proxy_protocol;
