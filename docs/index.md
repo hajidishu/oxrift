@@ -22,7 +22,7 @@ features:
   - title: V2Node 面板接入
     details: 连接面板，同步节点和用户配置。
     link: /panels/v2node
-  - title: 性能对比
+  - title: oxrift基准性能
     details: 对比 Oxrift、Xray 和 sing-box 的服务端内存、吞吐和短连接延迟。
     link: /performance
 ---
