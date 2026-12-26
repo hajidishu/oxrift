@@ -722,6 +722,10 @@ impl RouteOutbound {
     }
 
     fn new(config: Outbound, base: &Path, resolver: NodeResolver) -> Result<Self> {
+        ensure!(
+            config.plugin.is_none() || config.protocol == Protocol::Shadowsocks,
+            "plugin requires Shadowsocks"
+        );
         proxy_config::validate_layers(&config.transport, &config.security)?;
         ensure!(
             config.udp_over_tcp.is_none() || config.protocol.supports_udp_over_tcp(),
@@ -883,7 +887,12 @@ impl RouteOutbound {
                     .read(base)?;
                 Ok(Self::Shadowsocks(
                     Box::new(shadowsocks::Client::new(
-                        &server, port, &cipher, password, resolver,
+                        &server,
+                        port,
+                        &cipher,
+                        password,
+                        resolver,
+                        config.plugin,
                     )?),
                     uot,
                 ))

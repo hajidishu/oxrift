@@ -433,6 +433,9 @@ fn prepare_node(
                 cipher,
                 password,
                 (!keys.is_empty()).then_some(keys),
+                spec.plugin
+                    .as_ref()
+                    .map(|proxy_config::ShadowsocksPlugin::Obfs { mode, .. }| *mode),
             )?);
         }
         _ => anyhow::bail!("unsupported inbound protocol"),

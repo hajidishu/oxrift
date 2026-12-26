@@ -190,6 +190,22 @@ impl Protocol {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ShadowsocksPlugin {
+    Obfs {
+        mode: ObfsMode,
+        host: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ObfsMode {
+    Http,
+    Tls,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inbound {
     pub protocol: Protocol,
@@ -198,6 +214,7 @@ pub struct Inbound {
     pub tproxy: Option<TproxyInbound>,
     pub user_set: Option<String>,
     pub cipher: Option<String>,
+    pub plugin: Option<ShadowsocksPlugin>,
     pub password: Option<SecretValue>,
     pub server_key: Option<SecretValue>,
     pub decryption: Option<SecretValue>,
@@ -333,6 +350,7 @@ pub struct Outbound {
     pub udp_over_tcp: Option<crate::UdpOverTcp>,
     pub username: Option<String>,
     pub cipher: Option<String>,
+    pub plugin: Option<ShadowsocksPlugin>,
     pub password: Option<SecretValue>,
     #[serde(default)]
     pub transport: Transport,

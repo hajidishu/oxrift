@@ -98,6 +98,30 @@ fn congestion(value: Option<&str>, default: Congestion) -> Result<Congestion> {
     }
 }
 
+fn shadowsocks_obfs(
+    obfs: Option<&str>,
+    network: Option<&str>,
+) -> Result<Option<proxy_config::ObfsMode>> {
+    use proxy_config::ObfsMode;
+    let legacy = match network {
+        Some("http") => Some(ObfsMode::Http),
+        Some("tls") => Some(ObfsMode::Tls),
+        _ => None,
+    };
+    let mode = match obfs {
+        None | Some("") => return Ok(legacy),
+        Some("none") => None,
+        Some("http") => Some(ObfsMode::Http),
+        Some("tls") => Some(ObfsMode::Tls),
+        _ => bail!("unsupported Shadowsocks obfs mode"),
+    };
+    ensure!(
+        legacy.is_none() || legacy == mode,
+        "conflicting Shadowsocks network and obfs"
+    );
+    Ok(mode)
+}
+
 impl NodeSettings {
     pub(crate) fn decode(self, options: NodeOptions) -> Result<Node> {
         let NodeOptions {
@@ -210,10 +234,12 @@ impl NodeSettings {
                 padding_scheme: decode_anytls_padding(self.padding_scheme)?,
             },
             "shadowsocks" => {
+                let obfs = shadowsocks_obfs(self.obfs.as_deref(), self.network.as_deref())?;
                 let cipher = self.cipher.context("missing Shadowsocks cipher")?;
                 match cipher.as_str() {
                     "2022-blake3-aes-128-gcm" | "2022-blake3-aes-256-gcm" => {
                         NodeProtocol::Shadowsocks2022 {
+                            obfs,
                             cipher,
                             server_key: self
                                 .server_key
@@ -221,7 +247,7 @@ impl NodeSettings {
                         }
                     }
                     "aes-128-gcm" | "aes-256-gcm" | "chacha20-ietf-poly1305" => {
-                        NodeProtocol::ShadowsocksAead { cipher }
+                        NodeProtocol::ShadowsocksAead { cipher, obfs }
                     }
                     _ => bail!("unsupported managed Shadowsocks cipher"),
                 }
@@ -265,6 +291,7 @@ impl NodeSettings {
             {
                 Transport::Raw
             }
+            "http" | "tls" if self.protocol == "shadowsocks" => Transport::Raw,
             "udp" | "quic" if quic => Transport::Raw,
             "quic" => Transport::Quic,
             "tcp" | "raw" | "" => Transport::Raw,

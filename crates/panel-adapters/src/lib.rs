@@ -104,10 +104,12 @@ pub enum NodeProtocol {
         padding_scheme: Option<String>,
     },
     Shadowsocks2022 {
+        obfs: Option<proxy_config::ObfsMode>,
         cipher: String,
         server_key: String,
     },
     ShadowsocksAead {
+        obfs: Option<proxy_config::ObfsMode>,
         cipher: String,
     },
 }

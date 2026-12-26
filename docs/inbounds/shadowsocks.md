@@ -10,6 +10,7 @@ inbounds:
     cipher: 2022-blake3-aes-128-gcm
     server_key: "AAECAwQFBgcICQoLDA0ODw=="  # 替换为生成的 Base64 服务端密钥
     user_set: ss_users  # AES 多用户时引用下方集合，单用户可省略
+    # plugin: { type: obfs, mode: http }  # 对端启用 simple-obfs 时取消注释
     udp_over_tcp: false
     # 经典 AEAD 改用下面两项，并移除 server_key 和 user_set
     # cipher: chacha20-ietf-poly1305
@@ -28,6 +29,7 @@ user_sets:
 | --- | --- |
 | `protocol` | 填 `shadowsocks`。 |
 | `listen` | 必填，在相同地址和端口监听 TCP 和 UDP。 |
+| `plugin` | 可选，默认关闭。见 [simple-obfs](#simple-obfs)。 |
 | `udp_over_tcp` | 可选，默认关闭。见 [UDP over TCP](#udp-over-tcp)。 |
 | `cipher` | 经典 AEAD 支持 `aes-128-gcm`、`aes-256-gcm`、`chacha20-ietf-poly1305`。AEAD-2022 支持 `2022-blake3-aes-128-gcm`、`2022-blake3-aes-256-gcm`、`2022-blake3-chacha20-poly1305`。 |
 | `password` | 经典 AEAD 必填。填写密码。 |
@@ -37,6 +39,18 @@ user_sets:
 节点使用协议自带的 TCP 与 UDP 传输及加密。[Shadowsocks AEAD-2022 规范](https://shadowsocks.org/doc/sip022.html)
 
 经典 AEAD 多用户节点由 [V2Node](../panels/v2node.md) 托管，用户密码随订阅下发。
+
+## simple-obfs
+
+客户端使用 `obfs` 或 `obfs-local` 时，在入站中设置相同的模式。服务端无需填写 `host`。
+
+```yaml
+plugin:
+  type: obfs
+  mode: tls  # http 或 tls，与客户端一致
+```
+
+`type` 固定为 `obfs`。两种模式都只封装 TCP，包括通过 TCP 承载的 UoT。原生 UDP 保持不变。`tls` 模式不建立真实的 TLS 连接，无需证书，数据加密仍由 Shadowsocks 提供。
 
 ## UDP over TCP
 

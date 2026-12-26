@@ -196,7 +196,7 @@ outbounds:
 | VLESS | 入站 `decryption`、出站 `encryption` 配置协议加密。`flow`、`packet_encoding` 控制 Vision 和 UDP 封装，两端均可配置 `multiplex`、`udp_over_tcp`。[入站](inbounds/vless.md) · [出站](outbounds/vless.md) |
 | VMess | 出站 `cipher`、`packet_encoding`，两端均可配置 `multiplex`、`udp_over_tcp`。[入站](inbounds/vmess.md) · [出站](outbounds/vmess.md) |
 | Trojan | 入站通过用户集合配置密码，出站通过 `password` 认证。[入站](inbounds/trojan.md) · [出站](outbounds/trojan.md) |
-| Shadowsocks | `cipher` 选择算法，`password` 或 `server_key` 提供凭据，`udp_over_tcp` 两端可选。2022 AES 入站可关联用户集合。[入站](inbounds/shadowsocks.md) · [出站](outbounds/shadowsocks.md) |
+| Shadowsocks | `cipher` 选择算法，`password` 或 `server_key` 提供凭据，`plugin` 可启用 simple-obfs，`udp_over_tcp` 两端可选。2022 AES 入站可关联用户集合。[入站](inbounds/shadowsocks.md) · [出站](outbounds/shadowsocks.md) |
 | AnyTLS | 使用原生 TCP，安全性可选 TLS 或 [REALITY](security/reality.md)。入站 `anytls.padding_scheme` 控制填充，出站 `password` 用于认证。[入站](inbounds/anytls.md) · [出站](outbounds/anytls.md) |
 | Hysteria2 | `hysteria2.bandwidth` 的 `up_mbps`、`down_mbps` 配上下行速率，`hysteria2.obfs` 的 `type`、`password` 配混淆。入站 `ignore_client_bandwidth` 控制协商，出站 `ports`、`hop_interval` 控制跳跃端口。[入站](inbounds/hysteria2.md) · [出站](outbounds/hysteria2.md) |
 | TUIC | `tuic.congestion_control` 选择拥塞控制，Brutal 使用 `brutal_mbps`。入站 `zero_rtt_handshake`、出站 `udp_relay_mode`。[入站](inbounds/tuic.md) · [出站](outbounds/tuic.md) |

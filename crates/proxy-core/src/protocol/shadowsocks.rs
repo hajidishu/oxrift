@@ -1,4 +1,5 @@
 mod classic;
+mod obfs;
 mod server_udp;
 mod udp_socket;
 
@@ -41,6 +42,7 @@ use crate::{
 pub struct Server {
     context: SharedContext,
     authentication: Authentication,
+    obfs: Option<proxy_config::ObfsMode>,
 }
 
 #[derive(Clone)]
@@ -69,6 +71,7 @@ impl NativeServer {
 
 pub struct Client {
     resolver: NodeResolver,
+    plugin: Option<obfs::Client>,
     context: SharedContext,
     config: ServerConfig,
 }
@@ -111,6 +114,7 @@ impl Server {
         cipher: &str,
         password: String,
         user_keys: Option<Vec<(Uuid, String)>>,
+        obfs: Option<proxy_config::ObfsMode>,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         let mut config = ServerConfig::new(listen, password, method)
@@ -146,6 +150,7 @@ impl Server {
         };
         Ok(Self {
             context: Context::new_shared(ServerType::Server),
+            obfs,
             authentication: Authentication::Native(Arc::new(NativeServer { config, users })),
         })
     }
@@ -154,6 +159,7 @@ impl Server {
         cipher: &str,
         users: impl IntoIterator<Item = (Uuid, String)>,
         previous: Option<&Self>,
+        obfs: Option<proxy_config::ObfsMode>,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         let accounts = classic::Accounts::new(method, users)?;
@@ -166,6 +172,7 @@ impl Server {
         });
         Ok(Self {
             context,
+            obfs,
             authentication: Authentication::Classic(Arc::new(accounts)),
         })
     }
@@ -175,6 +182,13 @@ impl Server {
         stream: Stream,
         source: IpAddr,
     ) -> Result<(Stream, Destination, Option<Uuid>)> {
+        let stream = match self.obfs {
+            Some(mode) => {
+                let aead2022 = matches!(&self.authentication, Authentication::Native(s) if s.config.method().is_aead_2022());
+                obfs::accept(stream, mode, aead2022).await?
+            }
+            None => stream,
+        };
         match &self.authentication {
             Authentication::Classic(accounts) => {
                 let (stream, address, user) = accounts
@@ -205,6 +219,7 @@ impl Client {
         cipher: &str,
         password: String,
         resolver: NodeResolver,
+        plugin: Option<proxy_config::ShadowsocksPlugin>,
     ) -> Result<Self> {
         let method = cipher_kind(cipher)?;
         ensure!(
@@ -219,6 +234,9 @@ impl Client {
             .map_err(|_| anyhow::anyhow!("invalid Shadowsocks client credentials"))?;
         Ok(Self {
             resolver,
+            plugin: plugin
+                .map(|plugin| obfs::Client::new(plugin, server, port))
+                .transpose()?,
             context: Context::new_shared(ServerType::Local),
             config,
         })
@@ -231,6 +249,65 @@ impl Client {
         };
         socket.set_nodelay(true)?;
         let address = to_address(target);
+        let aead2022 = self.config.method().is_aead_2022();
+        if aead2022 || self.plugin.is_some() {
+            let stream: Stream = match &self.plugin {
+                Some(plugin) => plugin.wrap(socket, aead2022),
+                None => Box::new(socket),
+            };
+            if aead2022 {
+                return self.start_2022(stream, address).await;
+            }
+            return self.start(stream, address).await;
+        }
+        self.start(socket, address).await
+    }
+
+    async fn start_2022(&self, mut socket: Stream, address: Address) -> Result<Stream> {
+        use std::{any::Any, io::Cursor};
+        // With no application data SIP022 requires non-empty padding. The
+        // library can choose zero. Stage only the first write so that an
+        // invalid request never reaches the network, even with a plugin.
+        let method = self.config.method();
+        let unpadded = method.salt_len()
+            + 16 * self.config.identity_keys().len()
+            + 11
+            + method.tag_len()
+            + address.serialized_len()
+            + 2
+            + method.tag_len();
+        for _ in 0..4 {
+            let stage: Stream = Box::new(Cursor::new(Vec::<u8>::new()));
+            let mut stream = ProxyClientStream::from_stream(
+                self.context.clone(),
+                stage,
+                &self.config,
+                address.clone(),
+            );
+            ensure!(
+                stream.write(&[]).await? == 0,
+                "invalid Shadowsocks header write length"
+            );
+            let packet = (&mut **stream.get_mut() as &mut dyn Any)
+                .downcast_mut::<Cursor<Vec<u8>>>()
+                .context("unexpected Shadowsocks header buffer")?
+                .get_ref();
+            if packet.len() <= unpadded {
+                continue;
+            }
+            socket.write_all(packet).await?;
+            socket.flush().await?;
+            *stream.get_mut() = socket;
+            return Ok(Box::new(stream));
+        }
+        bail!("failed to generate a padded Shadowsocks 2022 request")
+    }
+
+    async fn start(
+        &self,
+        socket: impl crate::transport::ProxyIo,
+        address: Address,
+    ) -> Result<Stream> {
         let mut stream =
             ProxyClientStream::from_stream(self.context.clone(), socket, &self.config, address);
         // Sending an empty first write emits the address for protocols where the server speaks first.

@@ -550,13 +550,14 @@ async fn apply(
                 .map(Arc::new);
             (Protocol::Vless, None, encryption)
         }
-        NodeProtocol::ShadowsocksAead { cipher } => {
+        NodeProtocol::ShadowsocksAead { cipher, obfs } => {
             let previous = running
                 .as_ref()
                 .and_then(|current| current.state.borrow().shadowsocks.clone());
             let cipher = cipher.clone();
             let users = users.clone();
             let overrides = accounts.password_overrides.clone();
+            let obfs = *obfs;
             let server = tokio::task::spawn_blocking(move || {
                 let credentials = users.active_specs().into_iter().map(|user| {
                     let password = overrides
@@ -569,12 +570,17 @@ async fn apply(
                     &cipher,
                     credentials,
                     previous.as_ref(),
+                    obfs,
                 )
             })
             .await??;
             (Protocol::Shadowsocks, Some(server), None)
         }
-        NodeProtocol::Shadowsocks2022 { cipher, server_key } => {
+        NodeProtocol::Shadowsocks2022 {
+            cipher,
+            server_key,
+            obfs,
+        } => {
             let size = if cipher == "2022-blake3-aes-128-gcm" {
                 16
             } else {
@@ -594,6 +600,7 @@ async fn apply(
                 cipher,
                 server_key.clone(),
                 Some(keys),
+                *obfs,
             )?;
             (Protocol::Shadowsocks, Some(server), None)
         }

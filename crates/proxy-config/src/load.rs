@@ -152,6 +152,16 @@ pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {
 impl ProxyConfig {
     fn validate(&self) -> Result<()> {
         for (name, inbound) in &self.inbounds {
+            if let Some(crate::ShadowsocksPlugin::Obfs { host, .. }) = &inbound.plugin {
+                ensure!(
+                    inbound.protocol == crate::Protocol::Shadowsocks,
+                    "inbounds.{name}.plugin requires Shadowsocks"
+                );
+                ensure!(
+                    host.is_none(),
+                    "inbounds.{name}.plugin.host applies only to outbounds"
+                );
+            }
             ensure!(
                 !inbound.udp_over_tcp || inbound.protocol.supports_udp_over_tcp(),
                 "inbounds.{name}.udp_over_tcp is unsupported for this protocol"
