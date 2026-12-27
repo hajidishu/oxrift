@@ -1,3 +1,4 @@
+mod http;
 mod stream;
 
 use super::{

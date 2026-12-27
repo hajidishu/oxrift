@@ -23,7 +23,17 @@ pub(super) async fn open(
     mut socket: TcpStream,
     target: &Destination,
 ) -> Result<Stream> {
-    let mut obfs = create_obfs(client.obfs, &client.server, client.port, &client.obfs_param);
+    use ssr_client_rs::ObfsType;
+    let http = matches!(
+        client.obfs,
+        ObfsType::HTTPSimple | ObfsType::HTTPPost | ObfsType::HTTPMix
+    );
+    let mut obfs = create_obfs(
+        if http { ObfsType::Plain } else { client.obfs },
+        &client.server,
+        client.port,
+        &client.obfs_param,
+    );
     obfs.set_key(client.cipher.key().to_vec());
     if obfs.needs_handshake() {
         socket.write_all(&obfs.client_encode(&[])?).await?;
@@ -46,7 +56,12 @@ pub(super) async fn open(
     let mut codec = client.codec(prefix.clone(), address.len());
     let request = codec.client_pre_encrypt(&address)?;
     prefix.extend(client.cipher.encrypt_ctx(&mut tx, &request, true)?);
-    socket.write_all(&obfs.client_encode(&prefix)?).await?;
+    let first = if http {
+        super::http::request(client, &prefix, client.cipher.iv_len() + address.len())?
+    } else {
+        obfs.client_encode(&prefix)?
+    };
+    socket.write_all(&first).await?;
     Ok(Box::new(Connection {
         socket,
         cipher: client.cipher.clone(),
@@ -56,6 +71,7 @@ pub(super) async fn open(
         rx: None,
         iv: Vec::new(),
         pending: Bytes::new(),
+        http: http.then(Default::default),
         decoded: Bytes::new(),
     }))
 }
@@ -69,6 +85,7 @@ struct Connection {
     rx: Option<DecryptContext>,
     iv: Vec<u8>,
     pending: Bytes,
+    http: Option<crate::transport::http_head::Head>,
     decoded: Bytes,
 }
 
@@ -121,6 +138,14 @@ impl AsyncRead for Connection {
         let s = self.get_mut();
         if dst.remaining() == 0 {
             return Poll::Ready(Ok(()));
+        }
+        if let Some(head) = &mut s.http {
+            let end = ready!(head.poll(&mut s.socket, cx))?;
+            let tail = head.remainder(end);
+            s.http = None;
+            if !tail.is_empty() {
+                s.decode(&tail).map_err(io::Error::other)?;
+            }
         }
         while s.decoded.is_empty() {
             ready!(s.drain(cx))?;

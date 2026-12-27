@@ -1,4 +1,3 @@
-use super::Stream;
 use bytes::{Bytes, BytesMut};
 use std::{
     io,
@@ -18,7 +17,7 @@ pub(crate) struct Head {
 impl Head {
     pub(crate) fn poll(
         &mut self,
-        stream: &mut Stream,
+        stream: &mut (impl tokio::io::AsyncRead + Unpin + ?Sized),
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<usize>> {
         let mut chunk = [0; 4096];
@@ -31,7 +30,7 @@ impl Head {
                 )));
             }
             let mut read = ReadBuf::new(&mut chunk[..available]);
-            ready!(Pin::new(&mut **stream).poll_read(cx, &mut read))?;
+            ready!(Pin::new(&mut *stream).poll_read(cx, &mut read))?;
             if read.filled().is_empty() {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
