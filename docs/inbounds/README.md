@@ -38,7 +38,7 @@ user_sets:
 | `wrapper` | 可选。[外层封装](../wrappers/README.md)支持 ShadowTLS 或 simple-obfs，按协议选择。 |
 | `security` | 可选。示例使用 [TLS 入站](../security/tls.md#入站)，可用类型见[安全设置](../security/README.md)。 |
 | `multiplex` | 可选。在 [VLESS](vless.md#多路复用) 或 [VMess](vmess.md#多路复用) 入站接受 sing-mux。 |
-| `udp_over_tcp` | 可选。见 [SOCKS5](socks5.md#udp-over-tcp)、[VLESS](vless.md#udp-over-tcp)、[VMess](vmess.md#udp-over-tcp)、[Shadowsocks](shadowsocks.md#udp-over-tcp) 或 [NaïveProxy](naive.md#udp-over-tcp)。 |
+| `udp_over_tcp` | 可选。见 [Mixed](mixed.md)、[SOCKS5](socks5.md#udp-over-tcp)、[VLESS](vless.md#udp-over-tcp)、[VMess](vmess.md#udp-over-tcp)、[Shadowsocks](shadowsocks.md#udp-over-tcp) 或 [NaïveProxy](naive.md#udp-over-tcp)。 |
 
 ## 用户集合
 
@@ -47,7 +47,7 @@ user_sets:
 | 用户字段 | 说明 |
 | --- | --- |
 | `uuid` | VLESS、VMess 和 TUIC 的用户 UUID。 |
-| `password` | HTTP、SOCKS5、Trojan、AnyTLS、Hysteria2、TUIC、NaïveProxy 和 Mieru 的用户密码。 |
+| `password` | Mixed、HTTP、SOCKS5、Trojan、AnyTLS、Hysteria2、TUIC、NaïveProxy 和 Mieru 的用户密码。 |
 | `key` | Shadowsocks AEAD-2022 AES 多用户的 Base64 用户密钥。 |
 | `flow` | 仅 VLESS 用户可填，`xtls-rprx-vision` 表示启用 Vision。 |
 | `speed_limit` | 可选，带单位的速率上限，例如 `"100Mbps"`。 |

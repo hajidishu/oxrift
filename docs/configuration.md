@@ -78,7 +78,7 @@ remote_configs:
 | `relay.splice` | 默认 `false`。设为 `true` 时，Linux 上符合条件的原始 TCP 连接使用 `splice()`。适用范围见 [TCP 转发](#tcp-转发)。 |
 | `config_files` | 可选。键为自定义实例名，值为[本地代理配置文件](#configyaml)的路径。 |
 | `system_proxy.enabled` | 默认 `false`，Windows 上可开启[系统代理](system-proxy.md)。 |
-| `system_proxy.config`、`system_proxy.inbound` | 启用时必填，分别引用本地实例和其中的 HTTP 入站。 |
+| `system_proxy.config`、`system_proxy.inbound` | 启用时必填，分别引用本地实例和其中的 HTTP 或 Mixed 入站。 |
 | `tun.enabled` | 默认 `false`，用于启用选中的 [TUN 入站](inbounds/tun.md)。 |
 | `tun.config`、`tun.inbound` | 启用时必填，分别引用本地实例和其中的 TUN 入站。 |
 | `tun.wintun_dll` | 可选，Windows DLL 路径。省略时使用 `oxrift.exe` 同目录下的 `wintun.dll`。 |
