@@ -153,6 +153,10 @@ impl ProxyConfig {
     fn validate(&self) -> Result<()> {
         for (name, inbound) in &self.inbounds {
             ensure!(
+                (inbound.protocol == crate::Protocol::Ssr) == inbound.ssr.is_some(),
+                "inbounds.{name}: ssr settings must be supplied only for ShadowsocksR"
+            );
+            ensure!(
                 (inbound.protocol == crate::Protocol::Wireguard) == inbound.wireguard.is_some(),
                 "inbounds.{name}: wireguard settings must be supplied only for WireGuard"
             );

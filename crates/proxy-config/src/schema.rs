@@ -229,6 +229,7 @@ pub enum ObfsMode {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inbound {
+    pub ssr: Option<ShadowsocksR>,
     pub wireguard: Option<WireGuardInbound>,
     pub protocol: Protocol,
     pub listen: Option<SocketAddr>,

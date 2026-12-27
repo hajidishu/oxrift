@@ -30,6 +30,7 @@ pub struct UdpServer {
 }
 
 enum ReceiveMode {
+    Ssr(Arc<crate::protocol::ssr::Server>),
     Native {
         server: Arc<NativeServer>,
         proxy: Arc<ProxySocket<SharedSocket>>,
@@ -61,6 +62,7 @@ pub struct UdpReply {
 }
 
 enum ReplyMode {
+    Ssr(SharedSocket, Arc<crate::protocol::ssr::Server>),
     Native {
         proxy: Arc<ProxySocket<SharedSocket>>,
         control: UdpSocketControlData,
@@ -96,6 +98,7 @@ impl UdpServer {
 
     fn new(socket: SharedSocket, server: &Server) -> Self {
         let mode = match &server.authentication {
+            Authentication::Ssr(config) => ReceiveMode::Ssr(config.clone()),
             Authentication::Native(native) => ReceiveMode::Native {
                 server: native.clone(),
                 proxy: Arc::new(ProxySocket::from_socket(
@@ -139,6 +142,20 @@ impl UdpServer {
                     classic: None,
                 }))
             }
+            ReceiveMode::Ssr(server) => {
+                let (size, peer) = self.socket.recv_from(output).await?;
+                let (body, destination) = server.decode_udp(&output[..size]).await?;
+                let len = body.len();
+                output[..len].copy_from_slice(&body);
+                Ok(ReceivedDatagram::Native(ServerDatagram {
+                    len,
+                    peer,
+                    user: None,
+                    destination,
+                    control: None,
+                    classic: None,
+                }))
+            }
             ReceiveMode::Classic { .. } => {
                 let (len, peer) = self.socket.recv_from(output).await?;
                 Ok(ReceivedDatagram::Classic { len, peer })
@@ -174,6 +191,7 @@ impl UdpServer {
 
     pub fn reply_for(&self, packet: &ServerDatagram) -> Result<UdpReply> {
         let mode = match &self.mode {
+            ReceiveMode::Ssr(server) => ReplyMode::Ssr(self.socket.clone(), server.clone()),
             ReceiveMode::Native { proxy, .. } => {
                 let mut control = packet.control.clone().unwrap_or_default();
                 control.server_session_id = random_session()?;
@@ -205,6 +223,10 @@ impl UdpReply {
         let source = source.map(to_address);
         let address = source.as_ref().unwrap_or(&self.address);
         match &mut self.mode {
+            ReplyMode::Ssr(socket, server) => {
+                let wire = server.encode_udp(&from_address(address.clone()), payload)?;
+                socket.send_to(&wire, self.peer).await?;
+            }
             ReplyMode::Native { proxy, control } => {
                 control.packet_id = control
                     .packet_id

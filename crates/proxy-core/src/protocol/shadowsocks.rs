@@ -47,6 +47,7 @@ pub struct Server {
 
 #[derive(Clone)]
 enum Authentication {
+    Ssr(Arc<super::ssr::Server>),
     Native(Arc<NativeServer>),
     Classic(Arc<classic::Accounts>),
 }
@@ -105,6 +106,13 @@ impl PacketWindow {
 }
 
 impl Server {
+    pub fn shadowsocksr(server: super::ssr::Server) -> Self {
+        Self {
+            context: Context::new_shared(ServerType::Server),
+            authentication: Authentication::Ssr(Arc::new(server)),
+            framed: false,
+        }
+    }
     pub async fn bind_udp(&self, address: SocketAddr) -> Result<UdpServer> {
         UdpServer::bind(address, self).await
     }
@@ -182,6 +190,10 @@ impl Server {
         source: IpAddr,
     ) -> Result<(Stream, Destination, Option<Uuid>)> {
         match &self.authentication {
+            Authentication::Ssr(server) => {
+                let (stream, target) = server.accept(stream).await?;
+                Ok((stream, target, None))
+            }
             Authentication::Classic(accounts) => {
                 let (stream, address, user) = accounts
                     .accept(self.context.clone(), stream, source)

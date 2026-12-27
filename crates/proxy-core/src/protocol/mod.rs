@@ -13,7 +13,7 @@ pub mod shadowsocks;
 pub mod snell;
 pub mod socks5;
 pub(crate) mod ssh;
-pub(crate) mod ssr;
+pub mod ssr;
 pub mod trojan;
 pub mod tuic;
 pub mod uot;

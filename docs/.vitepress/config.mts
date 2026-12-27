@@ -11,6 +11,8 @@ const protocols = [
   ['AnyTLS', 'anytls'],
   ['Mieru', 'mieru'],
   ['Shadowsocks', 'shadowsocks'],
+  ['ShadowsocksR', 'ssr'],
+  ['WireGuard', 'wireguard'],
   ['Hysteria2', 'hysteria2'],
   ['TUIC', 'tuic'],
   ['Snell', 'snell'],
@@ -62,7 +64,6 @@ export default defineConfig({
         collapsed: true,
         items: [
           { text: '通用字段', link: '/inbounds/README' },
-          { text: 'WireGuard', link: '/inbounds/wireguard' },
           { text: 'Mixed', link: '/inbounds/mixed' },
           { text: 'HTTP', link: '/inbounds/http' },
           { text: 'TUN', link: '/inbounds/tun' },
@@ -77,8 +78,6 @@ export default defineConfig({
         items: [
           { text: '通用字段', link: '/outbounds/README' },
           { text: 'HTTP', link: '/outbounds/http' },
-          { text: 'ShadowsocksR', link: '/outbounds/ssr' },
-          { text: 'WireGuard', link: '/outbounds/wireguard' },
           { text: 'SSH', link: '/outbounds/ssh' },
           { text: '直连', link: '/outbounds/direct' },
           { text: '拒绝', link: '/outbounds/reject' },

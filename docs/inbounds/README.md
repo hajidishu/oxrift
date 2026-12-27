@@ -70,6 +70,7 @@ user_sets:
 - [AnyTLS](anytls.md)
 - [Mieru](mieru.md)
 - [Shadowsocks](shadowsocks.md)
+- [ShadowsocksR](ssr.md)
 - [Hysteria2](hysteria2.md)
 - [TUIC](tuic.md)
 - [Snell](snell.md)

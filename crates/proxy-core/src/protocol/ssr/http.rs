@@ -1,7 +1,7 @@
 use super::Client;
+use super::Obfs;
 use anyhow::{Result, ensure};
 use ring::rand::{SecureRandom, SystemRandom};
-use ssr_client_rs::ObfsType;
 use std::fmt::Write;
 
 // Some SSR servers require at least four bytes in the URI and at least
@@ -15,11 +15,12 @@ pub(super) fn request(client: &Client, first: &[u8], header: usize) -> Result<Ve
     SystemRandom::new()
         .fill(&mut seed)
         .map_err(|_| anyhow::anyhow!("SSR random unavailable"))?;
-    let post =
-        client.obfs == ObfsType::HTTPPost || (client.obfs == ObfsType::HTTPMix && seed[0] & 1 == 1);
+    let post = client.settings.obfs == Obfs::Post
+        || (client.settings.obfs == Obfs::Mix && seed[0] & 1 == 1);
     let method = if post { "POST" } else { "GET" };
     let mut hosts = client
-        .obfs_param
+        .settings
+        .host
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -48,4 +49,48 @@ pub(super) fn request(client: &Client, first: &[u8], header: usize) -> Result<Ve
     wire.extend_from_slice(b"\r\nConnection: keep-alive\r\n\r\n");
     wire.extend_from_slice(&first[size..]);
     Ok(wire)
+}
+
+pub(super) async fn accept(
+    socket: &mut crate::Stream,
+    settings: &super::Settings,
+) -> Result<bytes::Bytes> {
+    let mut head = crate::transport::http_head::Head::default();
+    let end = std::future::poll_fn(|cx| head.poll(socket, cx)).await?;
+    let raw = &head.bytes[..end];
+    let text = std::str::from_utf8(raw)?;
+    let mut lines = text.lines();
+    let mut request = lines.next().unwrap_or_default().split_ascii_whitespace();
+    ensure!(
+        matches!(request.next(), Some("GET" | "POST")),
+        "invalid SSR HTTP method"
+    );
+    let path = request.next().unwrap_or_default();
+    if !settings.host.is_empty() {
+        let host = lines
+            .filter_map(|s| s.split_once(':'))
+            .find(|(key, _)| key.eq_ignore_ascii_case("host"))
+            .map(|(_, v)| v.trim().split(':').next().unwrap_or(""))
+            .unwrap_or("");
+        ensure!(
+            settings
+                .host
+                .split(',')
+                .any(|v| v.trim().eq_ignore_ascii_case(host)),
+            "SSR HTTP host mismatch"
+        );
+    }
+    let mut bytes = Vec::new();
+    for part in path.split('%').skip(1) {
+        let hex = part
+            .get(..2)
+            .ok_or_else(|| anyhow::anyhow!("invalid SSR HTTP path"))?;
+        bytes.push(u8::from_str_radix(hex, 16)?);
+        if part.len() != 2 {
+            break;
+        }
+    }
+    ensure!(bytes.len() >= 4, "short SSR HTTP path");
+    bytes.extend_from_slice(&head.bytes[end..]);
+    Ok(bytes.into())
 }

@@ -413,6 +413,23 @@ fn prepare_node(
             }
             users.replace(users_to_load)?;
         }
+        Protocol::Ssr => {
+            ensure!(
+                matches!(spec.transport, Transport::Raw)
+                    && matches!(spec.security, Security::None)
+                    && spec.server_key.is_none()
+                    && spec.user_set.is_none(),
+                "ShadowsocksR requires native TCP/UDP and a password"
+            );
+            let server = proxy_core::protocol::ssr::Server::new(
+                spec.ssr.context("ssr settings required")?,
+                &spec.cipher.context("SSR requires cipher")?,
+                spec.password.context("SSR requires password")?.read(base)?,
+            )?;
+            shadowsocks = Some(proxy_core::protocol::shadowsocks::Server::shadowsocksr(
+                server,
+            ));
+        }
         Protocol::Shadowsocks => {
             ensure!(
                 matches!(spec.transport, Transport::Raw)

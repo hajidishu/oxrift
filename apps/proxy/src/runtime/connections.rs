@@ -535,7 +535,7 @@ pub(super) async fn connection(
                 }
             }
         }
-        Protocol::Shadowsocks => {
+        Protocol::Ssr | Protocol::Shadowsocks => {
             let server = node
                 .shadowsocks
                 .as_ref()

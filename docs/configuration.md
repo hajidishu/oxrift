@@ -196,7 +196,7 @@ outbounds:
 | Mixed | [HTTP 与 SOCKS5 共用端口](inbounds/mixed.md)，两种协议共享认证用户。 |
 | SSH | 通过 SSH 端口转发代理 TCP，支持密码或私钥认证。 [SSH 出站](outbounds/ssh.md) |
 | WireGuard | [入站](inbounds/wireguard.md) 按 Peer 公钥认证并校验来源地址。一个出站连接一个对端，用户态转发 TCP 和 UDP。 [WireGuard 出站](outbounds/wireguard.md) |
-| ShadowsocksR | SSR 出站提供 TCP 与 UDP，认证和混淆参数写在 `ssr` 下。 [ShadowsocksR 出站](outbounds/ssr.md) |
+| ShadowsocksR | 入站和出站提供 TCP 与 UDP，认证和混淆参数写在 `ssr` 下。[入站](inbounds/ssr.md) · [出站](outbounds/ssr.md) |
 | HTTP | 入站用 `user_set` 启用 Basic 认证。出站通过 CONNECT 转发 TCP，可用 `username`、`password` 认证，并可启用 TLS。[入站](inbounds/http.md) · [出站](outbounds/http.md) |
 | SOCKS5 | `udp_over_tcp` 两端可选。入站通过 `user_set` 认证，出站可用 `username`、`password` 认证。[入站](inbounds/socks5.md) · [出站](outbounds/socks5.md) |
 | VLESS | 入站 `decryption`、出站 `encryption` 配置协议加密。`flow`、`packet_encoding` 控制 Vision 和 UDP 封装，两端均可配置 `multiplex`、`udp_over_tcp`。[入站](inbounds/vless.md) · [出站](outbounds/vless.md) |
