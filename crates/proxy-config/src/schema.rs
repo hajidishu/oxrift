@@ -319,7 +319,10 @@ pub struct Snell {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SnellMode {
+    Default,
     Unshaped,
+    #[serde(rename = "unsafe-raw")]
+    UnsafeRaw,
 }
 
 #[derive(Clone, Debug, Deserialize)]

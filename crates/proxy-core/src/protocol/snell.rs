@@ -1,3 +1,4 @@
+mod profile;
 mod record;
 
 use std::{
@@ -26,6 +27,8 @@ struct Profile {
     psk: Arc<Zeroizing<Vec<u8>>>,
     version: u8,
     replay: Option<Arc<Replay>>,
+    shape: Option<Arc<profile::Shape>>,
+    raw: bool,
 }
 
 impl Profile {
@@ -34,17 +37,21 @@ impl Profile {
         ensure!(!psk.is_empty(), "Snell PSK is empty");
         match (version, mode) {
             (1..=5, None) => {}
-            (6, Some(SnellMode::Unshaped)) => {
+            (6, _) => {
                 ensure!(
                     (12..=255).contains(&psk.len()),
                     "Snell v6 PSK must contain 12 to 255 bytes"
                 );
             }
-            _ => bail!("Snell supports versions 1 through 5 and version 6 with mode unshaped"),
+            _ => bail!("Snell supports v1–v6; mode applies only to v6"),
         }
+        let shape = (version == 6 && matches!(mode, None | Some(SnellMode::Default)))
+            .then(|| Arc::new(profile::Shape::new(&psk)));
         Ok(Self {
             psk,
             version,
+            shape,
+            raw: mode == Some(SnellMode::UnsafeRaw),
             replay: None,
         })
     }
@@ -77,6 +84,7 @@ impl RecordStream<Stream> {
         let mut id = [0; 255];
         self.read_exact(&mut id[..id_length]).await?;
         self.set_reuse(command == 5);
+        self.set_packet_mode(command == 6);
         match command {
             1 | 5 => {
                 let host = read_host(self).await?;
@@ -148,6 +156,7 @@ impl Client {
         stream.flush().await?;
         // Some servers combine the success byte with the first target payload.
         stream.expect_reply();
+        stream.set_packet_mode(request.get(1) == Some(&6));
         stream.set_reuse(self.profile.version == 2);
         Ok(Box::new(stream))
     }

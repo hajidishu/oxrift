@@ -64,7 +64,7 @@ Oxrift 出站要求握手站支持 TLS 1.3，并验证证书链和域名。入�
 | 协议 | 配置要点 |
 | --- | --- |
 | [Shadowsocks](../outbounds/shadowsocks.md) | 经典 AEAD 和 2022 均支持。与 simple-obfs 二选一。 |
-| [Snell](../outbounds/snell.md) | 保留 `snell.psk` 和版本配置。v6 使用 `unshaped`。 |
+| [Snell](../outbounds/snell.md) | 保留 `snell.psk` 和版本配置。v6 的 `mode` 必须与对端一致。 |
 | [VMess](../outbounds/vmess.md) | 建议使用 `auto`、`aes-128-gcm` 或 `chacha20-poly1305` 加密。 |
 | [VLESS](../outbounds/vless.md) | 可搭配 VLESS Encryption。使用 Vision 时必须同时启用 VLESS Encryption。 |
 | [Trojan](../outbounds/trojan.md)、[AnyTLS](../outbounds/anytls.md) | 对端只用 ShadowTLS 时省略 `security`。对端另有内层 TLS 时，两边都要配置。 |
