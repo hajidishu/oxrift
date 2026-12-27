@@ -13,6 +13,30 @@ RAW_GITHUB = "https://raw.githubusercontent.com"
 
 # These crates omit the license files from their published archive.
 UPSTREAM_NOTICES = {
+    ("boringtun", "0.7.1"): (
+        "cloudflare/boringtun/051c9d47dc9c5cb36e461b7d36dcd673820dc98b",
+        ("LICENSE.md",),
+    ),
+    ("delegate", "0.13.5"): (
+        "kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820",
+        ("LICENSE-APACHE", "LICENSE-MIT"),
+    ),
+    ("pageant", "0.2.5"): (
+        "warp-tech/russh/183a22e8f8f490fa09b6eb7bd044ef99d8c4414f",
+        ("LICENSE.txt",),
+    ),
+    ("russh", "0.67.1"): (
+        "warp-tech/russh/44cdd087752f990b02e32ed6558c39050d3bc715",
+        ("LICENSE.txt",),
+    ),
+    ("russh-cryptovec", "0.66.2"): (
+        "warp-tech/russh/783e717f416b0d57b4d85ffb64de6853fb519634",
+        ("LICENSE.txt",),
+    ),
+    ("russh-util", "0.66.0"): (
+        "warp-tech/russh/407355ec6e961934e35c0da37ba3a14cf3a40068",
+        ("LICENSE.txt",),
+    ),
     ("alloc-stdlib", "0.2.4"): (
         "dropbox/rust-alloc-no-stdlib/ae42d22078b98549e987d2f03d12df7b984fde47",
         ("LICENSE",),
