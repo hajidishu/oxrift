@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use super::ip_tunnel::{Datagrams, Session, address};
+use super::ip_tunnel::{Datagrams, Session};
 use anyhow::{Context, Result, ensure};
 use base64::Engine;
 use http::{
@@ -37,7 +37,8 @@ use self::{
     stack::{MAX_FLOWS, MTU},
     transport::Wire,
 };
-pub use server::{Forward, Server};
+pub use super::ip_tunnel::Forward;
+pub use server::Server;
 
 const DEFAULT_PATH: &str = "/.well-known/masque/ip/*/*/";
 const ASSIGN_TIMEOUT: Duration = Duration::from_secs(5);

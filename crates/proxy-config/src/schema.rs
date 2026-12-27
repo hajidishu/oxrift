@@ -229,6 +229,7 @@ pub enum ObfsMode {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inbound {
+    pub wireguard: Option<WireGuardInbound>,
     pub protocol: Protocol,
     pub listen: Option<SocketAddr>,
     pub tun: Option<crate::Tun>,
@@ -360,6 +361,26 @@ pub struct ShadowsocksR {
     pub obfs: String,
     #[serde(default)]
     pub obfs_param: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGuardInbound {
+    pub private_key: SecretValue,
+    pub addresses: Vec<ipnet::IpNet>,
+    pub mtu: Option<u16>,
+    #[serde(deserialize_with = "unique_map")]
+    pub peers: BTreeMap<String, WireGuardPeer>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireGuardPeer {
+    pub public_key: String,
+    pub pre_shared_key: Option<SecretValue>,
+    pub allowed_ips: Vec<ipnet::IpNet>,
+    pub speed_limit: Option<String>,
+    pub persistent_keepalive: Option<u16>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

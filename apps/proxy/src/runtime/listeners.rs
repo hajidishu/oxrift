@@ -16,6 +16,7 @@ use super::connections::{NodeState, Peer, Shared, connection};
 
 pub(super) enum Bound {
     Tcp(TcpListener),
+    Wireguard(UdpSocket),
     MieruUdp(UdpSocket),
     Mkcp(UdpSocket),
     #[cfg(target_os = "linux")]
@@ -33,6 +34,7 @@ pub(super) enum Bound {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum SocketKind {
     Tcp,
+    Wireguard,
     MieruUdp,
     Mkcp,
     Quic,
@@ -42,7 +44,9 @@ pub(super) enum SocketKind {
 
 impl SocketKind {
     pub fn for_node(node: &NodeState) -> Self {
-        if let Some((_, config)) = &node.tproxy {
+        if node.wireguard.is_some() {
+            Self::Wireguard
+        } else if let Some((_, config)) = &node.tproxy {
             Self::Tproxy {
                 tcp: config.network.contains(&proxy_config::TproxyNetwork::Tcp),
                 udp: config.network.contains(&proxy_config::TproxyNetwork::Udp),
@@ -123,6 +127,7 @@ impl Bound {
             #[cfg(not(target_os = "linux"))]
             SocketKind::Tproxy { .. } => anyhow::bail!("TPROXY requires Linux"),
             SocketKind::Mkcp => Self::Mkcp(UdpSocket::bind(address).await?),
+            SocketKind::Wireguard => Self::Wireguard(UdpSocket::bind(address).await?),
             SocketKind::MieruUdp => Self::MieruUdp(UdpSocket::bind(address).await?),
             SocketKind::Quic => Self::Quic(match &node.quic {
                 Some(config) => config.bind(address)?,
@@ -135,7 +140,7 @@ impl Bound {
 
     pub fn endpoint(&self) -> Option<quinn::Endpoint> {
         match self {
-            Self::Tcp(_) | Self::MieruUdp(_) | Self::Mkcp(_) => None,
+            Self::Wireguard(_) | Self::Tcp(_) | Self::MieruUdp(_) | Self::Mkcp(_) => None,
             Self::Quic(endpoint) => Some(endpoint.clone()),
             Self::HttpProxy { udp, .. } => udp.clone(),
             #[cfg(target_os = "linux")]
@@ -198,6 +203,15 @@ impl Bound {
             }
             Self::Tcp(listener) => serve_tcp(listener, state, shared, cancellation).await,
             Self::Mkcp(socket) => super::mkcp::serve(socket, state, shared, cancellation).await,
+            Self::Wireguard(socket) => {
+                let node = state.borrow().clone();
+                let forward = super::masque::forward(&node, &shared, cancellation);
+                if let Some(server) = &node.wireguard
+                    && let Err(e) = server.serve(socket, forward, &node.users).await
+                {
+                    log::warn!("WireGuard listener stopped: {e:#}");
+                }
+            }
             Self::MieruUdp(socket) => {
                 super::mieru::serve_udp(socket, state, shared, cancellation).await
             }

@@ -1,42 +1,25 @@
-use std::{
-    collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    path::Path,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
-use anyhow::Result;
-use bytes::Bytes;
-use http::{Request, StatusCode};
-use proxy_config::{MasqueInbound, Security};
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
-    task::JoinSet,
-    time::{sleep, timeout},
-};
-use tokio_util::sync::CancellationToken;
-
-use crate::{
-    Stream,
-    network::{
-        Stack,
-        packet::{Packet, inspect, udp_reply},
-    },
-    protocol::{Destination, address::Host},
-    relay::{self, BufferBudget},
-    routing::Router,
-};
-
 use super::{
-    Carrier, address, authorization,
+    Carrier, authorization,
     capsules::{Capsule, default_routes},
     path,
     stack::{self, MAX_FLOWS, MTU},
     transport::{self, Wire},
 };
-
-const MAX_UDP_FLOWS: usize = 128;
+use crate::{
+    Stream,
+    network::Stack,
+    protocol::ip_tunnel::{Flows, Forward},
+};
+use anyhow::Result;
+use http::{Request, StatusCode};
+use proxy_config::{MasqueInbound, Security};
+use std::{
+    collections::HashSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use tokio::time::{sleep, timeout};
 
 pub struct Server {
     pub http2: bool,
@@ -44,17 +27,6 @@ pub struct Server {
     path: http::uri::PathAndQuery,
     authorization: http::HeaderValue,
     addresses: Mutex<AddressPool>,
-}
-
-pub struct Forward {
-    pub inbound: String,
-    pub router: Arc<Router>,
-    pub permits: Arc<Semaphore>,
-    pub budget: BufferBudget,
-    pub handshake: Duration,
-    pub connect: Duration,
-    pub idle: Duration,
-    pub stop: CancellationToken,
 }
 
 impl Server {
@@ -215,19 +187,16 @@ impl Drop for AddressLease<'_> {
     }
 }
 
-struct Payload {
-    data: Bytes,
-    _budget: OwnedSemaphorePermit,
-}
-
 impl Forward {
     async fn run(self, wire: Wire, stack: &Arc<Stack>, assigned: &[IpAddr]) -> Result<()> {
         let Wire {
             mut pipe,
             mut tasks,
         } = wire;
-        let mut flows = JoinSet::new();
-        let mut udp = HashMap::<(SocketAddr, SocketAddr), mpsc::Sender<Payload>>::new();
+        let output = pipe.write.clone();
+        let mut flows = Flows::new(MTU, move |p| {
+            let _ = output.try_send(Capsule::Packet(p));
+        });
         let (_, mut wake) = stack.pump(None);
         loop {
             let mut input = None;
@@ -239,59 +208,11 @@ impl Forward {
                     if let Some(done) = done { done??; }
                     return Ok(());
                 },
-                _ = flows.join_next(), if !flows.is_empty() => udp.retain(|_, queue| !queue.is_closed()),
+                _ = flows.tasks.join_next(), if !flows.tasks.is_empty() => flows.reap(),
                 frame = pipe.read.recv() => match frame {
                     None => return Ok(()),
                     Some(Capsule::Packet(packet)) if packet.len() <= MTU => {
-                        match inspect(&packet, assigned) {
-                            Some(Packet::Tcp { source, target, syn }) => {
-                                if syn && let Ok(permit) = self.permits.clone().try_acquire_owned()
-                                    && let Ok(Some(stream)) = stack.accept_tcp(source, target)
-                                {
-                                    let router = self.router.clone();
-                                    let inbound = self.inbound.clone();
-                                    let budget = self.budget.clone();
-                                    let connect = self.connect;
-                                    let idle = self.idle;
-                                    flows.spawn(crate::network::outbound::inherit_receiver(async move {
-                                        let _permit = permit;
-                                        timeout(connect, stream.ready()).await??;
-                                        let mut stream = stream;
-                                        let mut remote = router.tcp_ingress(&inbound,source,&budget,connect).open(&address(target),&mut stream,None).await?;
-                                        relay::relay(&mut stream, &mut *remote, &budget, idle, None, |_, _| {}).await?;
-                                        Ok(())
-                                    }));
-                                }
-                                input = Some(packet);
-                            }
-                            Some(Packet::Udp { source, target, data }) => {
-                                if let Ok(budget) = self.budget.try_packet(data.len()) {
-                                    let payload = Payload { data: Bytes::copy_from_slice(data), _budget: budget };
-                                    let key = (source, target);
-                                    if let Some(queue) = udp.get(&key).filter(|queue| !queue.is_closed()) {
-                                        let _ = queue.try_send(payload);
-                                    } else if udp.len() < MAX_UDP_FLOWS
-                                        && let Ok(permit) = self.permits.clone().try_acquire_owned()
-                                    {
-                                        let (queue, receive) = mpsc::channel(8);
-                                        let _ = queue.try_send(payload);
-                                        udp.insert(key, queue);
-                                        let router = self.router.clone();
-                                        let inbound = self.inbound.clone();
-                                        let connect = self.connect;
-                                        let idle = self.idle;
-                                        let write = pipe.write.clone();
-                                        let budget=self.budget.clone();
-                                        flows.spawn(crate::network::outbound::inherit_receiver(async move {
-                                            let _permit = permit;
-                                            let context = UdpFlow { router, inbound, source, target, connect, idle,budget };
-                                            context.run(receive, write).await
-                                        }));
-                                    }
-                                }
-                            }
-                            None => {}
-                        }
+                        input=flows.dispatch(&self,stack,packet,assigned,None);
                     }
                     _ => {}
                 },
@@ -300,76 +221,5 @@ impl Forward {
             stack::flush(&pipe.write, packets)?;
             wake = delay;
         }
-    }
-}
-
-struct UdpFlow {
-    budget: BufferBudget,
-    router: Arc<Router>,
-    inbound: String,
-    source: SocketAddr,
-    target: SocketAddr,
-    connect: Duration,
-    idle: Duration,
-}
-
-impl UdpFlow {
-    async fn run(
-        self,
-        receive: mpsc::Receiver<Payload>,
-        write: mpsc::Sender<Capsule>,
-    ) -> Result<()> {
-        let destination = address(self.target);
-        let (mut receive, found) = self
-            .router
-            .udp_packets(
-                &self.inbound,
-                &destination,
-                receive,
-                |p| &p.data,
-                &self.budget,
-            )
-            .await;
-        let mut remote = timeout(
-            self.connect,
-            self.router.udp_tunnel(
-                &self.inbound,
-                self.source,
-                &destination,
-                found.as_ref(),
-                None,
-            ),
-        )
-        .await??;
-        loop {
-            let active = timeout(self.idle, async {
-                tokio::select! {
-                    payload = receive.recv() => {
-                        let Some(payload) = payload else { return Ok::<_, anyhow::Error>(false); };
-                        remote.send(&destination, &payload.data).await?;
-                    }
-                    result = remote.receive_from() => {
-                        let (data, endpoint) = result?;
-                        let reply = endpoint.and_then(socket_addr).filter(|addr| addr.is_ipv4() == self.source.is_ipv4()).unwrap_or(self.target);
-                        if let Some(packet) = udp_reply(reply, self.source, &data, MTU) {
-                            let _ = write.try_send(Capsule::Packet(packet));
-                        }
-                    }
-                }
-                Ok(true)
-            }).await;
-            match active {
-                Ok(Ok(true)) => {}
-                Ok(Err(error)) => return Err(error),
-                _ => return Ok(()),
-            }
-        }
-    }
-}
-
-fn socket_addr(destination: Destination) -> Option<SocketAddr> {
-    match destination.host {
-        Host::Ip(ip) => Some(SocketAddr::new(ip, destination.port)),
-        Host::Domain(_) => None,
     }
 }

@@ -136,6 +136,7 @@ fn prepare_node(
         .flatten()
         .map(Arc::new);
     let users = Arc::new(Users::default());
+    let mut wireguard = None;
     let mut shadowsocks = None;
     let mut quic = None;
     let mut anytls = None;
@@ -267,6 +268,38 @@ fn prepare_node(
                 &spec.security,
                 base,
                 live,
+            )?);
+        }
+        Protocol::Wireguard => {
+            ensure!(
+                matches!(spec.transport, Transport::Raw)
+                    && matches!(spec.security, Security::None)
+                    && spec.user_set.is_none()
+                    && spec.password.is_none()
+                    && spec.cipher.is_none()
+                    && spec.server_key.is_none(),
+                "WireGuard uses native UDP and wireguard.peers"
+            );
+            let settings = spec.wireguard.context("wireguard settings required")?;
+            users.replace(
+                settings
+                    .peers
+                    .values()
+                    .enumerate()
+                    .map(|(i, peer)| {
+                        let uid = i as u64 + 1;
+                        Ok(UserSpec {
+                            uid,
+                            uuid: proxy_core::users::synthetic_uid(uid),
+                            flow: None,
+                            speed_limit: peer.speed_limit.as_deref().map_or(Ok(0), parse_speed)?,
+                            device_limit: 0,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            )?;
+            wireguard = Some(proxy_core::protocol::wireguard::Server::new(
+                settings, base,
             )?);
         }
         Protocol::Snell => {
@@ -474,7 +507,9 @@ fn prepare_node(
     } else {
         None
     };
-    let ingress = if masque.is_some() || naive.is_some() {
+    let ingress = if wireguard.is_some() {
+        None
+    } else if masque.is_some() || naive.is_some() {
         if naive.as_ref().is_some_and(|server| server.http2)
             || masque.as_ref().is_some_and(|server| server.http2)
         {
@@ -503,6 +538,7 @@ fn prepare_node(
     let mut state = NodeState::local(name, spec.protocol, ingress, users, router);
     state.udp_over_tcp = spec.udp_over_tcp;
     state.credentials = credentials;
+    state.wireguard = wireguard;
     state.shadowsocks = shadowsocks;
     state.tproxy = tproxy;
     state.quic = quic;

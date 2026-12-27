@@ -152,6 +152,10 @@ pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {
 impl ProxyConfig {
     fn validate(&self) -> Result<()> {
         for (name, inbound) in &self.inbounds {
+            ensure!(
+                (inbound.protocol == crate::Protocol::Wireguard) == inbound.wireguard.is_some(),
+                "inbounds.{name}: wireguard settings must be supplied only for WireGuard"
+            );
             if let Some(wrapper) = &inbound.wrapper {
                 wrapper
                     .validate(inbound.protocol, &inbound.transport, &inbound.security)

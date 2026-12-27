@@ -11,6 +11,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use futures_util::future::BoxFuture;
+mod forward;
+pub(crate) use forward::Flows;
+pub use forward::Forward;
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::Arc,

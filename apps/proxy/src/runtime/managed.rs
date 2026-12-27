@@ -636,6 +636,7 @@ async fn apply(
         trojan,
         vmess,
         snell: None,
+        wireguard: None,
         masque: None,
         naive,
         mieru,

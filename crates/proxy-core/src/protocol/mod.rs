@@ -19,7 +19,7 @@ pub mod tuic;
 pub mod uot;
 pub mod vless;
 pub mod vmess;
-pub(crate) mod wireguard;
+pub mod wireguard;
 pub mod xudp;
 
 pub use address::Destination;

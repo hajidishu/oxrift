@@ -1,3 +1,5 @@
+mod server;
+pub use server::Server;
 use std::{
     net::{IpAddr, SocketAddr},
     path::Path,

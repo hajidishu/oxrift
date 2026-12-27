@@ -57,6 +57,7 @@ user_sets:
 
 ## 协议
 
+- [WireGuard](wireguard.md)
 - [Mixed](mixed.md)
 - [HTTP](http.md)
 - [TUN](tun.md)
