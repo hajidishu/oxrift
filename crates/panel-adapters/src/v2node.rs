@@ -20,6 +20,7 @@ use crate::{
 
 pub struct V2Node {
     devices: tokio::sync::Mutex<devices::Cache>,
+    reported: std::sync::Mutex<BTreeMap<u64, Vec<u64>>>,
     trusted_proxies: Option<proxy_config::TrustedProxies>,
     base: Url,
     token: String,
@@ -65,6 +66,7 @@ impl V2Node {
         let client = client.build()?;
         Ok(Self {
             devices: Default::default(),
+            reported: Default::default(),
             base,
             trusted_proxies,
             token,
@@ -250,15 +252,31 @@ impl Panel for V2Node {
 
     fn online<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()> {
         Box::pin(async move {
-            let data: BTreeMap<_, Vec<_>> = data
+            let mut report: BTreeMap<_, Vec<_>> = data
                 .iter()
-                .map(|(uid, ips)| (uid, ips.iter().map(|ip| format!("{ip}_{id}")).collect()))
+                .map(|(&uid, ips)| (uid, ips.iter().map(|ip| format!("{ip}_{id}")).collect()))
                 .collect();
-            self.post(id, ONLINE, &data)
+            // shuv2b updates only the users present in this node's snapshot.
+            // Remember ambiguous deliveries too, so a lost response cannot strand a slot.
+            let current: Vec<_> = data.keys().copied().collect();
+            {
+                let mut history = self.reported.lock().expect("online history lock");
+                let previous = history.entry(id).or_default();
+                for &uid in previous.iter() {
+                    report.entry(uid).or_default();
+                }
+                *previous = report.keys().copied().collect();
+            }
+            self.post(id, ONLINE, &report)
                 .await
                 .map_err(|error| match error {
                     TrafficError::NotApplied(error) | TrafficError::Unconfirmed(error) => error,
-                })
+                })?;
+            self.reported
+                .lock()
+                .expect("online history lock")
+                .insert(id, current);
+            Ok(())
         })
     }
 }
