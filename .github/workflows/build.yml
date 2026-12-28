@@ -117,10 +117,15 @@ jobs:
           sudo oxriftctl start
           sudo oxriftctl restart
           systemctl is-active --quiet oxrift.service
-          sudo oxriftctl uninstall
+          echo 1 | sudo oxriftctl uninstall
+          systemctl is-active --quiet oxrift.service
+          echo 2 | sudo oxriftctl uninstall
           test ! -e /usr/local/bin/oxrift
           test ! -e /usr/local/bin/oxriftctl
           sudo test -f /etc/oxrift/oxrift.yaml
+          sudo bash "$installer" "$tag"
+          echo 3 | sudo oxriftctl uninstall
+          sudo test ! -e /etc/oxrift
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}

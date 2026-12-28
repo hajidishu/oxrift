@@ -53,7 +53,9 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 | `oxriftctl enable` / `disable` | 开启或取消开机自启 |
 | `oxriftctl version` | 查看内核版本 |
 | `oxriftctl update` | 更新到最新正式版并启动服务，可在后面指定版本，如 `v0.0.6` |
-| `oxriftctl uninstall` | 停止并卸载服务、内核和管理工具，保留 `/etc/oxrift` 中的配置和缓存 |
+| `oxriftctl uninstall` | 打开卸载确认菜单 |
+
+卸载时选 `1` 或直接回车取消。选 `2` 移除服务、内核和管理工具，保留配置和缓存。选 `3` 还会永久删除整个 `/etc/oxrift/` 目录，包括证书、私钥和未上报的流量记录。
 
 ### 在同一台服务器接入多个面板
 

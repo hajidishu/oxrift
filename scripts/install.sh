@@ -57,12 +57,26 @@ manage() {
             "$editor" "$config"
             exec systemctl restart oxrift.service ;;
         uninstall)
+            printf '是否卸载 Oxrift？\n'
+            printf '\033[1;32m1. 不卸载\033[0m\n'
+            printf '\033[1;33m2. 卸载（保留配置和缓存）\033[0m\n'
+            printf '\033[1;31m3. 卸载（删除全部 Oxrift 安装文件，包括全部配置）\033[0m\n'
+            echo "选项 3 会永久删除 $config_dir 下的所有文件，包括证书、私钥和未上报的流量记录。"
+            if ! read -rp '请选择 [1]：' choice || [[ $choice != 2 && $choice != 3 ]]; then
+                echo '已取消卸载。'
+                exit 0
+            fi
             exec 9>/run/lock/oxrift-install.lock
             flock -n 9 || fail '安装或更新正在进行中。'
             systemctl disable --now oxrift.service
             rm -f -- "$unit" "$binary" "$manager"
             systemctl daemon-reload
-            echo "已卸载 Oxrift，配置和缓存保留在 $config_dir。"
+            if [[ $choice == 3 ]]; then
+                rm -rf --one-file-system -- "$config_dir"
+                echo '已卸载 Oxrift 并删除配置和缓存。'
+            else
+                echo "已卸载 Oxrift，配置和缓存保留在 $config_dir。"
+            fi
             exit 0 ;;
         *) fail '请运行 oxriftctl help 查看命令。' ;;
     esac
