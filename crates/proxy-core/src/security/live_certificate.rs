@@ -15,7 +15,8 @@ pub struct LiveCertificate {
 }
 
 pub struct Certificate {
-    key: Arc<CertifiedKey>,
+    pub(super) key: Arc<CertifiedKey>,
+    pub(super) private: rustls::pki_types::PrivateKeyDer<'static>,
     expires: Option<SystemTime>,
 }
 
@@ -29,10 +30,12 @@ impl Certificate {
             rustls_pemfile::certs(&mut Cursor::new(chain)).collect::<std::io::Result<Vec<_>>>()?;
         let key = rustls_pemfile::private_key(&mut Cursor::new(key))?
             .context("missing PEM private key")?;
+        let private = key.clone_key();
         let key = CertifiedKey::from_der(chain, key, &ring::default_provider())?;
         key.keys_match()
             .context("certificate private key mismatch")?;
         Ok(Self {
+            private,
             key: Arc::new(key),
             expires,
         })
@@ -80,8 +83,14 @@ impl fmt::Debug for LiveCertificate {
 
 impl ResolvesServerCert for LiveCertificate {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        let certificate = self.certificate.load();
-        let certificate = certificate.as_ref()?;
+        self.select(hello.server_name())
+            .map(|cert| cert.key.clone())
+    }
+}
+
+impl LiveCertificate {
+    pub(super) fn select(&self, name: Option<&str>) -> Option<Arc<Certificate>> {
+        let certificate = self.certificate.load_full()?;
         if certificate
             .expires
             .is_some_and(|end| SystemTime::now() >= end)
@@ -89,7 +98,7 @@ impl ResolvesServerCert for LiveCertificate {
             return None;
         }
         if let Some(names) = &self.allowed_sni {
-            let name = hello.server_name()?;
+            let name = name?;
             if names.is_empty() {
                 let parsed =
                     rustls::server::ParsedCertificate::try_from(certificate.key.cert.first()?)
@@ -108,6 +117,6 @@ impl ResolvesServerCert for LiveCertificate {
                 return None;
             }
         }
-        Some(certificate.key.clone())
+        Some(certificate)
     }
 }

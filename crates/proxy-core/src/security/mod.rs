@@ -1,4 +1,5 @@
 mod certificate_pin;
+pub mod ech;
 mod fingerprint;
 pub(crate) use fingerprint::Profile;
 mod live_certificate;

@@ -70,6 +70,14 @@ WebSocket、HTTPUpgrade、HTTP/2、gRPC 和 XHTTP 支持从请求头获取地址
 
 先处理 PROXY Protocol，再判断提供 HTTP 请求头的代理是否可信。最终来源 IP 用于在线统计、设备限制和来源路由。HTTP/2 和 HTTP/3 在同一连接上按请求区分来源，XHTTP 分离上下行时采用下载请求的地址。
 
+## 自定义 ECH
+
+在 shuv2b 选择 TLS 和「自定义 ECH」，填写外层域名，让面板生成密钥并更新客户端订阅。节点证书应覆盖客户端实际使用的内层域名。开启「拒绝未知 SNI」时，成功协商 ECH 的连接按内层域名校验。
+
+节点读取 `tls_settings.ech: custom`、`ech_key` 和 `ech_config`。两项必须来自同一组面板生成的 X25519 配置。更新错误时继续使用上一组配置。更换密钥后需要重新获取订阅。
+
+适用于 TCP 上的 TLS，保留普通 TLS 客户端接入。QUIC、HTTP/3、mKCP 和 REALITY 不能选择此模式。由 CDN 终止 ECH 时，在 CDN 上配置即可。
+
 ## 拒绝未知 SNI
 
 在面板开启「拒绝未知 SNI」后，TLS 和 QUIC 握手必须携带匹配的 SNI。优先匹配节点的 DNS 名称列表或单个域名。未指定名称时，按当前证书的域名校验。通配符仅匹配一层子域名。通过 IP 连接的客户端也需要设置正确的服务器名称。

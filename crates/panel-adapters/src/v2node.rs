@@ -348,6 +348,7 @@ impl NodeResponse {
                 .unwrap_or_default(),
             self.trusted_x_forwarded_for.unwrap_or_default(),
         )?;
+        let ech = ingress::ech(&self.settings)?;
         let allowed_sni = ingress::allowed_sni(&self.settings)?;
         let mut node = self.settings.decode(NodeOptions {
             base: self.base_config.base,
@@ -358,6 +359,7 @@ impl NodeResponse {
             security,
         })?;
         node.forwarding = forwarding;
+        node.ech = ech;
         node.allowed_sni = allowed_sni;
         node.online_min_bytes = self
             .base_config

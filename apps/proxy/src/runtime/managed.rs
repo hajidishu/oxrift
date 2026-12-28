@@ -485,6 +485,28 @@ async fn apply(
             )?,
         })
     };
+    if let Some(keys) = &node.ech {
+        ensure!(
+            quic.is_none()
+                && quic_transport.is_none()
+                && !matches!(node.protocol, NodeProtocol::Naive { http3: Some(_), .. }),
+            "custom ECH requires TCP TLS, QUIC is unsupported"
+        );
+        let identity = match live {
+            Some(live) => live.clone(),
+            None => {
+                let pem = tls.as_deref().context("missing ECH TLS certificate")?;
+                Arc::new(proxy_core::security::LiveCertificate::from_pem(
+                    &pem.certificate,
+                    &pem.private_key,
+                )?)
+            }
+        };
+        ingress
+            .as_mut()
+            .context("ECH requires TCP TLS")?
+            .enable_ech(keys, identity, &alpn)?;
+    }
     if node.forwarding.missing_trusted_proxies() {
         log::warn!(
             "{}: ignoring trusted_x_forwarded_for without trusted_proxies",

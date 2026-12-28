@@ -433,6 +433,7 @@ impl NodeSettings {
             push_interval: Duration::from_secs(base.push_interval),
             online_min_bytes: 0,
             forwarding: Default::default(),
+            ech: None,
             allowed_sni: None,
             report_min_bytes: base.node_report_min_traffic.saturating_mul(1000),
         })

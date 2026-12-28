@@ -34,7 +34,7 @@ curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift
 
 从 v0.0.2 起，可以在 [GitHub Releases](https://github.com/hajidishu/oxrift/releases) 直接下载对应系统的可执行文件。Linux 下载后要赋予执行权限，例如 `chmod +x oxrift-linux-amd64`。Windows 使用 `oxrift-windows-amd64.exe`。项目和第三方许可证可在发布页单独下载。
 
-也可以在仓库根目录用 Rust 1.92 或更新版本编译。
+也可以在仓库根目录用 Rust 1.92 或更新版本编译。构建 AWS-LC 的 TLS 组件需要 C/C++ 工具链、CMake 和 libclang。Windows 如果找不到 libclang，请将 `LIBCLANG_PATH` 指向包含 `libclang.dll` 的目录。
 
 ```sh
 cargo build --release --locked -p oxrift

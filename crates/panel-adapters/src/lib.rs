@@ -44,6 +44,7 @@ pub struct Node {
     pub report_min_bytes: u64,
     pub online_min_bytes: u64,
     pub forwarding: proxy_core::transport::Forwarding,
+    pub ech: Option<std::sync::Arc<proxy_core::security::ech::Keys>>,
     pub allowed_sni: Option<Vec<String>>,
 }
 

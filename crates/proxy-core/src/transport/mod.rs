@@ -39,6 +39,7 @@ pub struct Ingress {
     forwarding: Forwarding,
     transport: Transport,
     tls: Option<tokio_rustls::TlsAcceptor>,
+    ech: Option<Arc<crate::security::ech::Server>>,
     reality: Option<reality::RealityServer>,
     wrapper: Option<wrapper::Server>,
     xhttp: Option<Arc<xhttp::Server>>,
@@ -80,6 +81,7 @@ impl Ingress {
             (tls::acceptor(security, &transport, base, live)?, None)
         };
         Ok(Self {
+            ech: None,
             xhttp: xhttp_server(&transport)?,
             mkcp,
             transport,
@@ -112,6 +114,7 @@ impl Ingress {
 
     fn with_acceptor(transport: Transport, tls: tokio_rustls::TlsAcceptor) -> Result<Self> {
         Ok(Self {
+            ech: None,
             xhttp: xhttp_server(&transport)?,
             mkcp: mkcp_config(&transport, Path::new("."))?,
             transport,
@@ -121,6 +124,24 @@ impl Ingress {
             forwarding: Forwarding::default(),
             switchable: false,
         })
+    }
+
+    pub fn enable_ech(
+        &mut self,
+        keys: &crate::security::ech::Keys,
+        live: Arc<crate::security::LiveCertificate>,
+        alpn: &[String],
+    ) -> Result<()> {
+        ensure!(
+            self.tls.is_some() && !matches!(self.transport, Transport::Mkcp(_)),
+            "ECH requires TCP TLS"
+        );
+        self.ech = Some(crate::security::ech::Server::new(
+            keys,
+            live,
+            tls::alpn(alpn, &self.transport),
+        )?);
+        Ok(())
     }
 
     pub fn with_reality(
@@ -138,6 +159,7 @@ impl Ingress {
             &transport, target, names, key, short_ids,
         )?);
         Ok(Self {
+            ech: None,
             xhttp: xhttp_server(&transport)?,
             mkcp: None,
             transport,
@@ -258,6 +280,8 @@ impl Ingress {
                     return Ok(Incoming::Fallback(stream, target, reason, header));
                 }
             }
+        } else if let Some(ech) = &self.ech {
+            ech.accept(socket, self.switchable).await?
         } else if let Some(tls) = &self.tls {
             if self.switchable {
                 Switchable::wrap(tls.accept(RecordSocket::new(socket)).await?)

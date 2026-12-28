@@ -85,7 +85,7 @@ pub(crate) fn with_alpn_protocols(security: &Security, names: &[&str]) -> Securi
     security
 }
 
-fn alpn(configured: &[String], transport: &Transport) -> Vec<Vec<u8>> {
+pub(crate) fn alpn(configured: &[String], transport: &Transport) -> Vec<Vec<u8>> {
     if !configured.is_empty() {
         return configured
             .iter()
