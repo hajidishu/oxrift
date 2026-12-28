@@ -107,6 +107,16 @@ jobs:
           done
           grep -q 'node_id=12' "$release/panel.log"
           grep -q 'node_id=13' "$release/panel.log"
+          sudo oxriftctl add --interface xbnode --machine-id 7 --api-host https://localhost --api-key example
+          sudo oxriftctl add --interface ppanel --server-id 3,4 --api-host https://localhost --api-key example
+          sudo oxriftctl add --interface ppanel --server-id 4,3 --api-host https://localhost --api-key example
+          sudo oxriftctl check
+          sudo grep -Fx '    machine_id: 7' /etc/oxrift/oxrift.yaml
+          sudo grep -Fx '    server_ids: [3, 4]' /etc/oxrift/oxrift.yaml
+          sudo oxriftctl stop
+          sudo oxriftctl start
+          sudo oxriftctl restart
+          systemctl is-active --quiet oxrift.service
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}

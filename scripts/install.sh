@@ -2,7 +2,7 @@
 set -euo pipefail
 
 fail() {
-    printf 'Oxrift 安装失败：%s\n' "$*" >&2
+    printf 'Oxrift 操作失败：%s\n' "$*" >&2
     exit 1
 }
 
@@ -19,6 +19,64 @@ config="$config_dir/oxrift.yaml"
 unit=/etc/systemd/system/oxrift.service
 binary=/usr/local/bin/oxrift
 manager=/usr/local/bin/oxriftctl
+
+edit_only=false
+
+manage() {
+    local action=${1:-menu} choice
+    if (($#)); then shift; fi
+    if [[ $action == menu ]]; then
+        local -a actions=(exit start stop restart status log enable disable edit check update version add)
+        cat <<'MENU'
+Oxrift 管理
+ 1 启动        2 停止        3 重启
+ 4 查看状态    5 查看日志    6 开机自启
+ 7 取消自启    8 编辑配置    9 检查配置
+10 更新内核   11 查看版本   12 添加面板
+ 0 退出
+MENU
+        read -rp '请选择操作：' choice
+        [[ $choice =~ ^([0-9]|1[0-2])$ ]] || fail '无效的选项。'
+        action=${actions[choice]}
+        if [[ $action == add ]]; then
+            read -rp '接口 (v2node/xbnode/ppanel)：' panel_interface
+            case $panel_interface in
+                v2node) id_option=--node-id ;;
+                xbnode) id_option=--machine-id ;;
+                ppanel) id_option=--server-id ;;
+                *) fail '不支持的接口。' ;;
+            esac
+            read -rp '绑定名（回车自动生成）：' panel_name
+            read -rp '面板地址：' api_host
+            read -rp "$id_option（多个 ID 用英文逗号分隔）：" ids
+            read -rsp '通讯密钥：' api_key
+            echo
+        fi
+    fi
+    case $action in
+        exit) exit 0 ;;
+        help|-h|--help)
+            echo 'oxriftctl [start|stop|restart|status|log|enable|disable|edit|check|version|update [vX.Y.Z]|add 面板参数]'
+            echo 'oxriftctl add --interface v2node --api-host https://panel.example.com --node-id 12 --api-key KEY'
+            echo 'XBNode 用 --machine-id，PPanel 用 --server-id。可用 --name 指定绑定名。'
+            exit 0 ;;
+        version) exec "$binary" --version ;;
+        start|stop|restart|status|enable|disable) exec systemctl "$action" oxrift.service ;;
+        log|logs) exec journalctl -u oxrift.service -n 100 -f ;;
+        check) exec runuser -u oxrift -- "$binary" check --config "$config" ;;
+        update) [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z]' ;;
+        add) add_only=true ;;
+        edit) edit_only=true ;;
+        *) fail '请运行 oxriftctl help 查看命令。' ;;
+    esac
+}
+
+if [[ ${0##*/} == oxriftctl ]]; then
+    [[ $EUID -eq 0 || ${1:-} =~ ^(help|--help|-h|version|status)$ ]] || fail '请用 root 用户运行。'
+    manage "$@"
+    if (($#)); then shift; fi
+    if [[ $edit_only == true && $# != 0 ]]; then fail '用法：oxriftctl edit'; fi
+fi
 
 while (($#)); do
     case $1 in
@@ -61,7 +119,7 @@ if [[ -n $panel_interface ]]; then
 fi
 
 has_yaml() {
-    python3 -I -c 'import yaml' 2>/dev/null
+    /usr/bin/python3 -I -c 'import yaml' 2>/dev/null
 }
 
 dependencies() {
@@ -78,6 +136,9 @@ dependencies() {
     command -v flock >/dev/null && command -v runuser >/dev/null || packages+=(util-linux)
     if ! command -v useradd >/dev/null; then
         if [[ $family == apt ]]; then packages+=(passwd); else packages+=(shadow-utils); fi
+    fi
+    if [[ $edit_only == true && -z ${VISUAL:-}${EDITOR:-} ]] && ! command -v nano >/dev/null && ! command -v vi >/dev/null; then
+        packages+=(nano)
     fi
     if [[ -n $panel_interface ]] && ! has_yaml; then
         packages+=(python3)
@@ -101,14 +162,14 @@ write_config() {
         printf 'schema_version: 2\n'
         return
     fi
-    PANEL_KEY=$api_key python3 -I - "$config" "$panel_interface" "$api_host" "$ids" "$panel_name" <<'PY'
+    PANEL_KEY=$api_key /usr/bin/python3 -I - "$config" "$panel_interface" "$api_host" "$ids" "$panel_name" <<'PY'
 import json, os, sys
 from pathlib import Path
 import yaml
 
 path, kind, url, ids, name = sys.argv[1:]
 path = Path(path)
-source = path.read_text(encoding="utf-8") if path.exists() else "schema_version: 2\n"
+source = path.read_bytes().decode("utf-8") if path.exists() else "schema_version: 2\n"
 key = os.environ["PANEL_KEY"]
 numbers = ids.split(",")
 if len(set(numbers)) != len(numbers):
@@ -139,7 +200,7 @@ for existing, panel in bindings.items():
         previous = [previous]
     if set(numbers).intersection(previous):
         if (not name or name == existing) and set(numbers) == set(previous) and panel.get(secret) == key:
-            sys.stdout.write(source)
+            sys.stdout.buffer.write(source.encode("utf-8"))
             sys.exit()
         sys.exit("面板 ID 与已有绑定重叠，请使用 oxriftctl edit 修改")
 taken = set(bindings) | set(data.get("config_files", {}))
@@ -171,18 +232,20 @@ if target.flow_style:
     snippet += ", " if target.value else ""
 else:
     mark = target.value[0][0].start_mark
-    i = mark.index - mark.column
+    i = max(int(source.startswith("\ufeff")), mark.index - mark.column)
     pad = " " * mark.column
     snippet = ""
     if remote is None:
         snippet = pad + "remote_configs:\n"
         pad += "  "
     snippet += pad + entry + "\n" + "".join(pad + "  " + p + "\n" for p in pairs)
+if "\r\n" in source:
+    snippet = snippet.replace("\n", "\r\n")
 result = source[:i] + snippet + source[i:]
 bindings[name] = fields
 if parse(result) != data:
     sys.exit("无法安全追加，请使用 oxriftctl edit")
-sys.stdout.write(result)
+sys.stdout.buffer.write(result.encode("utf-8"))
 PY
 }
 
@@ -196,23 +259,17 @@ case $(uname -m) in
 esac
 
 dependencies
-for command in curl sha256sum systemctl useradd runuser flock; do
+for command in curl sha256sum systemctl useradd runuser flock awk; do
     command -v "$command" >/dev/null || fail "缺少命令 $command。"
 done
 
-repository=https://github.com/hajidishu/oxrift
-if [[ -z $version ]]; then
-    latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest")
-    version=${latest##*/}
-fi
-[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '版本格式应为 v0.0.1。'
-release_url="$repository/releases/download/$version"
-
 work_dir=$(mktemp -d)
 staged_binary=
+staged_manager=
 staged_config=
 cleanup() {
     rm -rf -- "$work_dir"
+    if [[ -n $staged_manager ]]; then rm -f -- "$staged_manager"; fi
     if [[ -n $staged_binary ]]; then
         rm -f -- "$staged_binary"
     fi
@@ -221,6 +278,53 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+
+exec 9>/run/lock/oxrift-install.lock
+flock -n 9 || fail '另一个安装进程正在运行。'
+
+[[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
+
+check_config() {
+    runuser -u oxrift -- "$1" check --config "$2"
+}
+
+stage_config() {
+    staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
+    if [[ $edit_only == true ]]; then
+        cp -- "$config" "$staged_config"
+        local editor=${VISUAL:-${EDITOR:-}}
+        if [[ -z $editor ]]; then
+            editor=$(command -v nano || command -v vi) || fail '请安装 nano 或 vi。'
+        fi
+        "$editor" "$staged_config"
+    else
+        write_config > "$staged_config"
+    fi
+    chgrp oxrift "$staged_config"
+    chmod 0640 "$staged_config"
+}
+
+if [[ $add_only == true || $edit_only == true ]]; then
+    [[ -f $config && ! -L $config ]] || fail '需要常规主配置文件。'
+    stage_config
+    if cmp -s "$staged_config" "$config"; then
+        echo '配置未变化。'
+        exit 0
+    fi
+    check_config "$binary" "$staged_config"
+    mv -fT -- "$staged_config" "$config"
+    systemctl try-restart oxrift.service
+    echo '配置已保存，运行中的服务已请求重启。'
+    exit 0
+fi
+
+repository=https://github.com/hajidishu/oxrift
+if [[ -z $version ]]; then
+    latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest")
+    version=${latest##*/}
+fi
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '版本格式应为 v0.0.1。'
+release_url="$repository/releases/download/$version"
 
 curl -fsSL --retry 3 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
 expected=$(awk -v asset="$asset" '$2 == asset { print $1 }' "$work_dir/SHA256SUMS")
@@ -242,11 +346,6 @@ else
 fi
 [[ $("$download" --version) == "oxrift ${version#v}" ]] || fail '无法运行当前版本的二进制文件。'
 
-exec 9>/run/lock/oxrift-install.lock
-flock -n 9 || fail '另一个安装进程正在运行。'
-
-[[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
-
 if ! id oxrift >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin oxrift
 fi
@@ -258,23 +357,27 @@ if [[ ! -d $config_dir/.oxrift-cache ]]; then
 fi
 config_to_check=$config
 if [[ ! -e $config || -n $panel_interface ]]; then
-    staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-    write_config > "$staged_config"
-    chgrp oxrift "$staged_config"
-    chmod 0640 "$staged_config"
+    stage_config
     config_to_check=$staged_config
 fi
 
 install -d "${binary%/*}"
 staged_binary=$(mktemp "${binary}.XXXXXXXX")
 install -m 0755 "$download" "$staged_binary"
-runuser -u oxrift -- "$staged_binary" check --config "$config_to_check"
+check_config "$staged_binary" "$config_to_check"
+if [[ ! $0 -ef $manager ]]; then
+    staged_manager=$(mktemp "${manager}.XXXXXXXX")
+    install -m 0755 -- "$0" "$staged_manager"
+fi
 if [[ -n $staged_config ]]; then
     if ! cmp -s "$staged_config" "$config"; then
         mv -fT -- "$staged_config" "$config"
     fi
 fi
 mv -fT -- "$staged_binary" "$binary"
+if [[ -n $staged_manager ]]; then
+    mv -fT -- "$staged_manager" "$manager"
+fi
 
 if [[ ! -e $unit && ! -L $unit ]]; then
     cat > "$work_dir/oxrift.service" <<'UNIT'
@@ -306,4 +409,4 @@ systemctl daemon-reload
 systemctl enable oxrift.service
 systemctl restart oxrift.service
 systemctl is-active --quiet oxrift.service
-printf 'Oxrift %s 已安装并启动。配置文件：%s\n' "$version" "$config"
+printf 'Oxrift %s 已安装并启动。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$config"
