@@ -1,4 +1,5 @@
 mod cloudflare;
+mod dns;
 mod http;
 mod order;
 
@@ -12,7 +13,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use instant_acme::LetsEncrypt;
-use proxy_config::{AcmeChallenge, AcmeDns, AcmeRequest, AcmeSettings};
+use proxy_config::{AcmeChallenge, AcmeRequest, AcmeSettings};
 use proxy_core::security::{Certificate, LiveCertificate};
 use reqwest::{Client, Proxy, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -59,7 +60,7 @@ struct Entry {
 struct Requested {
     domains: Vec<String>,
     challenge: AcmeChallenge,
-    dns: Option<cloudflare::Credentials>,
+    dns: Option<dns::Credentials>,
     email: Option<String>,
 }
 
@@ -125,24 +126,11 @@ impl Manager {
         base: &Path,
     ) -> Result<Lease> {
         let domains = request.normalized_domains()?;
-        let dns = match &request.dns {
-            Some(AcmeDns::Cloudflare {
-                api_token,
-                zone_api_token,
-            }) => {
-                let token = api_token.read(base)?;
-                let zone_token = match zone_api_token {
-                    Some(token) => token.read(base)?,
-                    None => token.clone(),
-                };
-                ensure!(
-                    !token.trim().is_empty() && !zone_token.trim().is_empty(),
-                    "Cloudflare ACME token is empty"
-                );
-                Some(cloudflare::Credentials { token, zone_token })
-            }
-            None => None,
-        };
+        let dns = request
+            .dns
+            .as_ref()
+            .map(|config| dns::Credentials::resolve(config, base))
+            .transpose()?;
         let email = match &self.inner.email {
             Some(email) => Some(email.clone()),
             None => email(request.panel_email.as_deref())?,

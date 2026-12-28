@@ -45,6 +45,23 @@ pub struct AcmeRequest {
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "provider", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AcmeDns {
+    #[serde(alias = "aliyun")]
+    Alidns {
+        access_key_id: SecretValue,
+        access_key_secret: SecretValue,
+        zone: Option<String>,
+    },
+    #[serde(alias = "tencentcloud")]
+    Dnspod {
+        secret_id: SecretValue,
+        secret_key: SecretValue,
+        zone: Option<String>,
+    },
+    #[serde(rename = "digitalocean", alias = "digital_ocean")]
+    DigitalOcean {
+        api_token: SecretValue,
+        zone: Option<String>,
+    },
     Cloudflare {
         api_token: SecretValue,
         zone_api_token: Option<SecretValue>,
@@ -53,7 +70,7 @@ pub enum AcmeDns {
 
 impl fmt::Debug for AcmeDns {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Cloudflare").finish_non_exhaustive()
+        formatter.debug_struct("AcmeDns").finish_non_exhaustive()
     }
 }
 

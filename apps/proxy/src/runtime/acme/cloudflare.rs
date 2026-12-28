@@ -1,14 +1,11 @@
-use std::time::Duration;
-
 use anyhow::{Context, Result, ensure};
 use reqwest::{Client, Response, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
-use tokio::time::{Instant, sleep};
+
 use tokio_util::task::TaskTracker;
 
 const API: &str = "https://api.cloudflare.com/client/v4/";
-const DNS: &str = "https://cloudflare-dns.com/dns-query";
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Credentials {
@@ -32,19 +29,6 @@ struct ApiResponse<T> {
 #[derive(Deserialize)]
 struct Record {
     id: String,
-}
-
-#[derive(Deserialize)]
-struct DnsResponse {
-    #[serde(default, rename = "Answer")]
-    answers: Vec<DnsAnswer>,
-}
-
-#[derive(Deserialize)]
-struct DnsAnswer {
-    #[serde(rename = "type")]
-    kind: u16,
-    data: String,
 }
 
 pub(super) async fn prepare(
@@ -102,29 +86,7 @@ pub(super) async fn prepare(
         record: records_url,
         tasks: tasks.clone(),
     };
-    let deadline = Instant::now() + Duration::from_secs(180);
-    loop {
-        let reply = client
-            .get(DNS)
-            .header(reqwest::header::ACCEPT, "application/dns-json")
-            .query(&[("name", name.as_str()), ("type", "TXT")])
-            .send()
-            .await;
-        if let Ok(reply) = reply
-            && let Ok(answer) = reply.json::<DnsResponse>().await
-            && answer
-                .answers
-                .iter()
-                .any(|answer| answer.kind == 16 && answer.data.trim_matches('"') == value)
-        {
-            return Ok(lease);
-        }
-        ensure!(
-            Instant::now() < deadline,
-            "Cloudflare ACME TXT record did not propagate within 180 seconds"
-        );
-        sleep(Duration::from_secs(5)).await;
-    }
+    Ok(lease)
 }
 
 async fn result<T: DeserializeOwned>(response: Response, operation: &str) -> Result<T> {

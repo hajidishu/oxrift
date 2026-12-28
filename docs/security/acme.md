@@ -34,7 +34,7 @@ acme:
 
 ## DNS 验证
 
-DNS 验证支持 Cloudflare API Token，可用于公网 80 不可用或需要通配符证书的情况。在本地代理配置的入站中填写：
+公网 80 不可用或需要通配符证书时，可以选 DNS 验证。下面以 Cloudflare 为例。
 
 ```yaml
 security:
@@ -48,7 +48,57 @@ security:
       # zone_api_token: "分开授权时填写用于查询区域的 Token"
 ```
 
-Token 需要对应域名的 Zone Read 和 DNS Edit 权限。分开授权时，`zone_api_token` 用于查询区域，`api_token` 用于管理验证 TXT 记录。托管入站在面板选「DNS 申请」和 Cloudflare，并填写 DNS API Token。
+Token 需要对应域名的 Zone Read 和 DNS Edit 权限。分开授权时，`zone_api_token` 用于查询区域，`api_token` 用于管理验证 TXT 记录。
+
+### 其他服务商
+
+保留上例的 `domains` 和 `challenge: dns_01`，按服务商替换 `dns`。凭据需要有创建和删除 TXT 记录的权限，建议限定到申请证书的域名。
+
+#### 阿里云 DNS
+
+```yaml
+dns:
+  provider: alidns
+  access_key_id: "填入 AccessKey ID"
+  access_key_secret: "填入 AccessKey Secret"
+  zone: example.com  # 可选，DNS 控制台中的域名
+```
+
+#### 腾讯云 DNSPod
+
+```yaml
+dns:
+  provider: dnspod
+  secret_id: "填入腾讯云 SecretId"
+  secret_key: "填入腾讯云 SecretKey"
+  zone: example.com  # 可选
+```
+
+此处使用腾讯云 API 3.0 密钥。旧版 DNSPod ID 和 Token 不适用。
+
+#### DigitalOcean
+
+```yaml
+dns:
+  provider: digitalocean
+  api_token: "填入 API Token"
+  zone: example.com  # 可选
+```
+
+这三家省略 `zone` 时会通过公共 DNS 查询 SOA，自动查找托管区域。申请 `*.edge.example.com` 时，如果控制台管理的是 `example.com`，就填 `example.com`。若单独托管了 `edge.example.com`，就填子域名。多个区域共用一张证书时请省略该字段。
+
+### 面板配置
+
+V2Node、XBNode 和 PPanel 选择「DNS 申请」。面板支持的选项以实际版本为准。下面是服务商名称和凭据字段示例，请替换其中的值。
+
+| 服务商名称 | 凭据 |
+| --- | --- |
+| `cloudflare` | `CF_DNS_API_TOKEN=你的令牌` |
+| `alidns` | `ALICLOUD_ACCESS_KEY=你的ID,ALICLOUD_SECRET_KEY=你的密钥` |
+| `tencentcloud` 或 `dnspod` | `TENCENTCLOUD_SECRET_ID=你的ID,TENCENTCLOUD_SECRET_KEY=你的密钥` |
+| `digitalocean` | `DO_AUTH_TOKEN=你的令牌` |
+
+面板使用文本框时，多项凭据用英文逗号或换行分隔。除 Cloudflare 外，可以加上 `DNS_ZONE=example.com` 指定区域。Oxrift 通过 Cloudflare 公共 DNS 检查 TXT 记录，验证完成后按记录 ID 清理本次创建的记录。
 
 ## 启动和续期
 

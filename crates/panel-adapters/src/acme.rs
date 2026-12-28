@@ -18,26 +18,51 @@ pub(crate) fn panel_request(
     };
     let dns = if challenge == AcmeChallenge::Dns01 {
         let provider = provider.unwrap_or_default().trim();
-        if !provider.eq_ignore_ascii_case("cloudflare") {
-            bail!("unsupported panel ACME DNS provider {provider:?}");
-        }
-        let token = credential(
-            credentials,
-            &[
-                "CF_DNS_API_TOKEN",
-                "CLOUDFLARE_DNS_API_TOKEN",
-                "CLOUDFLARE_API_TOKEN",
-                "CF_API_TOKEN",
-            ],
-        )
-        .context("missing Cloudflare DNS API token")?;
-        let zone = credential(
-            credentials,
-            &["CF_ZONE_API_TOKEN", "CLOUDFLARE_ZONE_API_TOKEN"],
-        );
-        Some(AcmeDns::Cloudflare {
-            api_token: SecretValue::Literal(token),
-            zone_api_token: zone.map(SecretValue::Literal),
+        let required = |names: &[&str]| {
+            credential(credentials, names)
+                .map(SecretValue::Literal)
+                .with_context(|| format!("missing ACME credential {}", names[0]))
+        };
+        let zone = credential(credentials, &["DNS_ZONE", "ZONE"]);
+        Some(match provider.to_ascii_lowercase().as_str() {
+            "cloudflare" => AcmeDns::Cloudflare {
+                api_token: required(&[
+                    "CF_DNS_API_TOKEN",
+                    "CLOUDFLARE_DNS_API_TOKEN",
+                    "CLOUDFLARE_API_TOKEN",
+                    "CF_API_TOKEN",
+                ])?,
+                zone_api_token: credential(
+                    credentials,
+                    &["CF_ZONE_API_TOKEN", "CLOUDFLARE_ZONE_API_TOKEN"],
+                )
+                .map(SecretValue::Literal),
+            },
+            "alidns" | "aliyun" => AcmeDns::Alidns {
+                access_key_id: required(&[
+                    "ALICLOUD_ACCESS_KEY",
+                    "ALICLOUD_ACCESS_KEY_ID",
+                    "ALIDNS_ACCESS_KEY_ID",
+                    "ALIYUN_ACCESS_KEY_ID",
+                ])?,
+                access_key_secret: required(&[
+                    "ALICLOUD_SECRET_KEY",
+                    "ALICLOUD_ACCESS_KEY_SECRET",
+                    "ALIDNS_ACCESS_KEY_SECRET",
+                    "ALIYUN_ACCESS_KEY_SECRET",
+                ])?,
+                zone,
+            },
+            "tencentcloud" | "dnspod" => AcmeDns::Dnspod {
+                secret_id: required(&["TENCENTCLOUD_SECRET_ID", "DNSPOD_SECRET_ID"])?,
+                secret_key: required(&["TENCENTCLOUD_SECRET_KEY", "DNSPOD_SECRET_KEY"])?,
+                zone,
+            },
+            "digitalocean" | "digital_ocean" => AcmeDns::DigitalOcean {
+                api_token: required(&["DO_AUTH_TOKEN", "DO_API_TOKEN", "DIGITALOCEAN_TOKEN"])?,
+                zone,
+            },
+            _ => bail!("unsupported panel ACME DNS provider {provider:?}"),
         })
     } else {
         None
@@ -63,7 +88,7 @@ fn credential(input: &Value, keys: &[&str]) -> Option<String> {
     for key in keys {
         let value = match input {
             Value::Object(values) => values.get(*key).and_then(Value::as_str),
-            Value::String(text) => text.lines().find_map(|line| {
+            Value::String(text) => text.split([',', '\n']).find_map(|line| {
                 let line = line.trim();
                 let line = line.strip_prefix("export ").unwrap_or(line);
                 let (name, value) = line.split_once('=')?;

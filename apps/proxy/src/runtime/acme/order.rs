@@ -10,7 +10,7 @@ use instant_acme::{
 use reqwest::{Client, Url};
 use tokio::sync::Mutex;
 
-use super::{Inner, Pem, Requested, cloudflare, store_json};
+use super::{Inner, Pem, Requested, dns, store_json};
 
 pub(super) struct Accounts {
     cache: PathBuf,
@@ -113,7 +113,7 @@ impl Inner {
             let response = challenge.key_authorization();
             if let Some(credentials) = &request.dns {
                 dns_leases.push(
-                    cloudflare::prepare(
+                    dns::prepare(
                         &self.client,
                         credentials,
                         &domain,
