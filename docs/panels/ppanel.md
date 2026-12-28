@@ -2,13 +2,7 @@
 
 在 PPanel 的「维护 → 服务器」中添加服务器，启用要运行的入站，再将订阅节点关联到相应的入站。复制服务器 ID 和节点密钥，在 `oxrift.yaml` 中配置。
 
-首次部署见 [Linux 一键安装](https://github.com/hajidishu/oxrift/blob/main/README.md#linux-一键安装)。已安装管理工具时，也可以直接追加面板。
-
-```bash
-oxriftctl add --name ppanel_hk --interface ppanel --api-host 'https://panel.example.com' --server-id 3,4 --api-key '节点密钥'
-```
-
-也可以手动编辑 `oxrift.yaml`。
+首次安装和追加面板都使用同一条 [Linux 一键安装命令](https://github.com/hajidishu/oxrift/blob/main/README.md#linux-一键安装)。也可以手动编辑 `oxrift.yaml`。
 
 ```yaml
 schema_version: 2

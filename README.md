@@ -38,7 +38,7 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 (curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh || wget -qO oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh) && bash oxrift-install.sh --interface ppanel --api-host 'https://panel.example.com' --server-id '3,4' --api-key '节点密钥'
 ```
 
-安装脚本会保留已有配置，启用开机自启并重启服务。首次安装如果没有指定面板，服务会等待配置。可继续添加面板或配置[本地代理](docs/configuration.md)。
+安装脚本会保留已有配置，启用开机自启并重启服务。默认使用 root 运行，不创建系统用户。首次安装如果没有指定面板，服务会等待配置。可继续添加面板或配置[本地代理](docs/configuration.md)。
 
 ### 管理服务
 
@@ -46,25 +46,22 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 
 | 命令 | 作用 |
 | --- | --- |
-| `oxriftctl edit` | 编辑 `/etc/oxrift/oxrift.yaml`，检查通过后保存 |
+| `oxriftctl edit` | 菜单第 0 项。用 vim 打开 `/etc/oxrift/oxrift.yaml`，没有 vim 时用 vi。正常退出编辑器后立即重启，即使未修改配置 |
 | `oxriftctl check` | 检查当前配置 |
 | `oxriftctl start` / `stop` / `restart` | 启动、停止、重启 |
 | `oxriftctl status` / `log` | 查看服务状态或跟踪同步日志 |
 | `oxriftctl enable` / `disable` | 开启或取消开机自启 |
 | `oxriftctl version` | 查看内核版本 |
 | `oxriftctl update` | 更新到最新正式版并启动服务，可在后面指定版本，如 `v0.0.6` |
+| `oxriftctl uninstall` | 停止并卸载服务、内核和管理工具，保留 `/etc/oxrift` 中的配置和缓存 |
 
-### 追加面板
+### 在同一台服务器接入多个面板
 
-已安装后，用菜单的「添加面板」输入密钥，或使用下方命令。将前面任意一条安装命令从 `--interface` 开始的参数放到 `oxriftctl add` 后面即可。
+直接执行上面对应面板的一键安装命令。首次执行会创建主配置，以后执行会在 `remote_configs` 中自动追加实例。每次执行都会安装指定版本（默认最新版）并重启服务，已有连接会中断。
 
-```bash
-oxriftctl add --name hk --interface xbnode --api-host 'https://hk.example.com' --machine-id 7 --api-key '机器 Token'
-```
+脚本按接口、面板地址和单个 ID 去重。已有节点 `12,13` 时，再传入 `13,14` 只会新增 `14`。其他面板可以使用相同 ID。重复传入已有 ID 时保留原密钥，更换密钥请用 `oxriftctl edit`。
 
-`--name` 是可选的自定义绑定名，省略时自动生成 `panel`、`panel_2` 等名称。重复添加同一绑定不会创建副本。同名冲突、相同接口和地址下的 ID 重叠时会停止写入。要更换密钥或修改已有 ID，请用 `oxriftctl edit`。
-
-添加面板和编辑配置都不会升级内核。配置有变化且检查通过时，运行中的服务会重启，已有连接会中断。已停止的服务保持停止。用 `oxriftctl log` 查看面板同步结果。
+实例名默认使用 `panel`、`panel_2` 等，也可以用 `--name hk` 自定义名称。重名时自动添加数字后缀。运行 `oxriftctl log` 查看面板同步结果。
 
 ## 手动运行
 
