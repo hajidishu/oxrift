@@ -132,10 +132,7 @@ impl Ingress {
         live: Arc<crate::security::LiveCertificate>,
         alpn: &[String],
     ) -> Result<()> {
-        ensure!(
-            self.tls.is_some() && !matches!(self.transport, Transport::Mkcp(_)),
-            "ECH requires TCP TLS"
-        );
+        ensure!(self.tls.is_some(), "ECH requires TLS");
         self.ech = Some(crate::security::ech::Server::new(
             keys,
             live,
@@ -203,6 +200,9 @@ impl Ingress {
     }
 
     pub async fn accept_mkcp(&self, stream: Stream) -> Result<Stream> {
+        if let Some(ech) = &self.ech {
+            return Ok(ech.accept_stream(stream).await?);
+        }
         if let Some(tls) = &self.tls {
             return Ok(Box::new(tls.accept(stream).await?));
         }

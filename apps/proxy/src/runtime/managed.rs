@@ -386,9 +386,20 @@ async fn apply(
                 Applied { ready: true, pin };
         }
     };
-    let quic = quic::panel_config(&node.protocol, tls.as_deref(), live)?;
+    let ech_identity = if node.ech.is_some() && live.is_none() {
+        let pem = tls.as_deref().context("missing ECH TLS certificate")?;
+        Some(Arc::new(proxy_core::security::LiveCertificate::from_pem(
+            &pem.certificate,
+            &pem.private_key,
+        )?))
+    } else {
+        None
+    };
+    let live = live.or(ech_identity.as_ref());
+    let mut quic = quic::panel_config(&node.protocol, tls.as_deref(), live)?;
     let xhttp_h3 = node.transport.is_xhttp_h3();
-    let quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) || xhttp_h3 {
+    let mut quic_transport = if matches!(node.transport, proxy_config::Transport::Quic) || xhttp_h3
+    {
         ensure!(
             matches!(
                 node.protocol,
@@ -429,12 +440,22 @@ async fn apply(
     } else {
         None
     };
+    if let Some(keys) = &node.ech {
+        let identity = live.context("ECH requires TLS")?;
+        if let Some(inbound) = &mut quic {
+            proxy_core::security::ech::configure(&mut inbound.config, keys, identity.clone())?;
+        }
+        if let Some(config) = &mut quic_transport {
+            proxy_core::security::ech::configure(config, keys, identity.clone())?;
+        }
+    }
     let naive = if let NodeProtocol::Naive { http2, http3 } = node.protocol {
         Some(super::naive::managed(
             http2,
             http3,
             tls.as_deref(),
             live,
+            node.ech.as_deref(),
             accounts.password_overrides.clone(),
         )?)
     } else {
@@ -485,27 +506,8 @@ async fn apply(
             )?,
         })
     };
-    if let Some(keys) = &node.ech {
-        ensure!(
-            quic.is_none()
-                && quic_transport.is_none()
-                && !matches!(node.protocol, NodeProtocol::Naive { http3: Some(_), .. }),
-            "custom ECH requires TCP TLS, QUIC is unsupported"
-        );
-        let identity = match live {
-            Some(live) => live.clone(),
-            None => {
-                let pem = tls.as_deref().context("missing ECH TLS certificate")?;
-                Arc::new(proxy_core::security::LiveCertificate::from_pem(
-                    &pem.certificate,
-                    &pem.private_key,
-                )?)
-            }
-        };
-        ingress
-            .as_mut()
-            .context("ECH requires TCP TLS")?
-            .enable_ech(keys, identity, &alpn)?;
+    if let (Some(ingress), Some(keys)) = (&mut ingress, &node.ech) {
+        ingress.enable_ech(keys, live.context("ECH requires TLS")?.clone(), &alpn)?;
     }
     if node.forwarding.missing_trusted_proxies() {
         log::warn!(

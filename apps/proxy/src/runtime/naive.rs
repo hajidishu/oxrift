@@ -51,11 +51,12 @@ pub(super) fn managed(
     http3: Option<proxy_config::Congestion>,
     pem: Option<&panel_adapters::PemIdentity>,
     live: Option<&Arc<proxy_core::security::LiveCertificate>>,
+    ech: Option<&proxy_core::security::ech::Keys>,
     overrides: Arc<std::collections::HashMap<uuid::Uuid, String>>,
 ) -> Result<Arc<Server>> {
     let http3 = if let Some(controller) = http3 {
         use proxy_core::protocol::quic;
-        let config = if let Some(live) = live {
+        let mut config = if let Some(live) = live {
             quic::server_live(live, &[], false, controller, false)?
         } else {
             let pem = pem.context("managed Naive requires TLS")?;
@@ -68,6 +69,13 @@ pub(super) fn managed(
                 false,
             )?
         };
+        if let Some(keys) = ech {
+            proxy_core::security::ech::configure(
+                &mut config,
+                keys,
+                live.context("missing Naive ECH certificate")?.clone(),
+            )?;
+        }
         Some((config, controller))
     } else {
         None

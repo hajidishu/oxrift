@@ -50,6 +50,13 @@ impl Server {
         }
     }
 
+    pub(crate) async fn accept_stream(
+        self: &Arc<Self>,
+        stream: crate::Stream,
+    ) -> io::Result<crate::Stream> {
+        Ok(Box::new(self.handshake(stream).await?))
+    }
+
     async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         self: &Arc<Self>,
         socket: S,

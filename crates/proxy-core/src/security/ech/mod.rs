@@ -1,5 +1,8 @@
 //! Server ECH via AWS-LC. Rustls remains the default for other listeners.
+mod packet;
+mod quic;
 mod stream;
+pub use quic::configure;
 
 use super::{Certificate, LiveCertificate};
 use anyhow::{Context, Result, ensure};

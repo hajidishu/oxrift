@@ -76,7 +76,7 @@ WebSocket、HTTPUpgrade、HTTP/2、gRPC 和 XHTTP 支持从请求头获取地址
 
 节点读取 `tls_settings.ech: custom`、`ech_key` 和 `ech_config`。两项必须来自同一组面板生成的 X25519 配置。更新错误时继续使用上一组配置。更换密钥后需要重新获取订阅。
 
-适用于 TCP 上的 TLS，保留普通 TLS 客户端接入。QUIC、HTTP/3、mKCP 和 REALITY 不能选择此模式。由 CDN 终止 ECH 时，在 CDN 上配置即可。
+适用于 TLS 入站，包括 TCP、mKCP 上的 TLS、QUIC 和 HTTP/3。普通 TLS 客户端仍可接入。QUIC 客户端的 ALPN 使用 `h3`。自定义 ECH 不签发会话票据，TUIC 使用完整握手，无法使用 0-RTT。REALITY 不适用。由 CDN 终止 ECH 时，在 CDN 上配置即可。
 
 ## 拒绝未知 SNI
 
