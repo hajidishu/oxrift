@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::poll_fn,
     io,
     net::{IpAddr, SocketAddr},
@@ -31,7 +31,7 @@ const UDP_QUEUE: usize = 4;
 const TIME_WAIT: Duration = Duration::from_secs(12);
 
 struct PacketIo {
-    input: Option<Bytes>,
+    input: VecDeque<Bytes>,
     output: Vec<Bytes>,
     mtu: usize,
 }
@@ -44,7 +44,7 @@ impl Device for PacketIo {
     type TxToken<'a> = Transmit<'a>;
 
     fn receive(&mut self, _: Timestamp) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
-        Some((Receive(self.input.take()?), Transmit(&mut self.output)))
+        Some((Receive(self.input.pop_front()?), Transmit(&mut self.output)))
     }
 
     fn transmit(&mut self, _: Timestamp) -> Option<Self::TxToken<'_>> {
@@ -77,7 +77,6 @@ impl TxToken for Transmit<'_> {
 struct SocketState {
     local_port: Option<u16>,
     incoming: Option<(SocketAddr, SocketAddr)>,
-    closed: Option<Instant>,
 }
 
 struct State {
@@ -85,6 +84,7 @@ struct State {
     device: PacketIo,
     sockets: SocketSet<'static>,
     tcp: HashMap<SocketHandle, SocketState>,
+    closing: Vec<(SocketHandle, Instant)>,
     incoming: HashMap<(SocketAddr, SocketAddr), SocketHandle>,
     udp: HashMap<SocketHandle, u16>,
     next_port: u16,
@@ -101,7 +101,7 @@ pub struct Stack {
 impl Stack {
     pub fn new(ips: &[IpAddr], server: bool, mtu: usize, max_flows: usize) -> Result<Arc<Self>> {
         let mut device = PacketIo {
-            input: None,
+            input: VecDeque::new(),
             output: Vec::new(),
             mtu,
         };
@@ -130,6 +130,7 @@ impl Stack {
                 device,
                 sockets: SocketSet::new(Vec::new()),
                 tcp: HashMap::new(),
+                closing: Vec::new(),
                 incoming: HashMap::new(),
                 udp: HashMap::new(),
                 max_flows,
@@ -145,6 +146,17 @@ impl Stack {
     }
 
     pub fn pump(&self, input: Option<Bytes>) -> (Vec<Bytes>, Duration) {
+        let mut output = Vec::new();
+        let delay = self.pump_into(input, &mut output);
+        (output, delay)
+    }
+
+    // One stack poll per bounded receive batch. Reuse the caller's output storage.
+    pub(crate) fn pump_into(
+        &self,
+        input: impl IntoIterator<Item = Bytes>,
+        output: &mut Vec<Bytes>,
+    ) -> Duration {
         let mut state = self.state();
         let now = Instant::now();
         let timestamp = Timestamp::from_millis(now.duration_since(self.start).as_millis() as i64);
@@ -154,16 +166,17 @@ impl Stack {
             sockets,
             ..
         } = &mut *state;
-        device.input = input;
+        device.input.extend(input);
+        std::mem::swap(&mut device.output, output);
         network.poll(timestamp, device, sockets);
         let delay = network
             .poll_delay(timestamp, sockets)
             .map(Duration::from)
             .unwrap_or(Duration::from_secs(2))
             .min(Duration::from_secs(2));
-        let packets = std::mem::take(&mut device.output);
+        std::mem::swap(&mut device.output, output);
         state.reap(now);
-        (packets, delay)
+        delay
     }
 
     pub fn shutdown(&self) {
@@ -198,7 +211,6 @@ impl Stack {
             SocketState {
                 local_port: Some(port),
                 incoming: None,
-                closed: None,
             },
         );
         self.update.notify_one();
@@ -230,7 +242,6 @@ impl Stack {
             SocketState {
                 local_port: None,
                 incoming: Some(tuple),
-                closed: None,
             },
         );
         state.incoming.insert(tuple, handle);
@@ -292,16 +303,13 @@ impl State {
     fn reap(&mut self, now: Instant) {
         let sockets = &mut self.sockets;
         let incoming = &mut self.incoming;
-        self.tcp.retain(|handle, flow| {
-            let Some(closed) = flow.closed else {
-                return true;
-            };
-            if now.duration_since(closed) < TIME_WAIT
+        self.closing.retain(|(handle, closed)| {
+            if now.duration_since(*closed) < TIME_WAIT
                 && sockets.get::<tcp::Socket>(*handle).is_open()
             {
                 return true;
             }
-            if let Some(tuple) = flow.incoming {
+            if let Some(tuple) = self.tcp.remove(handle).and_then(|flow| flow.incoming) {
                 incoming.remove(&tuple);
             }
             sockets.remove(*handle);
@@ -361,9 +369,7 @@ impl Drop for Tcp {
         } else {
             socket.close();
         }
-        if let Some(flow) = state.tcp.get_mut(&self.handle) {
-            flow.closed = Some(Instant::now());
-        }
+        state.closing.push((self.handle, Instant::now()));
         self.stack.update.notify_one();
     }
 }

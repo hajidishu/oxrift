@@ -33,6 +33,8 @@ use crate::{
     network::{Stack, outbound, source},
 };
 
+const BATCH: usize = 8;
+
 pub(crate) struct Client {
     server: String,
     port: u16,
@@ -199,6 +201,7 @@ async fn drive(
     let mut wake = Duration::ZERO;
     let mut input = vec![0; 65536];
     let mut output = vec![0; 65536 + 32];
+    let mut packets = Vec::new();
     loop {
         let mut frame = None;
         tokio::select! {
@@ -231,9 +234,8 @@ async fn drive(
         let Some(stack) = network.upgrade() else {
             break;
         };
-        let (packets, delay) = stack.pump(frame);
-        wake = delay;
-        for packet in packets {
+        wake = stack.pump_into(frame, &mut packets);
+        for packet in packets.drain(..) {
             match tunnel.encapsulate(&packet, &mut output) {
                 TunnResult::WriteToNetwork(wire) => {
                     socket.send(wire).await?;

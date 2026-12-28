@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use super::key;
+use super::{BATCH, key};
 use crate::{
     network::Stack,
     protocol::{
@@ -168,15 +168,15 @@ impl Server {
         let mut input = vec![0; 65536];
 
         let mut wake = Duration::ZERO;
+        let mut frames = Vec::with_capacity(BATCH);
+        let mut packets = Vec::new();
         loop {
-            let mut frame = None;
-            let mut packets = Vec::new();
             tokio::select! {
                 _=forward.stop.cancelled()=>break,
                 _=stack.update.notified()=>{},
                 _=sleep(wake)=>{},
                 _=flows.tasks.join_next(),if !flows.tasks.is_empty()=>flows.reap(),
-                Some(reply)=rx.recv()=>packets.push(reply),
+                _=rx.recv_many(&mut packets, BATCH)=>{},
                 _=tick.tick()=>{
                     network.limiter.reset_count();
                     for state in network.active.values_mut(){
@@ -191,15 +191,28 @@ impl Server {
                         Err(e) if e.kind()==std::io::ErrorKind::ConnectionReset=>continue,
                         result=>result?,
                     };
-                    if let Some((packet,ip,session)) = network.receive(&input[..size], addr).await {
-                        frame = flows.dispatch(&forward, &stack, packet, &[ip], Some(session));
+                    let mut next = (size, addr);
+                    // Never wait to fill a batch. Return to select for timers and other peers.
+                    for index in 0..BATCH {
+                        let (size, addr) = next;
+                        let tasks = flows.tasks.len();
+                        if let Some((packet,ip,session)) = network.receive(&input[..size], addr).await
+                            && let Some(frame) = flows.dispatch(&forward, &stack, packet, &[ip], Some(session)) {
+                            frames.push(frame);
+                            // Bind a new listening socket to its SYN before another peer can open one.
+                            if flows.tasks.len() != tasks { break; }
+                        }
+                        if index + 1 == BATCH { break; }
+                        next = match socket.try_recv_from(&mut input) {
+                            Ok(value) => value,
+                            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::ConnectionReset) => break,
+                            Err(e) => return Err(e.into()),
+                        };
                     }
                 }
             }
-            let (out, delay) = stack.pump(frame);
-            wake = delay;
-            packets.extend(out);
-            for packet in packets {
+            wake = stack.pump_into(frames.drain(..), &mut packets);
+            for packet in packets.drain(..) {
                 let Some(id) = Tunn::dst_address(&packet).and_then(|ip| self.owner(ip)) else {
                     continue;
                 };

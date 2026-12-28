@@ -121,7 +121,12 @@ impl Flows {
             }) => {
                 if let Ok(budget) = forward.budget.try_packet(data.len()) {
                     let payload = Payload {
-                        data: Bytes::copy_from_slice(data),
+                        // Avoid retaining an oversized padded packet for a tiny datagram.
+                        data: if packet.len() <= data.len() + 64 {
+                            packet.slice_ref(data)
+                        } else {
+                            Bytes::copy_from_slice(data)
+                        },
                         _budget: budget,
                     };
                     let key = (source, target);
