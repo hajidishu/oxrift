@@ -8,7 +8,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::connections::{NodeState, Shared, connection};
+use super::connections::{Handshake, NodeState, Shared, connection};
 
 pub(super) async fn serve(
     socket: UdpSocket,
@@ -62,7 +62,7 @@ pub(super) async fn serve(
                             };
                             drop(handshake);
                             let Ok(Ok(stream)) = stream else { return; };
-                            if let Err(error) = connection(node, shared, stream, peer.into(), cancellation, permit, || {}).await {
+                            if let Err(error) = connection(node, shared, stream, peer.into(), cancellation, permit, Handshake::Mkcp).await {
                                     log::debug!("mKCP connection from {peer}: {error:#}");
                                 }
                         }));

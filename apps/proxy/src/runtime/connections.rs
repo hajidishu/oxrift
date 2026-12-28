@@ -127,6 +127,32 @@ impl From<SocketAddr> for Peer {
     }
 }
 
+// Keep a single connection state machine for all carriers without allocating a
+// callback on the raw TCP path. Failed handshakes drop the permit without signalling.
+pub(super) enum Handshake {
+    Tcp(OwnedSemaphorePermit),
+    Multiplexed(Arc<CancellationToken>, Option<Box<dyn FnOnce() + Send>>),
+    Quic(Option<Box<dyn FnOnce() + Send>>),
+    Mkcp,
+}
+
+impl Handshake {
+    fn complete(self) {
+        let callback = match self {
+            Self::Tcp(permit) => return drop(permit),
+            Self::Multiplexed(ready, callback) => {
+                ready.cancel();
+                callback
+            }
+            Self::Quic(callback) => callback,
+            Self::Mkcp => None,
+        };
+        if let Some(callback) = callback {
+            callback();
+        }
+    }
+}
+
 pub(super) async fn connection(
     node: Arc<NodeState>,
     shared: Arc<Shared>,
@@ -134,8 +160,9 @@ pub(super) async fn connection(
     addresses: Peer,
     cancellation: CancellationToken,
     _permit: OwnedSemaphorePermit,
-    authenticated: impl FnOnce(),
+    handshake: Handshake,
 ) -> Result<()> {
+    let authenticated = move || handshake.complete();
     ensure!(node.fresh(), "panel user data is stale");
     let peer = addresses.remote;
     let protocol = if node.protocol == Protocol::Mixed {

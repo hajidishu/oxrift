@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tokio::{sync::watch, task::JoinSet, time::timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::connections::{NodeState, Shared, connection};
+use super::connections::{Handshake, NodeState, Shared, connection};
 
 pub(super) async fn serve(
     endpoint: quinn::Endpoint,
@@ -54,11 +54,7 @@ pub(super) async fn serve(
                                 let peer = node.ingress.as_ref().map_or(peer, |i| i.client_addr(peer, &stream.headers));
                                 drop(stream.headers);
                                 tasks.spawn(proxy_core::network::outbound::received_on(conn.local_ip().or_else(|| listen.map(|address| address.ip())), async move {
-                                    let on_auth = move || {
-                                        if let Some(authenticate) = stream.authenticate {
-                                            authenticate();
-                                        }
-                                    };
+                                    let on_auth = Handshake::Quic(stream.authenticate);
                                     if let Err(error) = connection(node, shared.clone(), stream.stream, peer.into(), cancellation, permit, on_auth).await {
                                         log::debug!("QUIC stream from {peer}: {error:#}");
                                     }

@@ -12,7 +12,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::connections::{NodeState, Peer, Shared, connection};
+use super::connections::{Handshake, NodeState, Peer, Shared, connection};
 
 pub(super) enum Bound {
     Tcp(TcpListener),
@@ -279,7 +279,7 @@ async fn serve_tcp(
                                     }
                                 }
                                 Ok(Ok(Incoming::One(stream))) => {
-                                    if let Err(error) = connection(node, shared, stream, Peer { remote: peer, local }, cancellation, carrier, move || drop(handshake)).await {
+                                    if let Err(error) = connection(node, shared, stream, Peer { remote: peer, local }, cancellation, carrier, Handshake::Tcp(handshake)).await {
                                         log::debug!("connection from {peer}: {error:#}");
                                     }
                                 }
@@ -325,12 +325,7 @@ async fn serve_tcp(
                                                 let cancellation = cancellation.clone();
                                                 let authenticated = authenticated.clone();
                                                 tasks.spawn(proxy_core::network::outbound::inherit_receiver(async move {
-                                                    let on_auth = move || {
-                                                        authenticated.cancel();
-                                                        if let Some(authenticate) = stream.authenticate {
-                                                            authenticate();
-                                                        }
-                                                    };
+                                                    let on_auth = Handshake::Multiplexed(authenticated, stream.authenticate);
                                                     if let Err(error) = connection(node, shared, stream.stream, Peer { remote: peer, local }, cancellation, permit, on_auth).await {
                                                         log::debug!("connection from {peer}: {error:#}");
                                                     }
