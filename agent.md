@@ -55,6 +55,7 @@ Use a Cargo workspace. Create directories as their responsibilities take shape.
 
 ## Documentation
 
+- Omit sentence-ending periods and Chinese full stops in all changelogs and release notes.
 - Keep project documentation in `docs/`. Use English for this guide and clear, practical language for user-facing documentation.
 - Build the GitHub Pages site from the same Markdown files with VitePress. Keep site navigation in `docs/.vitepress/config.mts` and run `npm ci --prefix docs` followed by `npm run build --prefix docs` to verify documentation changes locally.
 - Follow Mihomo's documentation structure for configuration topics. Start with a small working example, then explain each field, its required status or default, and any behavior users need to operate it.
