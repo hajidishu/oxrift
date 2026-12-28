@@ -36,6 +36,9 @@ enum Login {
     Key(Arc<PrivateKey>),
 }
 
+type Session = Arc<client::Handle<HostKey>>;
+type Slot = Arc<Mutex<Option<Session>>>;
+
 pub(crate) struct Client {
     server: String,
     port: u16,
@@ -43,7 +46,7 @@ pub(crate) struct Client {
     host_key: Arc<PublicKey>,
     login: Login,
     resolver: NodeResolver,
-    sessions: Mutex<source::Cache<Arc<client::Handle<HostKey>>>>,
+    sessions: Mutex<source::Cache<Slot>>,
 }
 
 impl Client {
@@ -95,10 +98,21 @@ impl Client {
         })
     }
 
-    async fn session(&self) -> Result<Arc<client::Handle<HostKey>>> {
+    async fn session(&self) -> Result<Session> {
         let source = source::current();
-        let mut sessions = self.sessions.lock().await;
-        if let Some(session) = sessions.get(&source).filter(|s| !s.is_closed()) {
+        // Coalesce dials for one source without blocking unrelated source addresses.
+        let slot = {
+            let mut sessions = self.sessions.lock().await;
+            if let Some(slot) = sessions.get(&source) {
+                slot.clone()
+            } else {
+                let slot = Slot::default();
+                sessions.put(source, slot.clone());
+                slot
+            }
+        };
+        let mut cached = slot.lock().await;
+        if let Some(session) = cached.as_ref().filter(|s| !s.is_closed()) {
             return Ok(session.clone());
         }
         let socket = self.resolver.tcp(&self.server, self.port).await?;
@@ -127,7 +141,7 @@ impl Client {
         };
         ensure!(auth.success(), "SSH authentication failed");
         let session = Arc::new(handle);
-        sessions.put(source, session.clone());
+        *cached = Some(session.clone());
         Ok(session)
     }
 
