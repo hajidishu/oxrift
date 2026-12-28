@@ -92,10 +92,9 @@ jobs:
           sudo grep -Fx '    interface: v2node' /etc/oxrift/oxrift.yaml
           sudo grep -Fx '    token: "test\"key\\value"' /etc/oxrift/oxrift.yaml
           sudo bash "$installer" "$tag" "${panel[@]}"
-          if sudo bash "$installer" "$tag" --interface v2node --api-host http://127.0.0.1:18080 --node-id 13,99 --api-key other; then
-            echo 'The installer accepted a replacement for the existing panel' >&2
-            exit 1
-          fi
+          sudo bash "$installer" "$tag" --interface v2node --api-host http://127.0.0.1:18080 --node-id 13,99 --api-key 'test"key\value'
+          sudo grep -Fx '    node_ids: [99]' /etc/oxrift/oxrift.yaml
+          test "$(sudo grep -c 'interface: v2node' /etc/oxrift/oxrift.yaml)" = 2
           sudo grep -Fx '    node_ids: [12, 13]' /etc/oxrift/oxrift.yaml
           systemctl is-enabled --quiet oxrift.service
           systemctl is-active --quiet oxrift.service
@@ -107,9 +106,10 @@ jobs:
           done
           grep -q 'node_id=12' "$release/panel.log"
           grep -q 'node_id=13' "$release/panel.log"
-          sudo oxriftctl add --interface xbnode --machine-id 7 --api-host https://localhost --api-key example
-          sudo oxriftctl add --interface ppanel --server-id 3,4 --api-host https://localhost --api-key example
-          sudo oxriftctl add --interface ppanel --server-id 4,3 --api-host https://localhost --api-key example
+          sudo bash "$installer" "$tag" --interface xbnode --machine-id 7 --api-host https://localhost --api-key example
+          sudo bash "$installer" "$tag" --interface ppanel --server-id 3,4 --api-host https://localhost --api-key example
+          sudo bash "$installer" "$tag" --interface ppanel --server-id 4,3 --api-host https://localhost --api-key example
+          test "$(sudo grep -c 'interface: ppanel' /etc/oxrift/oxrift.yaml)" = 1
           sudo oxriftctl check
           sudo grep -Fx '    machine_id: 7' /etc/oxrift/oxrift.yaml
           sudo grep -Fx '    server_ids: [3, 4]' /etc/oxrift/oxrift.yaml
@@ -117,6 +117,10 @@ jobs:
           sudo oxriftctl start
           sudo oxriftctl restart
           systemctl is-active --quiet oxrift.service
+          sudo oxriftctl uninstall
+          test ! -e /usr/local/bin/oxrift
+          test ! -e /usr/local/bin/oxriftctl
+          sudo test -f /etc/oxrift/oxrift.yaml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}
