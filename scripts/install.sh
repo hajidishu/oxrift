@@ -10,60 +10,180 @@ version=
 panel_interface=
 api_host=
 api_key=
-node_ids=
+panel_name=
+ids=
+id_option=
+add_only=false
+config_dir=/etc/oxrift
+config="$config_dir/oxrift.yaml"
+unit=/etc/systemd/system/oxrift.service
+binary=/usr/local/bin/oxrift
+manager=/usr/local/bin/oxriftctl
+
 while (($#)); do
     case $1 in
-        --interface|--api-host|--api-key|--node-id)
+        --interface|--api-host|--api-key|--name|--node-id|--machine-id|--server-id)
             [[ -n ${2:-} ]] || fail "$1 需要填写值。"
             case $1 in
                 --interface) panel_interface=$2 ;;
                 --api-host) api_host=$2 ;;
                 --api-key) api_key=$2 ;;
-                --node-id) node_ids=$2 ;;
+                --name) panel_name=$2 ;;
+                *) [[ -z $id_option ]] || fail '请只填写一次 ID 参数。'
+                   id_option=$1
+                   ids=$2 ;;
             esac
             shift 2
             ;;
         -h|--help)
-            printf '用法：bash install.sh [版本号] [--interface v2node --api-host URL --node-id ID[,ID] --api-key KEY]\n'
-            exit 0
-            ;;
-        --*) fail "未知选项：$1" ;;
-        *)
-            [[ -z $version ]] || fail '只接受一个版本号。'
-            version=$1
-            shift
-            ;;
+            echo 'bash install.sh [vX.Y.Z] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
+            echo 'v2node --node-id 12,13 | xbnode --machine-id 7 | ppanel --server-id 3,4'
+            exit 0 ;;
+        -*) fail "未知选项：$1" ;;
+        *) [[ -z $version && $add_only == false ]] || fail '版本参数错误。'
+           version=$1
+           shift ;;
     esac
 done
 
 case $panel_interface in
-    '')
-        [[ -z $api_host && -z $api_key && -z $node_ids ]] || fail '使用面板参数时请填写 --interface v2node。'
-        ;;
-    v2node)
-        [[ -n $api_host && -n $api_key && -n $node_ids ]] || fail '接入 V2Node 时需要同时填写 --api-host、--node-id 和 --api-key。'
-        [[ $node_ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail '节点 ID 必须是正整数，多个 ID 用英文逗号分隔。'
-        [[ $api_host != *[[:cntrl:]]* && $api_key != *[[:cntrl:]]* ]] || fail '面板地址和密钥不能包含控制字符。'
-        ;;
-    *) fail '不支持指定的面板接口。当前可用接口为 v2node。' ;;
+    '') [[ -z $api_host$api_key$ids$panel_name && $add_only == false ]] || fail '请填写 --interface。' ;;
+    v2node) [[ $id_option == --node-id ]] || fail 'V2Node 需要 --node-id。' ;;
+    xbnode) [[ $id_option == --machine-id && $ids != *,* ]] || fail 'XBNode 需要单个 --machine-id。' ;;
+    ppanel) [[ $id_option == --server-id ]] || fail 'PPanel 需要 --server-id。' ;;
+    *) fail '支持 v2node、xbnode 和 ppanel。' ;;
 esac
+if [[ -n $panel_interface ]]; then
+    [[ -n $api_host && -n $api_key ]] || fail '请提供 --api-host 和 --api-key。'
+    [[ $api_host$api_key != *[[:cntrl:]]* ]] || fail '地址和密钥不能包含控制字符。'
+    [[ -z $panel_name || $panel_name =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || fail '请使用字母或下划线开头的名称，可含数字和短横线。'
+    [[ $ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'ID 必须是正整数，多个 ID 用英文逗号分隔。'
+fi
 
-yaml_string() {
-    local value=${1//\\/\\\\}
-    value=${value//\"/\\\"}
-    printf '"%s"' "$value"
+has_yaml() {
+    python3 -I -c 'import yaml' 2>/dev/null
+}
+
+dependencies() {
+    local family=unknown
+    local -a packages=()
+    if command -v apt-get >/dev/null; then family=apt
+    elif command -v dnf >/dev/null; then family=dnf
+    elif command -v yum >/dev/null; then family=yum
+    fi
+    command -v curl >/dev/null || packages+=(curl)
+    [[ -s /etc/ssl/certs/ca-certificates.crt || -s /etc/pki/tls/certs/ca-bundle.crt ]] || packages+=(ca-certificates)
+    command -v sha256sum >/dev/null || packages+=(coreutils)
+    command -v awk >/dev/null || packages+=(gawk)
+    command -v flock >/dev/null && command -v runuser >/dev/null || packages+=(util-linux)
+    if ! command -v useradd >/dev/null; then
+        if [[ $family == apt ]]; then packages+=(passwd); else packages+=(shadow-utils); fi
+    fi
+    if [[ -n $panel_interface ]] && ! has_yaml; then
+        packages+=(python3)
+        if [[ $family == apt ]]; then packages+=(python3-yaml); else packages+=(python3-pyyaml); fi
+    fi
+    if [[ $version == v0.0.1 ]] && ! command -v tar >/dev/null; then packages+=(tar); fi
+    if ((${#packages[@]})); then
+        case $family in
+            apt)
+                DEBIAN_FRONTEND=noninteractive apt-get update
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}" ;;
+            dnf|yum) "$family" install -y "${packages[@]}" ;;
+            *) fail "请先安装依赖：${packages[*]}" ;;
+        esac
+    fi
+    [[ -z $panel_interface ]] || has_yaml || fail '需要 Python 3 和 PyYAML。'
 }
 
 write_config() {
-    printf 'schema_version: 2\n'
-    case $panel_interface in
-        v2node)
-            printf '\nremote_configs:\n  panel:\n    interface: %s\n' "$panel_interface"
-            printf '    url: %s\n' "$(yaml_string "$api_host")"
-            printf '    token: %s\n' "$(yaml_string "$api_key")"
-            printf '    node_ids: [%s]\n' "${node_ids//,/, }"
-            ;;
-    esac
+    if [[ -z $panel_interface ]]; then
+        printf 'schema_version: 2\n'
+        return
+    fi
+    PANEL_KEY=$api_key python3 -I - "$config" "$panel_interface" "$api_host" "$ids" "$panel_name" <<'PY'
+import json, os, sys
+from pathlib import Path
+import yaml
+
+path, kind, url, ids, name = sys.argv[1:]
+path = Path(path)
+source = path.read_text(encoding="utf-8") if path.exists() else "schema_version: 2\n"
+key = os.environ["PANEL_KEY"]
+numbers = ids.split(",")
+if len(set(numbers)) != len(numbers):
+    sys.exit("ID 不能重复")
+field = {"xbnode":"machine_id", "ppanel":"server_ids", "v2node":"node_ids"}[kind]
+secret = "secret_key" if kind == "ppanel" else "token"
+fields = {"interface": kind, "url": url, secret: key, field: numbers}
+if kind == "xbnode":
+    fields.update(mode="machine", machine_id=ids)
+
+def parse(text):
+    try:
+        return yaml.load(text, Loader=yaml.BaseLoader)
+    except yaml.YAMLError:
+        sys.exit("无法读取 YAML，请检查主配置格式")
+
+data = parse(source)
+if not isinstance(data, dict) or not isinstance(data.get("remote_configs", {}), dict):
+    sys.exit("主配置和 remote_configs 必须是映射")
+bindings = data.setdefault("remote_configs", {})
+for existing, panel in bindings.items():
+    if not isinstance(panel, dict):
+        sys.exit("已有面板配置格式错误")
+    if panel.get("interface") != kind or str(panel.get("url")).rstrip("/") != url.rstrip("/"):
+        continue
+    previous = panel.get(field, [])
+    if kind == "xbnode":
+        previous = [previous]
+    if set(numbers).intersection(previous):
+        if (not name or name == existing) and set(numbers) == set(previous) and panel.get(secret) == key:
+            sys.stdout.write(source)
+            sys.exit()
+        sys.exit("面板 ID 与已有绑定重叠，请使用 oxriftctl edit 修改")
+taken = set(bindings) | set(data.get("config_files", {}))
+if name in taken:
+    sys.exit("绑定名已存在，请更换 --name")
+if not name:
+    name = "panel"
+    n = 1
+    while name in taken:
+        n += 1
+        name = "panel_" + str(n)
+
+# Insert at the YAML mapping boundary without reserializing user settings.
+root = yaml.compose(source, Loader=yaml.BaseLoader)
+remote = next((v for k, v in root.value if k.value == "remote_configs"), None)
+target = remote or root
+encoded = dict(fields)
+encoded["url"] = json.dumps(url, ensure_ascii=False)
+encoded[secret] = json.dumps(key, ensure_ascii=False)
+if kind != "xbnode":
+    encoded[field] = "[" + ", ".join(numbers) + "]"
+pairs = [k + ": " + v for k, v in encoded.items()]
+entry = json.dumps(name) + ":"
+if target.flow_style:
+    i = target.start_mark.index + 1
+    snippet = entry + " {" + ", ".join(pairs) + "}"
+    if remote is None:
+        snippet = "remote_configs: {" + snippet + "}"
+    snippet += ", " if target.value else ""
+else:
+    mark = target.value[0][0].start_mark
+    i = mark.index - mark.column
+    pad = " " * mark.column
+    snippet = ""
+    if remote is None:
+        snippet = pad + "remote_configs:\n"
+        pad += "  "
+    snippet += pad + entry + "\n" + "".join(pad + "  " + p + "\n" for p in pairs)
+result = source[:i] + snippet + source[i:]
+bindings[name] = fields
+if parse(result) != data:
+    sys.exit("无法安全追加，请使用 oxriftctl edit")
+sys.stdout.write(result)
+PY
 }
 
 [[ $EUID -eq 0 ]] || fail '请用 root 用户运行。'
@@ -75,6 +195,7 @@ case $(uname -m) in
     *) fail '支持 x86_64 和 aarch64。' ;;
 esac
 
+dependencies
 for command in curl sha256sum systemctl useradd runuser flock; do
     command -v "$command" >/dev/null || fail "缺少命令 $command。"
 done
@@ -121,24 +242,10 @@ else
 fi
 [[ $("$download" --version) == "oxrift ${version#v}" ]] || fail '无法运行当前版本的二进制文件。'
 
-config_dir=/etc/oxrift
-config="$config_dir/oxrift.yaml"
-unit=/etc/systemd/system/oxrift.service
-binary=/usr/local/bin/oxrift
-
 exec 9>/run/lock/oxrift-install.lock
 flock -n 9 || fail '另一个安装进程正在运行。'
 
-create_config=false
-if [[ ! -e $config && ! -L $config ]]; then
-    create_config=true
-elif [[ -n $panel_interface ]] && ! cmp -s "$config" <(write_config); then
-    if [[ ! -L $config ]] && cmp -s "$config" <(printf 'schema_version: 2\n'); then
-        create_config=true
-    else
-        fail "已有配置 $config，请在文件的 remote_configs 下修改或添加面板。"
-    fi
-fi
+[[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
 
 if ! id oxrift >/dev/null 2>&1; then
     useradd --system --user-group --no-create-home --shell /usr/sbin/nologin oxrift
@@ -150,7 +257,7 @@ if [[ ! -d $config_dir/.oxrift-cache ]]; then
     install -d -m 0750 -o oxrift -g oxrift "$config_dir/.oxrift-cache"
 fi
 config_to_check=$config
-if [[ $create_config == true ]]; then
+if [[ ! -e $config || -n $panel_interface ]]; then
     staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
     write_config > "$staged_config"
     chgrp oxrift "$staged_config"
@@ -163,7 +270,9 @@ staged_binary=$(mktemp "${binary}.XXXXXXXX")
 install -m 0755 "$download" "$staged_binary"
 runuser -u oxrift -- "$staged_binary" check --config "$config_to_check"
 if [[ -n $staged_config ]]; then
-    mv -fT -- "$staged_config" "$config"
+    if ! cmp -s "$staged_config" "$config"; then
+        mv -fT -- "$staged_config" "$config"
+    fi
 fi
 mv -fT -- "$staged_binary" "$binary"
 
