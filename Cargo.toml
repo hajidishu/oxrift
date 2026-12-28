@@ -11,10 +11,10 @@ rust-version = "1.92"
 aes = "0.9"
 anyhow = "1"
 arc-swap = "1.9"
-argon2 = { version = "0.5.3", default-features = false, features = ["alloc"] }
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
 aws-lc-rs = "1"
 base64 = "0.22"
-blake2 = "0.10"
+blake2 = { version = "0.11", default-features = false }
 blake3 = "1"
 bytes = "1"
 chacha20poly1305 = "0.11"
@@ -74,3 +74,4 @@ debug = 0
 [profile.release]
 lto = "thin"
 codegen-units = 1
+strip = "symbols"
