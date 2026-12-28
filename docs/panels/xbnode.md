@@ -2,6 +2,14 @@
 
 在 Xboard 的「服务器管理」中创建机器，将要运行的节点分配给它并启用。复制机器 ID 和 Token，在 Oxrift 的 `oxrift.yaml` 中配置。
 
+首次部署见 [Linux 一键安装](https://github.com/hajidishu/oxrift/blob/main/README.md#linux-一键安装)。已安装管理工具时，也可以直接追加面板。
+
+```bash
+oxriftctl add --name xboard_hk --interface xbnode --api-host 'https://panel.example.com' --machine-id 7 --api-key '机器 Token'
+```
+
+也可以手动编辑 `oxrift.yaml`。
+
 ```yaml
 schema_version: 2
 remote_configs:

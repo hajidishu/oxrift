@@ -2,7 +2,13 @@
 
 从支持 V2Node 接口的面板同步节点和用户。在 `oxrift.yaml` 的 `remote_configs` 下为每个面板连接取一个名称，再填写 `interface: v2node`。
 
-首次部署可以通过 [Linux 一键安装](https://github.com/hajidishu/oxrift/blob/main/README.md#linux-一键安装)指定 `--interface v2node`，并传入面板地址、节点 ID 和通讯密钥。脚本会生成第一份面板配置。
+首次部署见 [Linux 一键安装](https://github.com/hajidishu/oxrift/blob/main/README.md#linux-一键安装)。已安装管理工具时，也可以直接追加面板。
+
+```bash
+oxriftctl add --name panel_a --interface v2node --api-host 'https://panel.example.com' --node-id 12,13 --api-key '节点通讯密钥'
+```
+
+也可以手动编辑 `oxrift.yaml`。
 
 ```yaml
 schema_version: 2

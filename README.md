@@ -12,23 +12,59 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 
 ## Linux 一键安装
 
-适用于运行 systemd 的 x86_64 和 ARM64 Linux，要求 glibc 2.35 或更新版本，并已安装 `curl`。用 root 用户执行其中一条。
+适用于使用 systemd 的 x86_64 或 ARM64 Linux，要求 glibc 2.35 或更新版本。用 root 执行下面任意一条命令。下载脚本需要 curl 或 wget，脚本通过 apt-get、dnf 或 yum 自动补装缺失的依赖。接入面板时会用到 Python 3 和 PyYAML。
 
-**安装或更新 Oxrift**
-
-```bash
-curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh && bash oxrift-install.sh
-```
-
-**安装并接入 V2Node 面板**
+**安装或更新**
 
 ```bash
-curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh && bash oxrift-install.sh --interface v2node --api-host 'https://panel.example.com' --node-id '12' --api-key '你的节点通讯密钥'
+(curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh || wget -qO oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh) && bash oxrift-install.sh
 ```
 
-`--interface` 指定面板 API 接口，目前支持 `v2node`。把示例中的地址、ID 和密钥换成面板提供的值。一个面板有多个节点时，可以写 `--node-id '12,13'`。脚本会生成 `/etc/oxrift/oxrift.yaml` 并启动开机自启的 `oxrift.service`，节点和用户由面板下发。更新时会保留原有配置。更换面板或接入多个面板的写法见 [V2Node 配置](docs/panels/v2node.md)。
+**[V2Node](docs/panels/v2node.md)**，填写节点 ID，多个 ID 用英文逗号分隔
 
-用 `journalctl -u oxrift -f` 查看同步日志。需要手动添加节点时，参见[本地配置](docs/configuration.md)，保存后运行 `systemctl restart oxrift`。
+```bash
+(curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh || wget -qO oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh) && bash oxrift-install.sh --interface v2node --api-host 'https://panel.example.com' --node-id '12,13' --api-key '节点通讯密钥'
+```
+
+**[XBNode](docs/panels/xbnode.md)**，填写 Xboard 机器 ID 和机器 Token
+
+```bash
+(curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh || wget -qO oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh) && bash oxrift-install.sh --interface xbnode --api-host 'https://panel.example.com' --machine-id 7 --api-key '机器 Token'
+```
+
+**[PPanel](docs/panels/ppanel.md)**，填写节点 API 基础地址、服务器 ID 和节点密钥
+
+```bash
+(curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh || wget -qO oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh) && bash oxrift-install.sh --interface ppanel --api-host 'https://panel.example.com' --server-id '3,4' --api-key '节点密钥'
+```
+
+安装脚本会保留已有配置，启用开机自启并重启服务。首次安装如果没有指定面板，服务会等待配置。可继续添加面板或配置[本地代理](docs/configuration.md)。
+
+### 管理服务
+
+运行 `oxriftctl` 打开数字菜单，也可以直接执行命令。
+
+| 命令 | 作用 |
+| --- | --- |
+| `oxriftctl edit` | 编辑 `/etc/oxrift/oxrift.yaml`，检查通过后保存 |
+| `oxriftctl check` | 检查当前配置 |
+| `oxriftctl start` / `stop` / `restart` | 启动、停止、重启 |
+| `oxriftctl status` / `log` | 查看服务状态或跟踪同步日志 |
+| `oxriftctl enable` / `disable` | 开启或取消开机自启 |
+| `oxriftctl version` | 查看内核版本 |
+| `oxriftctl update` | 更新到最新正式版并启动服务，可在后面指定版本，如 `v0.0.6` |
+
+### 追加面板
+
+已安装后，用菜单的「添加面板」输入密钥，或使用下方命令。将前面任意一条安装命令从 `--interface` 开始的参数放到 `oxriftctl add` 后面即可。
+
+```bash
+oxriftctl add --name hk --interface xbnode --api-host 'https://hk.example.com' --machine-id 7 --api-key '机器 Token'
+```
+
+`--name` 是可选的自定义绑定名，省略时自动生成 `panel`、`panel_2` 等名称。重复添加同一绑定不会创建副本。同名冲突、相同接口和地址下的 ID 重叠时会停止写入。要更换密钥或修改已有 ID，请用 `oxriftctl edit`。
+
+添加面板和编辑配置都不会升级内核。配置有变化且检查通过时，运行中的服务会重启，已有连接会中断。已停止的服务保持停止。用 `oxriftctl log` 查看面板同步结果。
 
 ## 手动运行
 
