@@ -108,39 +108,62 @@ unsafe extern "C" fn certificate(ssl: *mut lc::SSL, arg: *mut c_void) -> i32 {
         let Some(cert) = server.identity.select(name) else {
             return 0;
         };
-        i32::from(install(ssl, &cert).is_ok())
+        let Some(identity) = cert.ech.get_or_init(|| Identity::decode(&cert).ok()) else {
+            return 0;
+        };
+        // AWS-LC takes its own references, including across certificate rotation.
+        lc::SSL_set_chain_and_key(
+            ssl,
+            identity.chain.as_ptr(),
+            identity.chain.len(),
+            identity.key,
+            ptr::null(),
+        )
     }
 }
 
-unsafe fn install(ssl: *mut lc::SSL, cert: &Certificate) -> Result<()> {
-    // SSL_use_* and add1 take references. Release each temporary after the call.
-    unsafe {
-        for (i, der) in cert.key.cert.iter().enumerate() {
-            let x = lc::d2i_X509(
+// Cached per certificate generation, only for listeners using ECH.
+pub(super) struct Identity {
+    chain: Vec<*mut lc::CRYPTO_BUFFER>,
+    key: *mut lc::EVP_PKEY,
+}
+
+// Immutable DER buffers and a shared signing key, as for an SSL_CTX.
+unsafe impl Send for Identity {}
+unsafe impl Sync for Identity {}
+
+impl Drop for Identity {
+    fn drop(&mut self) {
+        unsafe {
+            for &cert in &self.chain {
+                lc::CRYPTO_BUFFER_free(cert);
+            }
+            lc::EVP_PKEY_free(self.key);
+        }
+    }
+}
+
+impl Identity {
+    fn decode(cert: &Certificate) -> Result<Self> {
+        unsafe {
+            let der = cert.private.secret_der();
+            let key = lc::d2i_AutoPrivateKey(
                 ptr::null_mut(),
                 &mut der.as_ptr(),
-                der.len().try_into().context("certificate size")?,
+                der.len().try_into().context("key size")?,
             );
-            ensure!(!x.is_null(), "decode ECH certificate");
-            let ok = if i == 0 {
-                lc::SSL_use_certificate(ssl, x)
-            } else {
-                lc::SSL_add1_chain_cert(ssl, x)
+            ensure!(!key.is_null(), "decode ECH certificate key");
+            let mut identity = Self {
+                key,
+                chain: Vec::with_capacity(cert.key.cert.len()),
             };
-            lc::X509_free(x);
-            ensure!(ok == 1, "install ECH certificate");
+            for der in &cert.key.cert {
+                let buffer = lc::CRYPTO_BUFFER_new(der.as_ptr(), der.len(), ptr::null_mut());
+                ensure!(!buffer.is_null(), "allocate ECH certificate");
+                identity.chain.push(buffer);
+            }
+            Ok(identity)
         }
-        let der = cert.private.secret_der();
-        let key = lc::d2i_AutoPrivateKey(
-            ptr::null_mut(),
-            &mut der.as_ptr(),
-            der.len().try_into().context("key size")?,
-        );
-        ensure!(!key.is_null(), "decode ECH certificate key");
-        let ok = lc::SSL_use_PrivateKey(ssl, key);
-        lc::EVP_PKEY_free(key);
-        ensure!(ok == 1, "install ECH certificate key");
-        Ok(())
     }
 }
 

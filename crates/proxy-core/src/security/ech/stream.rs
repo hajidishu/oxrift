@@ -27,7 +27,6 @@ impl Drop for Session {
 struct Stream<S> {
     session: Session,
     socket: S,
-    output: Vec<u8>,
     offset: usize,
     closed: bool,
 }
@@ -84,7 +83,6 @@ impl Server {
         let mut stream = Stream {
             session,
             socket,
-            output: Vec::new(),
             offset: 0,
             closed: false,
         };
@@ -112,28 +110,29 @@ impl Server {
 impl<S: AsyncRead + AsyncWrite + Unpin> Stream<S> {
     fn drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         loop {
-            while self.offset < self.output.len() {
-                let n =
-                    ready!(Pin::new(&mut self.socket).poll_write(cx, &self.output[self.offset..]))?;
-                if n == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                self.offset += n;
+            // Borrow only for this poll. SSL_read can append alerts between polls,
+            // so retain the offset, never the pointer, across backpressure.
+            let bio = unsafe { lc::SSL_get_wbio(self.session.ssl) };
+            let mut data = std::ptr::null();
+            let mut len = 0;
+            if unsafe { lc::BIO_mem_contents(bio, &mut data, &mut len) } != 1 || len < self.offset {
+                return Poll::Ready(Err(failure()));
             }
-            self.offset = 0;
-            self.output.clear();
-            unsafe {
-                let bio = lc::SSL_get_wbio(self.session.ssl);
-                let len = lc::BIO_pending(bio).min(16384);
-                if len == 0 {
-                    return Poll::Ready(Ok(()));
-                }
-                self.output.resize(len, 0);
-                let n = lc::BIO_read(bio, self.output.as_mut_ptr().cast(), len as i32);
-                if n <= 0 {
+            if len == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            let pending = unsafe { std::slice::from_raw_parts(data, len) };
+            let n = ready!(Pin::new(&mut self.socket).poll_write(cx, &pending[self.offset..]))?;
+            if n == 0 {
+                return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+            }
+            self.offset += n;
+            if self.offset == len {
+                if unsafe { lc::BIO_reset(bio) } != 1 {
                     return Poll::Ready(Err(failure()));
                 }
-                self.output.truncate(n as usize);
+                self.offset = 0;
+                return Poll::Ready(Ok(()));
             }
         }
     }

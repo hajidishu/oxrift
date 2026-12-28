@@ -16,6 +16,7 @@ pub struct LiveCertificate {
 
 pub struct Certificate {
     pub(super) key: Arc<CertifiedKey>,
+    pub(super) ech: std::sync::OnceLock<Option<super::ech::Identity>>,
     pub(super) private: rustls::pki_types::PrivateKeyDer<'static>,
     expires: Option<SystemTime>,
 }
@@ -35,6 +36,7 @@ impl Certificate {
         key.keys_match()
             .context("certificate private key mismatch")?;
         Ok(Self {
+            ech: Default::default(),
             private,
             key: Arc::new(key),
             expires,
