@@ -22,7 +22,7 @@ pub struct FakeIp {
     sites: Vec<Arc<Category>>,
     sets: Arc<RuleSets>,
     rules: Vec<String>,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 pub struct Lease {
@@ -110,15 +110,36 @@ impl FakeIp {
             sites: geo_categories(geo, Kind::Site, &spec.geosite)?,
             sets: sets.clone(),
             rules: spec.rule_set,
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 pools,
                 by_name: HashMap::new(),
                 by_address: HashMap::new(),
                 last_cleanup: Instant::now(),
-            }),
+            })),
         })
     }
 
+    /// Used only when the pool definitions and limits have not changed.
+    pub fn reuse_pool(&mut self, previous: &Self) -> Result<()> {
+        ensure!(
+            self.ranges() == previous.ranges()
+                && self.capacity == previous.capacity
+                && self.ttl == previous.ttl,
+            "changing Fake-IP pools requires restart"
+        );
+        self.state = previous.state.clone();
+        Ok(())
+    }
+    pub fn len(&self) -> usize {
+        self.state
+            .lock()
+            .expect("fake IP map lock")
+            .by_address
+            .len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
     pub fn ranges(&self) -> Vec<IpNet> {
         self.state
             .lock()

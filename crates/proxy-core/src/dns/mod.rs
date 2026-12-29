@@ -62,6 +62,23 @@ struct State {
 }
 
 impl Resolver {
+    pub fn cache_entries(&self) -> usize {
+        self.state.as_ref().map_or(0, |s| s.cache.len())
+    }
+    pub fn clear_cache(&self) {
+        if let Some(s) = &self.state {
+            s.cache.clear();
+        }
+    }
+    pub async fn lookup(&self, name: &str) -> Result<Vec<IpAddr>> {
+        Ok(self
+            .routing_addresses(name, 0, None)
+            .await?
+            .into_iter()
+            .map(|a| a.ip())
+            .collect())
+    }
+
     pub(crate) fn new(
         config: Option<Dns>,
         outbounds: &BTreeMap<String, Outbound>,

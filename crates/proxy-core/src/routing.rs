@@ -407,6 +407,22 @@ impl Router {
             })
     }
 
+    pub fn outbound_names(&self) -> impl Iterator<Item = &str> {
+        self.outbounds.keys().map(String::as_str)
+    }
+    pub async fn probe_tcp(&self, name: &str, target: &Destination) -> Result<Stream> {
+        let outbound = self.outbounds.get(name).context("unknown outbound")?;
+        let bind = outbound.source(None)?;
+        bind.scope(async {
+            match &outbound.protocol {
+                RouteOutbound::Direct => {
+                    Ok(Box::new(self.resolver.tcp(target, None).await?) as Stream)
+                }
+                proxy => proxy.connect_tcp(target).await,
+            }
+        })
+        .await
+    }
     pub fn resolver(&self) -> &Resolver {
         &self.resolver
     }

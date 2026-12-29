@@ -86,6 +86,20 @@ struct State {
 }
 
 impl Cache {
+    pub(super) fn len(&self) -> usize {
+        self.state
+            .lock()
+            .expect("DNS cache lock poisoned")
+            .answers
+            .len()
+    }
+    pub(super) fn clear(&self) {
+        self.state
+            .lock()
+            .expect("DNS cache lock poisoned")
+            .answers
+            .clear();
+    }
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             state: Mutex::new(State {

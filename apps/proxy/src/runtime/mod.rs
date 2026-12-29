@@ -5,6 +5,7 @@ mod connections;
 mod control_egress;
 mod datagrams;
 mod geodata;
+pub mod gui;
 mod http;
 mod http3;
 mod listeners;
@@ -47,6 +48,7 @@ pub struct Prepared {
     #[cfg(target_os = "linux")]
     linux_bypass: bool,
     control_egress: Option<control_egress::ControlEgress>,
+    live: Option<gui::Live>,
 }
 
 pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
@@ -211,6 +213,7 @@ pub async fn prepare_input(
         #[cfg(target_os = "linux")]
         linux_bypass: transparent || tun.as_ref().is_some_and(tun::Selected::auto_route),
         tun,
+        live: None,
         control_egress,
     })
 }
@@ -311,6 +314,7 @@ pub async fn run(prepared: Prepared) -> Result<()> {
 
 /// Dropping the handle requests shutdown. Await stop before reusing a listener.
 pub struct Instance {
+    live: Option<gui::Live>,
     shutdown: CancellationToken,
     task: Option<tokio::task::JoinHandle<Result<()>>>,
 }
@@ -330,7 +334,7 @@ impl Instance {
 }
 impl Prepared {
     pub async fn start(self) -> Result<Instance> {
-        let prepared = self;
+        let mut prepared = self;
         #[cfg(target_os = "linux")]
         let _bypass = prepared.linux_bypass.then(|| {
             use proxy_core::network::outbound::{Bypass, LINUX_BYPASS_MARK};
@@ -341,6 +345,13 @@ impl Prepared {
         let mut refreshes = Vec::new();
         let mut rule_refreshes = Vec::new();
         for mut source in prepared.local {
+            if let Some(live) = &mut prepared.live {
+                live.sources
+                    .get_mut(&source.name)
+                    .expect("GUI source")
+                    .refresh(&mut source);
+            }
+
             for (addr, node) in source.listeners {
                 if let Some(lease) = source.certificates.remove(&node.name) {
                     waiting.push((addr, node, lease));
@@ -363,7 +374,7 @@ impl Prepared {
                     }
                     None => None,
                 };
-                bound.push((listener, udp, node));
+                bound.push((listener, udp, node, source.name.clone()));
             }
             refreshes.extend(source.refresh);
             let (rule_sets, remotes) = source.rules;
@@ -388,8 +399,16 @@ impl Prepared {
         if let Some(control) = prepared.control_egress {
             tasks.push(control.start(shared.clone()).await?);
         }
-        for (listener, udp, node) in bound {
-            let (_updates, state) = watch::channel(node);
+        for (listener, udp, node, source) in bound {
+            let name = node.name.clone();
+            let (updates, state) = watch::channel(node);
+            if let Some(live) = &mut prepared.live {
+                live.sources
+                    .get_mut(&source)
+                    .expect("GUI source")
+                    .senders
+                    .insert(name, updates);
+            }
             if let Some(udp) = udp {
                 tasks.push(tokio::spawn(datagrams::serve(
                     udp,
@@ -439,6 +458,7 @@ impl Prepared {
             restore
         });
         Ok(Instance {
+            live: prepared.live,
             shutdown,
             task: Some(task),
         })

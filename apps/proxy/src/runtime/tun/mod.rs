@@ -20,6 +20,7 @@ use proxy_core::{dns, routing::Router};
 use super::connections::Shared;
 
 pub(super) struct Selected {
+    pub(super) live: Option<tokio::sync::watch::Receiver<super::gui::Policy>>,
     #[cfg(any(windows, target_os = "linux"))]
     name: String,
     #[cfg(any(windows, target_os = "linux"))]
@@ -75,6 +76,7 @@ impl Selected {
                 .filter(|pool| !active.contains(pool))
                 .collect();
             Ok(Self {
+                live: None,
                 name,
                 settings,
                 router,

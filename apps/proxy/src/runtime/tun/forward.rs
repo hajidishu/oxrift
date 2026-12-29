@@ -123,9 +123,11 @@ impl Forward {
         permit: OwnedSemaphorePermit,
     ) -> Result<Self> {
         let settings = &tun.selection.settings;
+        let policy = tun.selection.live.as_ref().map(|rx| rx.borrow());
         let dns = tun
             .service
             .as_ref()
+            .and_then(|base| policy.as_ref().map_or(Some(base), |p| p.dns.as_ref()))
             .filter(|_| {
                 target.port() == 53
                     && (settings.dns_mode == proxy_config::TunDnsMode::Hijack
@@ -149,15 +151,17 @@ impl Forward {
                     .any(|pool| pool.contains(&target.ip())),
                 "Fake-IP belongs to a different configuration",
             );
-            tun.selection
-                .fake
+            policy
                 .as_ref()
+                .map_or(tun.selection.fake.as_ref(), |p| p.fake.as_ref())
                 .map(|fake| fake.resolve(target.ip()))
                 .transpose()?
                 .flatten()
         };
         Ok(Self {
-            router: Arc::clone(&tun.selection.router),
+            router: policy
+                .as_ref()
+                .map_or_else(|| tun.selection.router.clone(), |p| p.router.clone()),
             inbound: tun.selection.name.clone(),
             shared: Arc::clone(shared),
             source,

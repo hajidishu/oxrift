@@ -1,4 +1,5 @@
 mod config_command;
+mod ipc;
 use oxrift::{logging, runtime};
 
 use std::{env, path::Path};
@@ -11,6 +12,11 @@ async fn main() -> Result<()> {
     let command = args
         .next()
         .context("usage: oxrift run|check --config FILE")?;
+    if command == "gui" {
+        ensure!(args.next().is_none(), "usage: oxrift gui");
+        logging::init(proxy_config::LogLevel::Info)?;
+        return ipc::serve().await;
+    }
     if command == "config" {
         return config_command::run(args);
     }
