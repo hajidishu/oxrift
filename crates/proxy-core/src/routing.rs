@@ -2,6 +2,7 @@ pub mod geodata;
 mod ingress;
 mod udp_ingress;
 pub use udp_ingress::{UdpPackets, UdpTunnel};
+pub mod groups;
 pub(crate) mod matcher;
 mod metadata;
 pub mod monitor;
@@ -44,10 +45,12 @@ use self::{
 };
 
 pub struct Router {
+    groups: Arc<groups::Registry>,
+    labels: BTreeMap<String, String>,
     monitor: std::sync::OnceLock<Arc<monitor::Monitor>>,
     routes: Option<CompiledRouting>,
     sniffer: Option<Sniffer>,
-    outbounds: BTreeMap<String, Arc<ConfiguredOutbound>>,
+    outbounds: Arc<BTreeMap<String, Arc<ConfiguredOutbound>>>,
     needs_origin: bool,
     resolver: Resolver,
 }
@@ -62,6 +65,7 @@ struct RouteTarget<'a> {
 
 #[derive(Default)]
 struct Selection<'a> {
+    path: Vec<String>,
     rule: Option<usize>,
     process: Option<String>,
     name: Option<&'a Arc<str>>,
@@ -296,36 +300,21 @@ impl Router {
     pub fn with_dns(
         routes: Option<Routing>,
         outbounds: BTreeMap<String, Outbound>,
+        configs: BTreeMap<String, proxy_config::OutboundGroup>,
         dns: Option<Dns>,
         base: &Path,
         geodata: &Arc<GeoData>,
         rule_sets: &Arc<RuleSets>,
     ) -> Result<Self> {
-        let resolver = Resolver::new(dns, &outbounds, geodata, rule_sets)?;
-        let mut router = Self::new(routes, outbounds, base, resolver, geodata, rule_sets)?;
-        let proxy = router
-            .resolver
-            .via_names()
-            .map(|name| {
-                let outbound: Arc<dyn ProxyDial> = router.outbounds[name].clone();
-                (name.to_owned(), outbound)
-            })
-            .collect();
-        router.resolver = router.resolver.with_proxy(proxy);
-        Ok(router)
-    }
-
-    fn new(
-        routes: Option<Routing>,
-        outbounds: BTreeMap<String, Outbound>,
-        base: &Path,
-        resolver: Resolver,
-        geodata: &Arc<GeoData>,
-        rule_sets: &Arc<RuleSets>,
-    ) -> Result<Self> {
         if let Some(settings) = &routes {
-            settings.validate_outbounds(&outbounds)?;
+            settings.validate_outbounds(&outbounds, &configs)?;
         }
+        let resolver = Resolver::new(dns, &outbounds, &configs, geodata, rule_sets)?;
+        let groups = Arc::new(groups::Registry::new(routes.as_ref(), &outbounds, configs)?);
+        let labels = outbounds
+            .iter()
+            .filter_map(|(n, o)| o.name.clone().map(|label| (n.clone(), label)))
+            .collect();
         let mut routes = routes;
         let sniffer = routes
             .as_mut()
@@ -343,7 +332,7 @@ impl Router {
                 Some(proxy_config::SendThrough::Origin)
             )
         });
-        let outbounds = outbounds
+        let outbounds: BTreeMap<_, _> = outbounds
             .into_iter()
             .map(|(name, mut config)| {
                 let policy = config
@@ -359,7 +348,25 @@ impl Router {
                 Ok((name, Arc::new(ConfiguredOutbound { protocol, policy })))
             })
             .collect::<Result<_>>()?;
+        let outbounds = Arc::new(outbounds);
+        let resolver = if resolver.via_names().next().is_some() {
+            let out = outbounds.clone();
+            let registry = groups.clone();
+            resolver.with_proxy(Arc::new(move |id, udp, target| {
+                let name = registry.resolve(Some(id), udp, None, target, None)?;
+                let selected = &out[name.as_ref()];
+                match selected.protocol {
+                    RouteOutbound::Direct => Ok(None),
+                    RouteOutbound::Reject => bail!("DNS rejected by {id}"),
+                    _ => Ok(Some(selected.clone() as Arc<dyn ProxyDial>)),
+                }
+            }))
+        } else {
+            resolver
+        };
         Ok(Self {
+            groups,
+            labels,
             monitor: Default::default(),
             routes,
             sniffer,
@@ -374,7 +381,9 @@ impl Router {
             monitor: Default::default(),
             routes: None,
             sniffer: None,
-            outbounds: BTreeMap::new(),
+            outbounds: Default::default(),
+            groups: Default::default(),
+            labels: Default::default(),
             needs_origin: false,
             resolver,
         }
@@ -421,11 +430,15 @@ impl Router {
             .set(monitor)
             .map_err(|_| anyhow::anyhow!("monitor already installed"))
     }
+    pub fn outbound_labels(&self) -> &BTreeMap<String, String> {
+        &self.labels
+    }
     pub fn outbound_names(&self) -> impl Iterator<Item = &str> {
         self.outbounds.keys().map(String::as_str)
     }
     pub async fn probe_tcp(&self, name: &str, target: &Destination) -> Result<Stream> {
-        let outbound = self.outbounds.get(name).context("unknown outbound")?;
+        let name = self.groups.resolve(Some(name), false, None, target, None)?;
+        let outbound = &self.outbounds[name.as_ref()];
         let bind = outbound.source(None)?;
         bind.scope(async {
             match &outbound.protocol {
@@ -477,11 +490,11 @@ impl Router {
             ipv4,
             sniffed,
         };
-        let choice = self.selection(inbound, source, "tcp", route).await?;
+        let mut choice = self.selection(inbound, source, "tcp", route).await?;
         let info = self
             .monitor
             .get()
-            .and_then(|m| m.describe(inbound, source, route, &choice));
+            .and_then(|m| m.describe(inbound, source, route, &mut choice));
         let Selection {
             outbound,
             addresses,
@@ -624,11 +637,11 @@ impl Router {
         source: SocketAddr,
         target: RouteTarget<'_>,
     ) -> Result<UdpRoute> {
-        let choice = self.selection(inbound, source, "udp", target).await?;
+        let mut choice = self.selection(inbound, source, "udp", target).await?;
         let info = self
             .monitor
             .get()
-            .and_then(|m| m.describe(inbound, source, target, &choice))
+            .and_then(|m| m.describe(inbound, source, target, &mut choice))
             .map(Box::new);
         let Selection {
             name,
@@ -705,14 +718,34 @@ impl Router {
         let choice = settings
             .outbound(inbound, source, network, target, &self.resolver)
             .await;
+        let mut path = Vec::new();
+        let name = if self.monitor.get().is_none()
+            && (choice.rule.is_some()
+                || !self
+                    .groups
+                    .changed
+                    .load(std::sync::atomic::Ordering::Relaxed))
+            && (!self.groups.has_groups || self.outbounds.contains_key(choice.outbound.as_ref()))
+        {
+            choice.outbound
+        } else {
+            self.groups.resolve(
+                choice.rule.map(|_| choice.outbound.as_ref()),
+                network == "udp",
+                Some(source.ip()),
+                target.destination,
+                self.monitor.get().map(|_| &mut path),
+            )?
+        };
         let outbound = self
             .outbounds
-            .get(choice.outbound.as_ref())
+            .get(name.as_ref())
             .context("outbound missing")?;
         Ok(Selection {
             rule: choice.rule,
             process: choice.process,
-            name: Some(choice.outbound),
+            name: Some(name),
+            path,
             outbound: Some(outbound),
             addresses: choice.addresses,
         })

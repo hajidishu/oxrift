@@ -269,7 +269,26 @@ dns:
 ### 路由和规则数据
 
 ```yaml
+outbound_groups:  # 可选，组名可自定义，与出站 ID 不能重名
+  manual:  # 自定义组 ID
+    name: 手动选择
+    type: select
+    members: [proxy, direct]
+    default: proxy
+  auto:  # 自定义组 ID
+    type: url-test
+    members: [proxy]
+    url: https://www.gstatic.com/generate_204
+    interval: 300s
+    timeout: 5s
+    tolerance: 50
+    lazy: true
+    # type: fallback  # 按成员顺序选取，删去 tolerance
+    # type: load-balance  # 删去 tolerance，可设置以下策略
+    # strategy: consistent-hashing  # 也可填 round-robin 或 sticky-sessions
+
 routing:
+  interrupt_existing_connections: false  # 切换时是否断开受影响的已有连接
   # asn_file: "./GeoLite2-ASN.mmdb"  # 按来源或目标 ASN 匹配时必填
   # sub_rules:
   #   office_routes:  # “office_routes”为自定义组名
@@ -354,11 +373,12 @@ routing:
 
 | 字段 | 说明 |
 | --- | --- |
+| `outbound_groups.<名称>` | 可选。见[出站组](outbound-groups.md)，支持手动选择、自动选优、故障转移或负载均衡。成员可引用同一配置内的出站或组。 |
 | `routing` | `rules` 按顺序匹配，`resolve_destination` 控制目标解析，`default_outbound` 指定兜底。各匹配条件见[路由](routing.md)，`sniff` 的用法见[流量嗅探](sniff.md)。 |
 | `geodata` | `geosite` 和 `geoip` 选择本地文件或远程数据，`refresh_interval` 控制更新周期。见 [GeoSite 和 GeoIP](geodata.md)。 |
 | `rule_providers` | 具名的本地或远程规则集。`format` 填 `native_yaml`、`mrs` 或 `srs`，自定义规则文件字段见[规则提供者](rule-providers.md)。 |
 
-规划中的功能见[代理提供者](proxy-providers.md)和[出站组](outbound-groups.md)。
+订阅由客户端解析，生成具名出站和出站组后交给内核加载。
 
 ## 检查与启动
 

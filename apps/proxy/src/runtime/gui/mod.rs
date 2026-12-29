@@ -1,6 +1,7 @@
 //! Host-owned client operation. No control channel is created by normal CLI runs.
 mod commands;
-mod probe;
+mod groups;
+use super::probe;
 pub use super::tun::PacketPort;
 pub use commands::Controller;
 
@@ -71,6 +72,10 @@ pub(super) struct Source {
 }
 impl Source {
     pub(super) fn refresh(&mut self, source: &mut local::Prepared) {
+        if source.router.has_checks() {
+            self.tasks
+                .spawn(probe::run(source.router.clone(), self.stop.clone()));
+        }
         if let Some((data, task)) = source.refresh.take() {
             self.tasks.spawn(task.run(data, self.stop.clone()));
         }
@@ -200,7 +205,8 @@ impl Live {
     fn status(&self) -> Value {
         let sources=self.sources.iter().map(|(name,source)|{
             let current=source.policy.borrow();let stats=source.monitor.totals();
-            (name.clone(),json!({"upload":stats.up,"download":stats.down,"tcp":stats.tcp,"udp":stats.udp,"outbounds":current.router.outbound_names().collect::<Vec<_>>(),
+            (name.clone(),json!({"upload":stats.up,"download":stats.down,"tcp":stats.tcp,"udp":stats.udp,"default_outbound":current.router.default_outbound(),"interrupt_existing_connections":current.router.interrupt_existing_connections(),
+                "outbound_labels":current.router.outbound_labels(),"outbounds":current.router.outbound_names().collect::<Vec<_>>(),
                 "dns_entries":current.router.resolver().cache_entries(),"fake_ip_entries":current.fake.as_ref().map_or(0,|f|f.len()),
                 "reloadable":source.reloadable}))
         }).collect::<BTreeMap<_,_>>();
@@ -268,6 +274,7 @@ impl Live {
                 .with_context(|| format!("bind {} on {addr}", node.name))?;
             replacements.insert(node.name.clone(), listener);
         }
+        next.router.inherit_choices(&source.policy.borrow().router);
         next.router.monitor(source.monitor.clone())?;
         source.stop.cancel();
         source.tasks.shutdown().await;

@@ -573,6 +573,8 @@ pub struct ProxyConfig {
     #[serde(default, deserialize_with = "unique_map")]
     pub outbounds: BTreeMap<String, Outbound>,
     #[serde(default, deserialize_with = "unique_map")]
+    pub outbound_groups: BTreeMap<String, crate::OutboundGroup>,
+    #[serde(default, deserialize_with = "unique_map")]
     pub user_sets: BTreeMap<String, UserSet>,
     pub routing: Option<Routing>,
     pub geodata: Option<crate::GeoData>,
@@ -603,6 +605,8 @@ pub struct Routing {
     #[serde(default, deserialize_with = "unique_map")]
     pub sub_rules: BTreeMap<String, Vec<Rule>>,
     pub default_outbound: String,
+    #[serde(default)]
+    pub interrupt_existing_connections: bool,
     #[serde(default)]
     pub resolve_destination: bool,
     pub sniff: Option<crate::Sniff>,

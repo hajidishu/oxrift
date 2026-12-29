@@ -1,8 +1,8 @@
 # 代理提供者
 
-> 功能设计草案，待实现。
+> 历史设计草案，当前配置不支持这些字段。请由 GUI 解析订阅后生成 [出站组](outbound-groups.md)。
 
-`proxy_providers` 从远程文件加载出站列表。[出站组](outbound-groups.md)可以通过 `provider` 引用这个列表。
+`proxy_providers` 从远程文件加载出站列表。草案中的 `provider` 用于引用这个列表。
 
 ```yaml
 proxy_providers:

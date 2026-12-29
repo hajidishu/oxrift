@@ -80,7 +80,7 @@ dns:
 | `h3://dns.example.net/dns-query` | DoH3，走 HTTP/3，默认端口 `443/UDP`，填写完整查询路径。 |
 | `quic://dns.example.net` | DoQ，默认端口 `853/UDP`，填写主机名或 IP 和可选端口。 |
 
-DoT、DoH、DoH3 和 DoQ 使用配置中的主机名或 IP 验证证书。DoH3 和 DoQ 固定使用所选协议，遇到 UDP 被阻断时会查询失败。需要通过代理查询时，在上游地址下写 `via`，引用同一份配置中 `outbounds` 下的键。
+DoT、DoH、DoH3 和 DoQ 使用配置中的主机名或 IP 验证证书。DoH3 和 DoQ 固定使用所选协议，遇到 UDP 被阻断时会查询失败。需要通过代理查询时，在上游地址下写 `via`，引用同一份配置中的出站或[出站组](outbound-groups.md) ID。
 
 ```yaml
 outbounds:
@@ -89,12 +89,17 @@ outbounds:
     server: "127.0.0.1"
     port: 1081
 
+outbound_groups:
+  resolver_path:  # 自定义组 ID
+    type: select
+    members: [upstream_proxy]
+
 dns:
   default_nameserver: public
   nameserver:
     public:  # “public”为可自定义的上游名
       address: "h3://dns.example.net/dns-query"
-      via: upstream_proxy  # 引用 outbounds 下的同名出站
+      via: resolver_path  # 也可直接填写 upstream_proxy
 ```
 
 示例中的 `via` 引用上面定义的 [SOCKS5 出站](outbounds/socks5.md)。省略 `via` 时直接连接 DNS 上游。解析该代理节点地址时，使用 `proxy_server_nameserver` 或系统解析器。[HTTP CONNECT 出站](outbounds/http.md)可作为 TCP、DoT 和 DoH 上游的 `via`。
@@ -102,7 +107,7 @@ dns:
 | 上游对象字段 | 说明 |
 | --- | --- |
 | `address` | 必填，填写上表列出的 DNS 地址。 |
-| `via` | 可选，引用同一份配置的[出站键](outbounds/README.md)。DoH3 和 DoQ 要求出站支持 UDP 转发。 |
+| `via` | 可选，引用同一份配置的[出站键](outbounds/README.md)或[组 ID](outbound-groups.md)。DoH3 和 DoQ 要求出站支持 UDP 转发。 |
 
 ## DNS 规则
 

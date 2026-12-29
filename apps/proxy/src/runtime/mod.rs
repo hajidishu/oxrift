@@ -17,6 +17,7 @@ mod mkcp;
 mod multiplex;
 mod naive;
 mod passwords;
+mod probe;
 mod quic;
 mod quic_transport;
 mod rule_providers;
@@ -347,12 +348,20 @@ impl Prepared {
         let mut waiting = Vec::new();
         let mut refreshes = Vec::new();
         let mut rule_refreshes = Vec::new();
+        let mut health = Vec::new();
         for mut source in prepared.local {
             if let Some(live) = &mut prepared.live {
                 live.sources
                     .get_mut(&source.name)
                     .expect("GUI source")
                     .refresh(&mut source);
+            } else if source.router.has_checks() {
+                if source.router.interrupt_existing_connections() {
+                    source
+                        .router
+                        .monitor(Arc::new(proxy_core::routing::monitor::Monitor::new(false)))?;
+                }
+                health.push(source.router.clone());
             }
 
             for (addr, node) in source.listeners {
@@ -439,6 +448,9 @@ impl Prepared {
             )));
         }
         tasks.extend(prepared.panels.start(&shared));
+        for router in health {
+            tasks.push(tokio::spawn(probe::run(router, shared.shutdown.clone())));
+        }
         for (data, refresh) in refreshes {
             tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
         }

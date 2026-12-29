@@ -239,7 +239,7 @@ impl ProxyConfig {
                 .with_context(|| format!("outbounds.{name}"))?;
         }
         if let Some(routing) = &self.routing {
-            routing.validate_outbounds(&self.outbounds)?;
+            routing.validate_outbounds(&self.outbounds, &self.outbound_groups)?;
             if let Some(sniff) = &routing.sniff {
                 sniff.validate_inbounds(&self.inbounds)?;
             }
@@ -274,9 +274,14 @@ fn validate_inbound_names(selector: &Selector, inbounds: &BTreeMap<String, Inbou
 }
 
 impl Routing {
-    pub fn validate_outbounds(&self, outbounds: &BTreeMap<String, Outbound>) -> Result<()> {
+    pub fn validate_outbounds(
+        &self,
+        outbounds: &BTreeMap<String, Outbound>,
+        groups: &BTreeMap<String, crate::OutboundGroup>,
+    ) -> Result<()> {
         ensure!(
-            outbounds.contains_key(&self.default_outbound),
+            outbounds.contains_key(&self.default_outbound)
+                || groups.contains_key(&self.default_outbound),
             "unknown default_outbound {}",
             self.default_outbound
         );
@@ -292,7 +297,10 @@ impl Routing {
                 "each routing rule needs exactly one of outbound or sub_rule"
             );
             if let Some(name) = &rule.outbound {
-                ensure!(outbounds.contains_key(name), "unknown outbound {name}");
+                ensure!(
+                    outbounds.contains_key(name) || groups.contains_key(name),
+                    "unknown outbound {name}"
+                );
             }
             if let Some(name) = &rule.sub_rule {
                 ensure!(self.sub_rules.contains_key(name), "unknown sub_rule {name}");

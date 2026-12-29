@@ -40,6 +40,7 @@ pub(super) struct Client {
 }
 
 struct Carrier {
+    outbound: Option<usize>,
     address: SocketAddr,
     _endpoint: Endpoint,
     connection: Connection,
@@ -130,7 +131,10 @@ impl Client {
         via: Option<&dyn ProxyDial>,
     ) -> Result<(Arc<Carrier>, bool)> {
         let mut cached = self.carrier.lock().await;
+        // The resolver owns every dialer for the full lifetime of this cache.
+        let outbound = via.map(|dial| std::ptr::from_ref(dial).cast::<()>().addr());
         if let Some(carrier) = &*cached
+            && carrier.outbound == outbound
             && addresses.contains(&carrier.address)
             && carrier.connection.close_reason().is_none()
         {
@@ -148,6 +152,7 @@ impl Client {
                     Protocol::Doh3(_) => Some(doh3::Session::new(&connection).await?),
                 };
                 Ok::<_, anyhow::Error>(Arc::new(Carrier {
+                    outbound,
                     address,
                     _endpoint: endpoint,
                     connection,

@@ -1,4 +1,4 @@
-//! Only GUI-owned routers register flows. Counters count payload at the outbound boundary.
+//! GUI and interruptible routers register flows. Counters count payload at the outbound boundary.
 use super::RouteTarget;
 use crate::Stream;
 use std::{
@@ -44,6 +44,7 @@ pub struct Entry {
     pub original: String,
     pub sniffed: Option<String>,
     pub outbound: String,
+    pub outbound_path: Vec<String>,
     pub network: &'static str,
     pub rule: Option<usize>,
     pub process: Option<String>,
@@ -73,6 +74,9 @@ impl Monitor {
     }
     pub fn list(&self, after: u64, limit: usize) -> Vec<Arc<Entry>> {
         use std::ops::Bound::*;
+        if !self.detailed {
+            return Vec::new();
+        }
         self.entries
             .lock()
             .expect("flow registry")
@@ -82,6 +86,9 @@ impl Monitor {
             .collect()
     }
     pub fn close(&self, id: Option<u64>, outbound: Option<&str>) -> usize {
+        if !self.detailed {
+            return 0;
+        }
         let entries = self.entries.lock().expect("flow registry");
         let mut count = 0;
         for entry in entries.values() {
@@ -95,18 +102,45 @@ impl Monitor {
         }
         count
     }
+    pub(super) fn switched(&self, group: Option<&str>, network: Option<&str>) {
+        for entry in self.entries.lock().expect("flow registry").values() {
+            let affected = match group {
+                None => entry.rule.is_none(),
+                Some(id) => entry.outbound_path.iter().any(|n| n == id),
+            };
+            if affected && network.is_none_or(|n| entry.network == n) {
+                entry.cancel.cancel();
+            }
+        }
+    }
     pub(super) fn describe(
         &self,
         inbound: &str,
         source: SocketAddr,
         target: RouteTarget<'_>,
-        choice: &super::Selection<'_>,
+        choice: &mut super::Selection<'_>,
     ) -> Option<Info> {
-        self.detailed.then(|| Info {
-            inbound: inbound.into(),
+        if !self.detailed && choice.rule.is_some() && choice.path.len() <= 1 {
+            return None;
+        }
+        Some(Info {
+            path: std::mem::take(&mut choice.path),
+            inbound: if self.detailed {
+                inbound.into()
+            } else {
+                String::new()
+            },
             source,
-            target: target.destination.to_string(),
-            original: target.original.to_string(),
+            target: if self.detailed {
+                target.destination.to_string()
+            } else {
+                String::new()
+            },
+            original: if self.detailed {
+                target.original.to_string()
+            } else {
+                String::new()
+            },
             sniffed: target.sniffed.and_then(|s| s.domain.clone()),
             outbound: choice
                 .name
@@ -132,6 +166,7 @@ impl Monitor {
                 target: i.target,
                 sniffed: i.sniffed,
                 outbound: i.outbound,
+                outbound_path: i.path,
                 network,
                 rule: i.rule,
                 process: i.process,
@@ -159,6 +194,7 @@ pub(super) struct Info {
     original: String,
     sniffed: Option<String>,
     outbound: String,
+    path: Vec<String>,
     rule: Option<usize>,
     process: Option<String>,
 }

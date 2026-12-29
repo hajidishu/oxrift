@@ -1,6 +1,6 @@
 # 路由
 
-路由按列表顺序检查规则，首条命中即选定出站。所有规则都未命中时，使用 `default_outbound`。在代理配置文件中省略 `routing` 时默认直连。规则和默认出站都引用同一份配置中 `outbounds` 下的键。
+路由按列表顺序检查规则，首条命中即选定出站。所有规则都未命中时，使用 `default_outbound`。在代理配置文件中省略 `routing` 时默认直连。规则和默认出站都引用同一份配置中的出站 ID 或[出站组 ID](outbound-groups.md)。
 
 ```yaml
 outbounds:
@@ -15,6 +15,7 @@ routing:
         domain_suffixes: ["ads.example.org"]
       outbound: block  # 引用 outbounds 下的 block
   default_outbound: direct  # 引用 outbounds 下的 direct
+  interrupt_existing_connections: false
 ```
 
 | 字段 | 说明 |
@@ -24,7 +25,8 @@ routing:
 | `rules` | 可选，按顺序检查列表中的规则。 |
 | `rules[].match` | 必填，填写下方[匹配条件](#匹配条件)。 |
 | `rules[].outbound` | 必填，填写命中后使用的[出站键](outbounds/README.md)。 |
-| `default_outbound` | 需要配置路由时必填。填写默认的[出站键](outbounds/README.md)。 |
+| `default_outbound` | 需要配置路由时必填。填写[出站 ID](outbounds/README.md) 或[组 ID](outbound-groups.md)。 |
+| `interrupt_existing_connections` | 默认 `false`，切换仅影响新连接。设为 `true` 后，切换默认出站或组成员时关闭经过该路径的 TCP 连接和 UDP 会话。负载均衡正常分配不触发中断。 |
 
 ## 匹配条件
 
@@ -97,6 +99,7 @@ routing:
           source_ip_cidrs: ["10.0.0.0/8"]
       outbound: block  # 引用 outbounds 下的 block
   default_outbound: direct  # 引用 outbounds 下的 direct
+  interrupt_existing_connections: false
 ```
 
 示例中的 `block` 和 `direct` 引用上面定义的出站。

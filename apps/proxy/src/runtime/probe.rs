@@ -80,3 +80,47 @@ pub(super) async fn http(router: &Router, outbound: &str, url: &str, body: bool)
     tokio::pin!(fetch);
     tokio::select! {response=&mut fetch=>response,done=driver=>{done?;fetch.await}}
 }
+
+pub(super) async fn run(router: Arc<Router>, stop: tokio_util::sync::CancellationToken) {
+    let scheduler = async {
+        loop {
+            let batch = router.next_checks().await;
+            let mut jobs = tokio::task::JoinSet::new();
+            let mut results = vec![None; batch.checks.len()];
+            let mut pending = batch.checks.iter().cloned().enumerate();
+            loop {
+                while jobs.len() < 16 {
+                    let Some((i, check)) = pending.next() else {
+                        break;
+                    };
+                    let router = router.clone();
+                    jobs.spawn(async move {
+                        let result = tokio::time::timeout(
+                            check.timeout,
+                            http(&router, &check.outbound, &check.url, false),
+                        )
+                        .await;
+                        let delay = match result {
+                            Ok(Ok(response))
+                                if response["status"]
+                                    .as_u64()
+                                    .is_some_and(|s| (200..400).contains(&s)) =>
+                            {
+                                response["elapsed_ms"].as_u64()
+                            }
+                            _ => None,
+                        };
+                        (i, delay)
+                    });
+                }
+                match jobs.join_next().await {
+                    None => break,
+                    Some(Ok((i, delay))) => results[i] = delay,
+                    Some(Err(e)) => log::warn!("outbound check failed: {e}"),
+                }
+            }
+            router.finish_checks(batch, results);
+        }
+    };
+    tokio::select! {biased; _=stop.cancelled()=>{},_=scheduler=>{}}
+}

@@ -77,6 +77,7 @@ impl Settings {
     pub(super) fn new(
         config: Dns,
         outbounds: &BTreeMap<String, Outbound>,
+        groups: &BTreeMap<String, proxy_config::OutboundGroup>,
         geodata: &Arc<GeoData>,
         rule_sets: &Arc<RuleSets>,
     ) -> Result<Self> {
@@ -99,9 +100,15 @@ impl Settings {
             .into_iter()
             .enumerate()
             .map(|(id, (name, value))| {
-                let nameserver =
-                    Nameserver::new(name.clone(), value, outbounds, &mut connectors, geodata)
-                        .with_context(|| format!("nameserver.{name}"))?;
+                let nameserver = Nameserver::new(
+                    name.clone(),
+                    value,
+                    outbounds,
+                    groups,
+                    &mut connectors,
+                    geodata,
+                )
+                .with_context(|| format!("nameserver.{name}"))?;
                 ids.insert(name, id);
                 Ok(nameserver)
             })
@@ -281,6 +288,7 @@ impl Nameserver {
         name: String,
         config: DnsNameserver,
         outbounds: &BTreeMap<String, Outbound>,
+        groups: &BTreeMap<String, proxy_config::OutboundGroup>,
         connectors: &mut Connectors,
         geodata: &Arc<GeoData>,
     ) -> Result<Self> {
@@ -311,7 +319,15 @@ impl Nameserver {
                     .context("response_filter")?;
             }
         }
-        let via = if let Some(via) = via {
+        let via = if let Some(via) = via.as_ref()
+            && groups.contains_key(via)
+        {
+            ensure!(
+                !matches!(upstream, Upstream::System),
+                "system nameserver cannot use via"
+            );
+            Some(via.clone())
+        } else if let Some(via) = via {
             let outbound = outbounds
                 .get(&via)
                 .with_context(|| format!("via references unknown outbound {via:?}"))?;

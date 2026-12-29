@@ -55,6 +55,7 @@ export default defineConfig({
         text: '路由与 DNS',
         items: [
           { text: '路由', link: '/routing' },
+          { text: '出站组', link: '/outbound-groups' },
           { text: '流量嗅探', link: '/sniff' },
           { text: 'DNS', link: '/dns' },
           { text: 'GeoSite 和 GeoIP', link: '/geodata' },
@@ -125,7 +126,6 @@ export default defineConfig({
         items: [
           { text: '规则提供者', link: '/rule-providers' },
           { text: '代理提供者', link: '/proxy-providers' },
-          { text: '出站组', link: '/outbound-groups' },
           { text: '待办', link: '/TODO' },
         ],
       },

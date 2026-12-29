@@ -126,6 +126,7 @@ async fn compile(policy: Option<RoutingPolicy>, data: &Arc<GeoData>) -> Result<A
         Router::with_dns(
             Some(policy.routing),
             policy.outbounds,
+            Default::default(),
             policy.dns,
             Path::new("."),
             &data,

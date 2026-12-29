@@ -37,6 +37,7 @@ pub(super) async fn prepare(
     let ProxyConfig {
         inbounds,
         outbounds,
+        outbound_groups,
         user_sets,
         routing,
         geodata,
@@ -55,7 +56,15 @@ pub(super) async fn prepare(
         .map(|settings| proxy_core::dns::FakeIp::new(settings, &data, &rules.0))
         .transpose()?
         .map(Arc::new);
-    let mut router = Router::with_dns(routing, outbounds, dns, base, &data, &rules.0)?;
+    let mut router = Router::with_dns(
+        routing,
+        outbounds,
+        outbound_groups,
+        dns,
+        base,
+        &data,
+        &rules.0,
+    )?;
     router.local_accounts(&inbounds, &user_sets);
     let router = Arc::new(router);
     let (tunnels, listeners): (Vec<_>, Vec<_>) = inbounds

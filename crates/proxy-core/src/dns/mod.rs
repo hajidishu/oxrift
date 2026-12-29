@@ -45,7 +45,11 @@ pub(crate) use upstream::ProxyDial;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(1);
 
-type ProxyOutbounds = Arc<BTreeMap<String, Arc<dyn ProxyDial>>>;
+type ProxyOutbounds = Arc<
+    dyn Fn(&str, bool, &crate::protocol::Destination) -> Result<Option<Arc<dyn ProxyDial>>>
+        + Send
+        + Sync,
+>;
 
 #[derive(Clone, Default)]
 pub struct Resolver {
@@ -85,6 +89,7 @@ impl Resolver {
     pub(crate) fn new(
         config: Option<Dns>,
         outbounds: &BTreeMap<String, Outbound>,
+        groups: &BTreeMap<String, proxy_config::OutboundGroup>,
         geodata: &Arc<GeoData>,
         rule_sets: &Arc<RuleSets>,
     ) -> Result<Self> {
@@ -92,7 +97,7 @@ impl Resolver {
             .map(|config| {
                 let capacity = config.cache.max_entries;
                 let settings =
-                    Settings::new(config, outbounds, geodata, rule_sets).context("dns")?;
+                    Settings::new(config, outbounds, groups, geodata, rule_sets).context("dns")?;
                 Ok::<_, anyhow::Error>(Arc::new(State {
                     settings,
                     cache: Arc::new(Cache::new(capacity)),
@@ -109,10 +114,8 @@ impl Resolver {
             .filter_map(|nameserver| nameserver.via.as_deref())
     }
 
-    pub(crate) fn with_proxy(mut self, proxies: BTreeMap<String, Arc<dyn ProxyDial>>) -> Self {
-        if !proxies.is_empty() {
-            self.proxy = Some(Arc::new(proxies));
-        }
+    pub(crate) fn with_proxy(mut self, proxies: ProxyOutbounds) -> Self {
+        self.proxy = Some(proxies);
         self
     }
 

@@ -192,10 +192,16 @@ impl State {
                 .collect();
             return Ok(Answer { addresses, ttl: 0 });
         };
-        let via = self.proxy_for(id, proxies)?;
+        let via = self.proxy_for(id, proxies, endpoint)?;
         let addresses = self.endpoint_addresses(endpoint).await?;
         endpoint
-            .lookup(&addresses, name, kind, &self.settings.connectors, via)
+            .lookup(
+                &addresses,
+                name,
+                kind,
+                &self.settings.connectors,
+                via.as_deref(),
+            )
             .await
     }
 
@@ -238,21 +244,25 @@ impl State {
         combine(v4, v6, endpoint.port).with_context(|| format!("bootstrap DNS host {host:?}"))
     }
 
-    fn proxy_for<'a>(
+    fn proxy_for(
         &self,
         id: usize,
-        proxies: Option<&'a ProxyOutbounds>,
-    ) -> Result<Option<&'a dyn ProxyDial>> {
-        self.settings.upstreams[id]
-            .via
-            .as_ref()
-            .map(|name| {
-                proxies
-                    .and_then(|proxies| proxies.get(name))
-                    .map(Arc::as_ref)
-                    .with_context(|| format!("DNS proxy outbound {name:?} is unavailable"))
-            })
-            .transpose()
+        proxies: Option<&ProxyOutbounds>,
+        endpoint: &Endpoint,
+    ) -> Result<Option<Arc<dyn ProxyDial>>> {
+        let Some(name) = &self.settings.upstreams[id].via else {
+            return Ok(None);
+        };
+        let choose =
+            proxies.with_context(|| format!("DNS proxy outbound {name:?} is unavailable"))?;
+        choose(
+            name,
+            endpoint.needs_udp(),
+            &crate::protocol::Destination {
+                host: endpoint.host.clone(),
+                port: endpoint.port,
+            },
+        )
     }
 
     pub(super) async fn exchange(
@@ -344,10 +354,15 @@ impl State {
         let (reply, age) = match &nameserver.upstream {
             Upstream::System => (system::exchange(request).await?, 0),
             Upstream::Network(endpoint) => {
-                let via = self.proxy_for(id, proxies)?;
+                let via = self.proxy_for(id, proxies, endpoint)?;
                 let addresses = self.endpoint_addresses(endpoint).await?;
                 endpoint
-                    .query(&addresses, request, &self.settings.connectors, via)
+                    .query(
+                        &addresses,
+                        request,
+                        &self.settings.connectors,
+                        via.as_deref(),
+                    )
                     .await?
             }
         };

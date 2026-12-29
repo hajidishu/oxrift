@@ -7,6 +7,8 @@ mod load;
 mod mkcp;
 mod multiplex;
 mod named;
+mod outbound_groups;
+pub use outbound_groups::{BalanceStrategy, GroupKind, OutboundGroup};
 pub mod panel_edit;
 mod quic;
 mod rule_provider;
