@@ -78,13 +78,60 @@ def package_notices(package):
         yield notice.relative_to(source).as_posix(), notice.read_bytes()
 
 
-def write_notices(output, name, version, license_name, source, notices):
-    header = f"\n{'=' * 72}\n{name} {version}\nDeclared license: {license_name}\nSource: {source}\n"
-    output.write(header.encode("utf-8"))
-    for filename, content in notices:
-        output.write(f"\n--- {filename} ---\n\n".encode("utf-8"))
-        output.write(content)
-        output.write(b"\n")
+def notice_sections(content):
+    text = content.replace(b"\r\n", b"\n").strip(b"\n")
+    # Separate package attribution from the standard MIT grant. Keep bundled
+    # notices intact unless they start with a recognizable license header.
+    grant = re.search(rb"(?m)^[ \t]*Permission is hereby granted, free of charge,", text)
+    if grant and text.lstrip().startswith((b"Copyright", b"MIT License", b"The MIT License")):
+        yield text[:grant.start()].rstrip()
+        yield text[grant.start():]
+        return
+
+    # Some Apache distributions omit the appendix or add their own exceptions.
+    end = re.search(rb"(?m)^[ \t]*END OF TERMS AND CONDITIONS[ \t]*$", text)
+    if end and text.lstrip().startswith(b"Apache License"):
+        yield text[:end.end()]
+        appendix = text[end.end():].strip(b"\n")
+        if appendix.strip():
+            yield appendix
+        return
+    yield text
+
+
+class NoticeIndex:
+    def __init__(self):
+        self.sections = {}
+        self.packages = []
+
+    def add(self, name, version, license_name, source, notices):
+        package = f"{name} {version}"
+        lines = [f"{package} ({license_name})", f"  {source}"]
+        for filename, content in notices:
+            references = []
+            for section in notice_sections(content):
+                # Ignore wrapping and indentation for matching only. Emit the
+                # first original text, including its formatting and punctuation.
+                key = b" ".join(section.split())
+                if not key:
+                    raise ValueError(f"Empty notice: {package} {filename}")
+                if key not in self.sections:
+                    self.sections[key] = (len(self.sections) + 1, section, {})
+                number, _, owners = self.sections[key]
+                owners[package] = None
+                references.append(f"[{number}]")
+            lines.append(f"  {filename}: {' '.join(references)}")
+        self.packages.append("\n".join(lines))
+
+    def write(self, output):
+        output.write(b"\nEach file lists its text sections in order. Shared sections appear once.\n\n")
+        output.write("\n\n".join(self.packages).encode("utf-8"))
+        output.write(b"\n\nLicense texts and notices\n")
+        for number, section, owners in self.sections.values():
+            output.write(f"\n{'=' * 72}\n[{number}] Used by:\n".encode("utf-8"))
+            for package in owners:
+                output.write(f"  {package}\n".encode("utf-8"))
+            output.write(b"\n" + section + b"\n")
 
 
 def release_packages(targets, repository):
@@ -114,6 +161,7 @@ def main():
         output.write(b"Oxrift license\n\n")
         output.write((repository / "LICENSE").read_bytes())
         output.write(f"\n\nThird-party notices for {', '.join(args.targets)}\n".encode("utf-8"))
+        index = NoticeIndex()
         for package in packages:
             name, version = package["name"], package["version"]
             source = package["source"]
@@ -123,12 +171,13 @@ def main():
             else:
                 source = f"https://crates.io/crates/{name}/{version}"
             license_name = package["license"] or package["license_file"]
-            write_notices(output, name, version, license_name, source, package_notices(package))
+            index.add(name, version, license_name, source, package_notices(package))
 
         rust_upstream = f"rust-lang/rust/{args.rust_version}"
         rust_source = f"https://github.com/rust-lang/rust/tree/{args.rust_version}"
         rust_notices = fetch_notices(rust_upstream, ("LICENSE-APACHE", "LICENSE-MIT", "COPYRIGHT"))
-        write_notices(output, "Rust standard library", args.rust_version, "MIT OR Apache-2.0", rust_source, rust_notices)
+        index.add("Rust standard library", args.rust_version, "MIT OR Apache-2.0", rust_source, rust_notices)
+        index.write(output)
 
 
 if __name__ == "__main__":
