@@ -1,0 +1,89 @@
+# GUI 内核接口
+
+桌面客户端把 `oxrift gui` 作为子进程启动，使用私有管道连接标准输入和标准输出。每行发送一条 UTF-8 JSON 请求，按顺序读取一行响应。代理配置仍使用 [YAML](configuration.md)。
+
+## 快速开始
+
+以下四行分别用于启动内核、查看状态、查看事件和退出。示例只监听本机回环地址。
+
+```jsonl
+{"op":"start","input":{"yaml":"schema_version: 2\nconfig_files: {home: config.yaml}","configs":{"home":"inbounds:\n  local: {protocol: mixed, listen: '127.0.0.1:7890'}\noutbounds:\n  direct: {protocol: direct}\nrouting: {default_outbound: direct}"},"track_connections":true}}
+{"op":"status"}
+{"op":"events"}
+{"op":"stop"}
+```
+
+`home` 是自定义配置名，`local` 是自定义入站名，`direct` 是自定义出站名。后续操作的 `config`、`outbound` 引用对应名称。通过内存传入两份配置时无需创建 YAML 文件。
+
+已有配置文件时可以直接传路径。
+
+```json
+{"op":"start","input":{"path":"/home/alice/.config/oxrift/oxrift.yaml"}}
+```
+
+- `path` 默认为当前工作目录下的 `oxrift.yaml`。即使使用内存配置，也建议传绝对路径作为相对路径和缓存的基准。
+- `yaml` 可选，填写主配置的 YAML 文本。省略时读取 `path`。
+- `configs` 可选，按 `config_files` 中的名称传入代理配置文本。没有提供文本的实例从文件读取。
+- `track_connections` 默认关闭。开启后可查询并关闭单条连接。GUI 模式始终累计各实例的上传、下载字节数。
+- GUI 模式只加载本地代理配置。面板服务端继续使用 `oxrift run --config oxrift.yaml`。
+
+每条请求最大 16 MiB。成功返回 `{"ok":true,"data":...}`，失败返回 `{"ok":false,"error":"..."}`。控制请求串行执行，建议在后台线程调用。只允许受信任的宿主程序使用，配置和错误信息可能包含敏感内容。
+
+## 控制命令
+
+| op | 其他字段及行为 |
+| --- | --- |
+| `version` | 返回内核版本和控制协议版本。 |
+| `validate` | 与 `start` 使用相同的 `input`。解析配置并准备引用的资源，可能访问网络或更新缓存，不绑定入站端口。 |
+| `start` | 传 `input`，启动一个运行实例。已运行时重复启动会报错。 |
+| `stop` | 停止监听并清理系统资源。桌面子进程随后退出，重新启动时创建新进程。关闭输入管道也会触发停止。 |
+| `status` | 返回运行状态、启动时长，以及各配置的出站名、活动 TCP/UDP 数量、累计流量和缓存条数。 |
+| `reload` | 传 `config` 和可选的 `yaml`，更新单份代理配置。省略文本时重新读取该实例文件。 |
+| `events` | 取出并清空最近的日志和运行事件。最多保留 256 条，每条消息最多 2048 字节。 |
+| `connections` | 传 `config`，可选 `after` 指定上一页最后一个连接 ID。每页最多 256 条。 |
+| `close` | 传 `config`，另选 `id`、`outbound`、`all: true` 之一。返回本次请求关闭的连接数量。 |
+| `clear_dns` | 传 `config` 清除该实例的 DNS 应答缓存。 |
+| `network_changed` | 宿主检测到网络切换后调用，清除各实例 DNS 应答缓存。 |
+
+连接信息包含来源、原始目标、实际拨号目标、嗅探域名、入站、出站、存活时长和双向流量。`rule` 是子规则展开后的序号，从 0 开始，默认出站为 `null`。`process` 仅在路由查询了进程信息且系统允许时返回。统计以出站有效载荷为准，不含传输层开销。GUI 可通过两次累计字节数之差计算速度。
+
+## 热重载
+
+```json
+{"op":"reload","config":"home","yaml":"inbounds:\n  local: {protocol: mixed, listen: '127.0.0.1:7890'}\noutbounds:\n  block: {protocol: reject}\nrouting: {default_outbound: block}"}
+```
+
+提交完整的代理配置。路由、DNS、规则集和出站可一起替换，校验失败时沿用原配置。已建立的连接及复用会话可继续使用旧策略。需要立即断开时先启用连接追踪，再使用 `close`。
+
+修改主配置、入站、账号集合、Fake-IP 开关、地址池、容量或 TTL 时需要重新启动。含自动证书、WireGuard 入站或 TPROXY 入站的实例请先检查 `status` 中的 `reloadable`。
+
+## 连通性测试
+
+```jsonl
+{"op":"tcp_ping","host":"example.org","port":443}
+{"op":"dns_test","config":"home","host":"example.org"}
+{"op":"url_test","config":"home","outbound":"direct","url":"https://example.org/"}
+{"op":"http_request","config":"home","outbound":"direct","url":"https://example.org/"}
+```
+
+`tcp_ping` 直接建立 TCP 连接。`dns_test` 使用实例的解析器，可能命中 hosts 或缓存。`url_test` 通过指定出站请求 URL，返回响应头到达时的 `elapsed_ms` 和 HTTP 状态码。`http_request` 还返回最多 1 MiB 的 UTF-8 正文。请求使用 GET，支持 HTTP 和 HTTPS，不自动跟随重定向。单次测试超时 15 秒。
+
+## 嵌入式调用
+
+使用 `cargo build --release -p proxy-ffi` 构建动态库，C 接口见 [oxrift.h](https://github.com/hajidishu/oxrift/blob/main/crates/proxy-ffi/oxrift.h)。每个进程使用一个宿主实例。
+
+1. 调用 `oxrift_init()`，成功返回 1。
+2. 按需注册平台回调并选择外部 TUN。
+3. 调用 `oxrift_request(data, len)`，传入单条 JSON 的 UTF-8 字节。读取返回的字符串后调用一次 `oxrift_free`。空指针表示调用失败。
+4. 发送 `stop` 后动态库仍可再次接收 `start`。每轮启动前重新指定外部 TUN。
+5. 停止调用并执行 `oxrift_destroy()`，再释放回调和动态库。
+
+### 外部 TUN
+
+主配置仍需选择启用的 TUN。外部模式下由宿主配置地址、路由、DNS 和 VPN 授权，地址和 MTU 要与 [TUN 入站](inbounds/tun.md) 一致。
+
+- Unix 文件描述符模式调用 `oxrift_tun(fd)`。传入非阻塞、无额外包头的 TUN 描述符，内核复制它，原描述符仍归宿主所有。
+- 数据包模式调用 `oxrift_tun(-1)`。宿主用 `oxrift_packet_write` 交入完整 IPv4 或 IPv6 包，返回 1 表示入队，0 表示包无效或队列已满。用 `oxrift_packet_read` 读取回包，提供至少 MTU 大小的缓冲区，返回实际长度，0 表示暂无数据。负值表示接口不可用或参数错误。双向队列各容纳 64 个包。
+- `oxrift_hooks(protect, owner)` 注册可选回调。Unix 的 `protect` 接收待连接的 Socket FD，成功返回 1，失败时内核放弃本次拨号。Android 宿主可在回调中调用 `VpnService.protect`。
+- `owner` 接收来源和目标地址字符串、协议号（TCP 为 6，UDP 为 17）、包名缓冲区和容量。返回系统 UID，失败返回负数。包名按 UTF-8 写入并以零结尾。只在外部或本机 TUN 流量需要进程条件时查询。
+- 回调会在内核工作线程运行，须保持有效且线程安全。回调内不要再次调用控制接口。

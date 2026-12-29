@@ -8,8 +8,10 @@ use linux as platform;
 #[cfg(windows)]
 use windows as platform;
 
-#[cfg(any(windows, target_os = "linux"))]
+mod device;
 mod forward;
+use device::Device;
+pub use device::PacketPort;
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -20,16 +22,12 @@ use proxy_core::{dns, routing::Router};
 use super::connections::Shared;
 
 pub(super) struct Selected {
+    external: Option<Device>,
     pub(super) live: Option<tokio::sync::watch::Receiver<super::gui::Policy>>,
-    #[cfg(any(windows, target_os = "linux"))]
     name: String,
-    #[cfg(any(windows, target_os = "linux"))]
     settings: Tun,
-    #[cfg(any(windows, target_os = "linux"))]
     router: Arc<Router>,
-    #[cfg(any(windows, target_os = "linux"))]
     fake: Option<Arc<dns::FakeIp>>,
-    #[cfg(any(windows, target_os = "linux"))]
     other_pools: Vec<ipnet::IpNet>,
     #[cfg(windows)]
     wintun_dll: Option<PathBuf>,
@@ -46,7 +44,6 @@ impl Selected {
     ) -> Result<Self> {
         #[cfg(not(windows))]
         let _ = wintun_dll;
-        #[cfg(any(windows, target_os = "linux"))]
         {
             let active = fake.as_ref().map_or_else(Vec::new, |fake| fake.ranges());
             if !active.is_empty() {
@@ -77,6 +74,7 @@ impl Selected {
                 .collect();
             Ok(Self {
                 live: None,
+                external: None,
                 name,
                 settings,
                 router,
@@ -86,19 +84,62 @@ impl Selected {
                 wintun_dll,
             })
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            let _ = (name, settings, router, fake, pools);
-            anyhow::bail!("TUN is supported on Windows and Linux")
-        }
     }
-
     #[cfg(target_os = "linux")]
     pub fn auto_route(&self) -> bool {
         self.settings.auto_route
     }
 
-    pub fn open(self) -> Result<Active> {
+    pub(super) fn packets(&mut self) -> Arc<PacketPort> {
+        let (device, port) = Device::packets(usize::from(self.settings.mtu));
+        self.external = Some(device);
+        port
+    }
+    #[cfg(unix)]
+    pub(super) fn attach_fd(&mut self, fd: std::os::fd::OwnedFd) -> Result<()> {
+        use std::os::fd::AsRawFd;
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        anyhow::ensure!(
+            flags >= 0 && flags & libc::O_NONBLOCK != 0,
+            "TUN fd must be nonblocking"
+        );
+        // File owns the duplicate and exposes that same descriptor until AsyncFd drops it.
+        self.external = Some(Device::Fd(unsafe { tokio::io::unix::AsyncFd::register(fd.into()) }?));
+        Ok(())
+    }
+    pub fn open(mut self) -> Result<Active> {
+        if let Some(device) = self.external.take() {
+            let dns_addresses = self.settings.dns_addresses();
+            let addresses = self.settings.addresses.iter().map(|a| a.addr()).collect();
+            let stack = proxy_core::network::Stack::new(
+                &dns_addresses,
+                true,
+                self.settings.mtu as usize,
+                1024,
+            )?;
+            let service =
+                (self.settings.dns_mode != proxy_config::TunDnsMode::Disabled).then(|| {
+                    Arc::new(dns::Service::new(
+                        self.router.resolver().clone(),
+                        self.fake.clone(),
+                    ))
+                });
+            return Ok(Active {
+                #[cfg(any(windows, target_os = "linux"))]
+                _native_dns: None,
+                #[cfg(any(windows, target_os = "linux"))]
+                _system_dns: None,
+                #[cfg(any(windows, target_os = "linux"))]
+                routes: None,
+                service,
+                dns_addresses,
+                addresses,
+                stack,
+                device,
+                selection: self,
+            });
+        }
+
         #[cfg(any(windows, target_os = "linux"))]
         {
             use anyhow::Context;
@@ -168,7 +209,7 @@ impl Selected {
                 service,
                 dns_addresses: self.settings.dns_addresses(),
                 routes,
-                device,
+                device: Device::Native(device),
                 selection: self,
                 addresses,
                 stack,
@@ -184,36 +225,29 @@ pub(super) struct Active {
     _native_dns: Option<platform::NativeDns>,
     #[cfg(any(windows, target_os = "linux"))]
     _system_dns: Option<dns::system::Guard>,
-    #[cfg(any(windows, target_os = "linux"))]
     service: Option<Arc<dns::Service>>,
-    #[cfg(any(windows, target_os = "linux"))]
     dns_addresses: Vec<std::net::IpAddr>,
     // Remove system routes before closing the device.
     #[cfg(any(windows, target_os = "linux"))]
     routes: Option<platform::Routes>,
-    #[cfg(any(windows, target_os = "linux"))]
-    device: Arc<tun_rs::AsyncDevice>,
-    #[cfg(any(windows, target_os = "linux"))]
+    device: Device,
     selection: Selected,
-    #[cfg(any(windows, target_os = "linux"))]
     addresses: Vec<std::net::IpAddr>,
-    #[cfg(any(windows, target_os = "linux"))]
     stack: Arc<proxy_core::network::Stack>,
 }
 
 impl Active {
-    pub(super) async fn run(self, shared: Arc<Shared>) -> Result<()> {
+    fn refresh(&self) -> Result<()> {
         #[cfg(any(windows, target_os = "linux"))]
-        {
-            let result = self.forward(shared).await;
-            self.stack.shutdown();
-            result
+        if let Some(routes) = &self.routes {
+            routes.refresh()?;
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        {
-            let _ = shared;
-            anyhow::bail!("TUN is supported on Windows and Linux")
-        }
+        Ok(())
+    }
+    pub(super) async fn run(self, shared: Arc<Shared>) -> Result<()> {
+        let result = tokio::select! {_=shared.shutdown.cancelled()=>Ok(()),result=self.forward(shared.clone())=>result};
+        self.stack.shutdown();
+        result
     }
 }
 

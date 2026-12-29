@@ -39,11 +39,7 @@ impl Active {
             let mut input = None;
             tokio::select! {
                 _ = shared.shutdown.cancelled() => return Ok(()),
-                _ = route_check.tick(), if self.routes.is_some() => {
-                    if let Some(routes) = &self.routes {
-                        routes.refresh()?;
-                    }
-                }
+                _ = route_check.tick() => self.refresh()?,
                 _ = self.stack.update.notified() => {}
                 _ = time::sleep(wake) => {}
                 done = task.join_next(), if !task.is_empty() => {
@@ -62,7 +58,7 @@ impl Active {
                                 && let Ok(Some(stream)) = self.stack.accept_tcp(source, target)
                                 && let Ok(flow) = Forward::new(self, &shared, source, target, mtu, permit)
                             {
-                                task.spawn(flow.tcp(stream));
+                                task.spawn(proxy_core::network::platform::from_tun(target,flow.tcp(stream)));
                             }
                             input = Some(Bytes::copy_from_slice(&packet[..read]));
                         }
@@ -79,7 +75,7 @@ impl Active {
                                 let (send, receive) = mpsc::channel(4);
                                 let _ = send.try_send(payload);
                                 udp.insert(key, send);
-                                task.spawn(flow.udp(receive, output.clone()));
+                                task.spawn(proxy_core::network::platform::from_tun(target,flow.udp(receive, output.clone())));
                             }
                         }
                         None => {}

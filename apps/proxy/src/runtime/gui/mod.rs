@@ -1,6 +1,7 @@
 //! Host-owned client operation. No control channel is created by normal CLI runs.
 mod commands;
 mod probe;
+pub use super::tun::PacketPort;
 pub use commands::Controller;
 
 use super::{Instance, Prepared, Shared, connections::NodeState, local};

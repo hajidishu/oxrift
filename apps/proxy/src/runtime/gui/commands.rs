@@ -19,6 +19,7 @@ enum Command {
         all: bool,
     },
     Events,
+    NetworkChanged,
 
     Status,
     Start {
@@ -57,9 +58,39 @@ enum Command {
 #[derive(Default)]
 pub struct Controller {
     instance: Option<Instance>,
+    packets: Option<Arc<PacketPort>>,
+    external: bool,
+    #[cfg(unix)]
+    fd: Option<std::os::fd::OwnedFd>,
 }
 impl Controller {
+    pub fn packets(&self) -> Option<Arc<PacketPort>> {
+        self.packets.clone()
+    }
+    pub fn use_packet_port(&mut self) -> Result<()> {
+        ensure!(self.instance.is_none(), "stop before setting TUN");
+        #[cfg(unix)]
+        {
+            self.fd = None;
+        }
+        self.external = true;
+        Ok(())
+    }
+    #[cfg(unix)]
+    pub fn use_fd(&mut self, fd: std::os::fd::OwnedFd) -> Result<()> {
+        ensure!(self.instance.is_none(), "stop before setting TUN");
+        self.fd = Some(fd);
+        self.external = true;
+        Ok(())
+    }
+
     pub async fn stop(&mut self) -> Result<()> {
+        self.packets = None;
+        #[cfg(unix)]
+        {
+            self.fd = None;
+        }
+        self.external = false;
         if let Some(instance) = self.instance.take() {
             instance.stop().await?;
             crate::logging::event("stopped", "runtime stopped");
@@ -100,6 +131,12 @@ impl Controller {
         let start = Instant::now();
         let limit = Duration::from_secs(15);
         match command {
+            Command::NetworkChanged => {
+                for source in self.live()?.sources.values() {
+                    source.policy.borrow().router.resolver().clear_cache();
+                }
+                crate::logging::event("network_changed", "DNS cache cleared");
+            }
             Command::Events => return Ok(crate::logging::events()),
             Command::Connections { config, after } => {
                 let source = self
@@ -142,7 +179,30 @@ impl Controller {
             }
             Command::Start { input } => {
                 ensure!(self.instance.is_none(), "already started");
-                self.instance = Some(input.prepare().await?.start().await?);
+                let mut prepared = input.prepare().await?;
+                let mut packets = None;
+                if self.external {
+                    let tun = prepared
+                        .tun
+                        .as_mut()
+                        .context("external TUN requires tun.enabled")?;
+                    #[cfg(target_os = "linux")]
+                    {
+                        prepared.linux_bypass = false;
+                    }
+                    #[cfg(unix)]
+                    if let Some(fd) = &self.fd {
+                        tun.attach_fd(fd.try_clone()?)?;
+                    } else {
+                        packets = Some(tun.packets());
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        packets = Some(tun.packets());
+                    }
+                }
+                self.instance = Some(prepared.start().await?);
+                self.packets = packets;
                 crate::logging::event("started", "runtime ready");
             }
             Command::Stop => self.stop().await?,

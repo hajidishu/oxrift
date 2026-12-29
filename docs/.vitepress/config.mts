@@ -43,6 +43,7 @@ export default defineConfig({
           { text: 'Linux 一键安装', link: installGuide },
           { text: '配置参考', link: '/configuration' },
           { text: '系统代理', link: '/system-proxy' },
+          { text: 'GUI 内核接口', link: '/gui' },
           { text: '推荐配置示例', link: '/configuration-example' },
           { text: '性能对比', link: '/performance' },
           { text: 'V2Node 面板接入', link: '/panels/v2node' },

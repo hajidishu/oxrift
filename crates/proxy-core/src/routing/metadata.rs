@@ -76,9 +76,19 @@ impl Plan {
             let mut result = if needs.process {
                 // Backpressure instead of unbounded scans of system socket tables.
                 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+                let target = crate::network::platform::remote();
                 let permit = LIMIT.acquire().await.expect("permanent process semaphore");
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
+                    if let Some((uid, package)) =
+                        crate::network::platform::owner(source, target, tcp)
+                    {
+                        return Facts {
+                            uid: Some(uid),
+                            package: (!package.is_empty()).then_some(package),
+                            ..Default::default()
+                        };
+                    }
                     let ip = source.ip().to_canonical();
                     if ip.is_loopback()
                         || getifaddrs::getifaddrs()

@@ -1,0 +1,17 @@
+[package]
+name = "proxy-ffi"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "oxrift_ffi"
+crate-type = ["cdylib"]
+
+[dependencies]
+oxrift = { path = "../../apps/proxy" }
+proxy-config = { path = "../proxy-config" }
+proxy-core = { path = "../proxy-core" }
+tokio.workspace = true
+serde_json.workspace = true

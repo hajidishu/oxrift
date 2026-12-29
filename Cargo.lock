@@ -2791,6 +2791,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-ffi"
+version = "0.1.0"
+dependencies = [
+ "oxrift",
+ "proxy-config",
+ "proxy-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"

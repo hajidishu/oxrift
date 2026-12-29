@@ -1,5 +1,6 @@
 [workspace]
-members = ["apps/proxy", "crates/proxy-config", "crates/proxy-core", "crates/panel-adapters"]
+default-members = ["apps/proxy", "crates/proxy-config", "crates/proxy-core", "crates/panel-adapters"]
+members = ["apps/proxy", "crates/proxy-ffi", "crates/proxy-config", "crates/proxy-core", "crates/panel-adapters"]
 resolver = "2"
 
 [workspace.package]

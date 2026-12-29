@@ -59,6 +59,8 @@ pub(crate) fn route_option(target: IpAddr) -> u32 {
 }
 
 fn bypass(socket: &SockRef<'_>, target: IpAddr) -> io::Result<()> {
+    #[cfg(unix)]
+    super::platform::protect(std::os::fd::AsRawFd::as_raw_fd(&**socket))?;
     let option = route_option(target);
     if option == 0 {
         return Ok(());
@@ -199,7 +201,7 @@ pub(crate) fn udp_local(mut bind: SocketAddr, target: IpAddr) -> io::Result<Sock
 
 pub fn udp(bind: SocketAddr, target: IpAddr) -> io::Result<std::net::UdpSocket> {
     let bind = udp_local(bind, target)?;
-    if route_option(target) == 0 {
+    if route_option(target) == 0 && !super::platform::enabled() {
         return std::net::UdpSocket::bind(bind);
     }
     let socket = Socket::new(Domain::for_address(bind), Type::DGRAM, Some(Protocol::UDP))?;
