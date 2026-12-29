@@ -305,8 +305,17 @@ routing:
     #     users: [alice]  # 本地 user_set 中的账号名
     #     # user_ids: [123]  # 面板用户 ID，与 users 二选一
     #     source_asn: [64501]  # 需要 asn_file
-    # - match: { network: tcp }
-    #   sub_rule: office_routes  # 引用上面的子规则组
+    #     ip_version: 4
+    #     asn: [64500]  # 需要 asn_file
+    #     process_names: ["firefox.exe"]
+    #     process_paths: ['C:\Apps\firefox.exe']
+    #     process_name_regexes: ['^firefox[.]exe$']
+    #     process_path_regexes: ['firefox[.]exe$']
+    #     uids: [1000]  # Linux 系统用户
+    #     package_names: [org.mozilla.firefox]  # Android
+    #     interfaces: ["Wi-Fi"]
+    #     network_types: [wifi]
+    #     wifi_ssids: ["Office"]
     #     ip_cidrs: ["192.0.2.0/24"]
     #     geoip: ["cn"]
     #     source_ip_cidrs: ["192.168.0.0/16"]
@@ -319,7 +328,11 @@ routing:
     #     and: [{ network: tcp }, { destination_ports: [443] }]
     #     or: [{ domains: ["one.example.org"] }, { domains: ["two.example.org"] }]
     #     not: { source_ip_cidrs: ["192.168.1.100/32"] }
+    #   resolve_destination: true
+    #   nameserver: local
     #   outbound: direct
+    # - match: { network: tcp }
+    #   sub_rule: office_routes  # 引用上面的子规则组
   default_outbound: proxy
 
 # geodata:

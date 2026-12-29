@@ -636,6 +636,25 @@ pub enum DomainSource {
 #[serde(deny_unknown_fields)]
 pub struct Selector {
     #[serde(default)]
+    pub process_names: Vec<String>,
+    #[serde(default)]
+    pub process_paths: Vec<String>,
+    #[serde(default)]
+    pub process_name_regexes: Vec<String>,
+    #[serde(default)]
+    pub process_path_regexes: Vec<String>,
+    #[serde(default)]
+    pub uids: Vec<u32>,
+    #[serde(default)]
+    pub package_names: Vec<String>,
+    #[serde(default)]
+    pub interfaces: Vec<String>,
+    #[serde(default)]
+    pub network_types: Vec<String>,
+    #[serde(default)]
+    pub wifi_ssids: Vec<String>,
+
+    #[serde(default)]
     pub users: Vec<String>,
     #[serde(default)]
     pub user_ids: Vec<u64>,

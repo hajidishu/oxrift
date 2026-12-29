@@ -50,7 +50,7 @@ impl Drop for Bypass {
     }
 }
 
-fn route_option(target: IpAddr) -> u32 {
+pub(crate) fn route_option(target: IpAddr) -> u32 {
     #[cfg(windows)]
     if target.is_loopback() {
         return 0;

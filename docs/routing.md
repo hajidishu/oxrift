@@ -149,3 +149,30 @@ routing:
 ```
 
 同一层不能同时填 `users` 和 `user_ids`。名称来自本地账号配置，区分大小写。多个入站有同名用户时，可用 `inbounds` 限定来源。匿名连接不会命中这两个条件。
+
+## 按本机程序和网络分流
+
+```yaml
+routing:
+  default_outbound: proxy
+  rules:
+    - match: { process_names: ["steam.exe", "steamwebhelper.exe"] }
+      outbound: direct
+    - match: { network_types: [wifi], wifi_ssids: ["Office"] }
+      outbound: direct
+```
+
+| match 字段 | 说明 |
+| --- | --- |
+| `process_names` | 本机可执行文件名列表，包含扩展名。 |
+| `process_paths` | 完整路径列表。Windows 路径建议用单引号，例如 `'C:\Apps\steam.exe'`。 |
+| `process_name_regexes`、`process_path_regexes` | 分别匹配文件名、路径的 Rust 正则列表，例如 `['^steam.*[.]exe$']`。 |
+| `uids` | 本机套接字所属的数字 UID，例如 `[1000]`，适用于 Linux。 |
+| `package_names` | Android 进程命令行中的包名，去掉 `:进程名` 后缀。需要系统允许读取进程和套接字信息。 |
+| `interfaces` | 系统默认出口的接口名称列表，例如 `[eth0]` 或 `["Wi-Fi"]`。 |
+| `network_types` | 默认出口类型，可填 `wifi`、`ethernet`、`cellular`、`other`。 |
+| `wifi_ssids` | 当前 Wi-Fi 名称列表，区分大小写。 |
+
+程序规则适用于本机发起的连接，例如 TUN 和回环代理。Windows 的程序名和路径默认忽略英文字母大小写。Linux 需要能读取对应的 `/proc` 信息。远端设备的应用名无法通过代理协议取得。权限不足或无法确定进程时，对应条件不命中。系统 UID 和面板用户 ID 是两种独立的条件。
+
+网络信息按来源地址族查询，最多缓存两秒。Windows TUN 优先使用接管前的出口。Linux 读取默认路由，SSID 查询需要 `iwgetid`。Windows 的 WLAN 服务和系统位置权限可能限制 SSID 查询。网络条件只影响新建连接。

@@ -12,6 +12,7 @@ use regex::{RegexSet, RegexSetBuilder};
 use super::{
     RouteTarget,
     geodata::{Category, GeoData, Kind, Snapshot},
+    metadata::{Conditions, Facts, Plan},
     rule_sets::{RuleSets, Snapshot as RuleSnapshot},
 };
 use crate::{
@@ -19,7 +20,9 @@ use crate::{
     protocol::{Destination, address::Host},
 };
 
+type ResolvedGroup<'a> = (Option<&'a Arc<[usize]>>, Vec<SocketAddr>);
 pub(super) struct CompiledRouting {
+    metadata: Plan,
     local_names: std::collections::BTreeMap<String, Vec<String>>,
     rules: Vec<Leaf>,
     default_outbound: Arc<str>,
@@ -135,6 +138,15 @@ impl CompiledRouting {
             "routing.sub_rules contains unreachable groups"
         );
         Ok(Self {
+            metadata: {
+                let mut plan = Plan::default();
+                for entry in &rules {
+                    for m in &entry.path {
+                        m.collect(&mut plan);
+                    }
+                }
+                plan
+            },
             local_names: Default::default(),
             asn,
             geodata: rules
@@ -178,9 +190,15 @@ impl CompiledRouting {
         target: RouteTarget<'_>,
         resolver: &Resolver,
     ) -> Choice<'_> {
+        let facts = if self.metadata.enabled() {
+            Some(self.metadata.lookup(source, network).await)
+        } else {
+            None
+        };
         let geo = self.geodata.as_ref().map(|data| data.snapshot());
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
         let mut request = Request::new(inbound, source, target.destination, network, true);
+        request.facts = facts.as_ref();
         request.asn = self.asn.as_ref();
         match crate::users::route_account() {
             Some((id, true)) => request.user_id = Some(id),
@@ -199,7 +217,7 @@ impl CompiledRouting {
         }
         request.geodata = geo.as_deref().map(Arc::as_ref);
         request.rule_sets = sets.as_deref().map(Arc::as_ref);
-        let mut resolved: Vec<(Option<&Arc<[usize]>>, Vec<SocketAddr>)> = Vec::new();
+        let mut resolved: Vec<ResolvedGroup<'_>> = Vec::new();
         let address = request.address;
         for matcher in &self.rules {
             let outbound = &matcher.outbound;
@@ -321,6 +339,7 @@ impl From<bool> for Match {
 }
 
 struct Request<'a> {
+    facts: Option<&'a Facts>,
     user: Option<&'a str>,
     user_id: Option<u64>,
     asn: Option<&'a maxminddb::Reader<Vec<u8>>>,
@@ -349,6 +368,7 @@ impl<'a> Request<'a> {
             Host::Ip(ip) => Address::Known(*ip),
         };
         Self {
+            facts: None,
             user: None,
             user_id: None,
             asn: None,
@@ -425,6 +445,7 @@ pub(crate) fn normalize_domain(domain: &str) -> Cow<'_, str> {
 }
 
 struct Matcher {
+    conditions: Option<Box<Conditions>>,
     users: Vec<String>,
     user_ids: Vec<u64>,
     ip_version: Option<u8>,
@@ -501,6 +522,7 @@ impl Matcher {
             "ip_version must be 4 or 6"
         );
         Ok(Self {
+            conditions: Conditions::compile(&selector)?,
             users: selector.users,
             user_ids: selector.user_ids,
             ip_version: selector.ip_version,
@@ -558,6 +580,14 @@ impl Matcher {
             .collect()
     }
 
+    fn collect(&self, plan: &mut Plan) {
+        if let Some(conditions) = &self.conditions {
+            conditions.register(plan);
+        }
+        for child in self.and.iter().chain(&self.or).chain(self.not.as_deref()) {
+            child.collect(plan);
+        }
+    }
     fn uses_users(&self) -> bool {
         !self.users.is_empty()
             || self.and.iter().chain(&self.or).any(Self::uses_users)
@@ -599,6 +629,10 @@ impl Matcher {
                     .sniffed
                     .is_some_and(|found| found.protocol == *protocol)
             })
+            && self
+                .conditions
+                .as_ref()
+                .is_none_or(|c| request.facts.is_some_and(|f| c.matches(f)))
             && self.matches_domain(request)
             && (self.source_asn.is_empty()
                 || request

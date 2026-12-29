@@ -3,6 +3,7 @@ mod ingress;
 mod udp_ingress;
 pub use udp_ingress::{UdpPackets, UdpTunnel};
 pub(crate) mod matcher;
+mod metadata;
 pub mod rule_sets;
 pub mod sniff;
 pub use ingress::{TcpIngress, TcpPlan};
