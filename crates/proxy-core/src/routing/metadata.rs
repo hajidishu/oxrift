@@ -27,23 +27,53 @@ struct Link {
     ssid: Option<String>,
 }
 
+#[derive(Default, Clone, Copy)]
+pub(super) struct Needs {
+    process: bool,
+    link: bool,
+    ssid: bool,
+}
+impl Needs {
+    fn merge(&mut self, rhs: Self) {
+        self.process |= rhs.process;
+        self.link |= rhs.link;
+        self.ssid |= rhs.ssid;
+    }
+    pub fn enabled(self) -> bool {
+        self.process || self.link
+    }
+}
 type LinkCache = tokio::sync::Mutex<Option<(Instant, Option<Arc<Link>>)>>;
 #[derive(Default)]
 pub(super) struct Plan {
+    providers: std::collections::BTreeSet<String>,
     process: bool,
     link: bool,
     ssid: bool,
     links: [LinkCache; 2],
 }
 impl Plan {
-    pub fn enabled(&self) -> bool {
-        self.process || self.link
+    pub fn include(&mut self, names: &[String]) {
+        self.providers.extend(names.iter().cloned());
     }
-    pub async fn lookup(&self, source: SocketAddr, network: &str) -> Facts {
+    pub fn needs(&self, sets: Option<&super::rule_sets::Snapshot>) -> Needs {
+        let mut flags = Needs {
+            process: self.process,
+            link: self.link,
+            ssid: self.ssid,
+        };
+        if let Some(snapshot) = sets {
+            for name in &self.providers {
+                flags.merge(snapshot.needs(name));
+            }
+        }
+        flags
+    }
+    pub async fn lookup(&self, source: SocketAddr, network: &str, needs: Needs) -> Facts {
         #[cfg(any(windows, target_os = "linux", target_os = "android"))]
         {
             let tcp = network == "tcp";
-            let mut result = if self.process {
+            let mut result = if needs.process {
                 // Backpressure instead of unbounded scans of system socket tables.
                 static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
                 let permit = LIMIT.acquire().await.expect("permanent process semaphore");
@@ -64,14 +94,14 @@ impl Plan {
             } else {
                 Facts::default()
             };
-            if self.link {
+            if needs.link {
                 let ipv4 = source.ip().to_canonical().is_ipv4();
                 let mut slot = self.links[usize::from(ipv4)].lock().await;
                 if slot
                     .as_ref()
                     .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(2))
                 {
-                    let ssid = self.ssid;
+                    let ssid = needs.ssid;
                     let link = tokio::task::spawn_blocking(move || platform::link(ipv4, ssid))
                         .await
                         .ok()

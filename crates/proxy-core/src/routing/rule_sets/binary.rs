@@ -1,13 +1,17 @@
+mod fields;
 mod trie;
+use super::Flow;
 use crate::routing::matcher::{Address, Match};
+use crate::routing::metadata::{Needs, Plan};
 use anyhow::{Context, Result, bail, ensure};
 use proxy_config::RuleProviderFormat;
 use std::net::{IpAddr, Ipv6Addr};
 use trie::Trie;
 
 const LIMIT: usize = 64 * 1024 * 1024;
-pub(super) struct Rules(Node);
+pub(super) struct Rules(Node, Needs);
 enum Node {
+    Fields(Box<fields::Fields>),
     Tree(Trie),
     Ranges(Vec<(IpAddr, IpAddr)>),
     Text(regex::RegexSet),
@@ -57,6 +61,7 @@ impl Rules {
             rest: &data,
             mrs,
             remaining: 65536,
+            plan: Plan::default(),
         };
         let root = if mrs {
             ensure!(input.take(4)? == b"MRS\x01", "invalid MRS header");
@@ -73,18 +78,22 @@ impl Rules {
             Node::Any(input.list(0)?)
         };
         ensure!(input.rest.is_empty(), "trailing binary rules");
-        Ok(Self(root))
+        Ok(Self(root, input.plan.needs(None)))
+    }
+    pub fn needs(&self) -> Needs {
+        self.1
     }
     pub fn domain(&self, d: &str) -> bool {
-        self.route(Some(d), Address::Unknown) == Match::Yes
+        self.route(Some(d), Address::Unknown, None) == Match::Yes
     }
-    pub fn route(&self, d: Option<&str>, ip: Address) -> Match {
-        self.0.test(d, ip)
+    pub fn route(&self, d: Option<&str>, ip: Address, flow: Option<Flow<'_>>) -> Match {
+        self.0.test(d, ip, flow)
     }
 }
 impl Node {
-    fn test(&self, d: Option<&str>, ip: Address) -> Match {
+    fn test(&self, d: Option<&str>, ip: Address, flow: Option<Flow<'_>>) -> Match {
         match self {
+            Self::Fields(fields) => flow.map_or(Match::NeedsAddress, |flow| fields.test(flow)),
             Self::Tree(tree) => d.is_some_and(|v| tree.contains(v)).into(),
             Self::Text(text) => d.is_some_and(|v| text.is_match(v)).into(),
             Self::Ranges(ranges) => match ip {
@@ -96,11 +105,13 @@ impl Node {
                     (i > 0 && ranges[i - 1].1 >= ip).into()
                 }
             },
-            Self::Not(n) => n.test(d, ip).negate(),
-            Self::Any(nodes) => nodes.iter().fold(Match::No, |v, n| v.or(|| n.test(d, ip))),
+            Self::Not(n) => n.test(d, ip, flow).negate(),
+            Self::Any(nodes) => nodes
+                .iter()
+                .fold(Match::No, |v, n| v.or(|| n.test(d, ip, flow))),
             Self::All(nodes) => nodes
                 .iter()
-                .fold(Match::Yes, |v, n| v.and(|| n.test(d, ip))),
+                .fold(Match::Yes, |v, n| v.and(|| n.test(d, ip, flow))),
         }
     }
 }
@@ -109,6 +120,7 @@ struct Input<'a> {
     rest: &'a [u8],
     mrs: bool,
     remaining: usize,
+    plan: Plan,
 }
 impl<'a> Input<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
@@ -189,44 +201,7 @@ impl<'a> Input<'a> {
                     _ => bail!("unknown SRS logical mode"),
                 }
             }
-            0 => {
-                let mut items = Vec::new();
-                loop {
-                    let kind = self.byte()?;
-                    if kind == 255 {
-                        break;
-                    }
-                    ensure!(items.len() < 4, "too many SRS fields");
-                    let item = match kind {
-                        2 => Node::Tree(Trie::read(self)?),
-                        3 | 4 => {
-                            let n = self.count()?;
-                            ensure!((1..=65536).contains(&n), "invalid SRS pattern count");
-                            let mut patterns = Vec::new();
-                            for _ in 0..n {
-                                let len = self.count()?;
-                                let s = std::str::from_utf8(self.take(len)?)?;
-                                ensure!(!s.is_empty(), "empty SRS pattern");
-                                patterns.push(if kind == 3 {
-                                    regex::escape(s)
-                                } else {
-                                    s.to_owned()
-                                });
-                            }
-                            Node::Text(
-                                regex::RegexSetBuilder::new(patterns)
-                                    .size_limit(4 * 1024 * 1024)
-                                    .build()?,
-                            )
-                        }
-                        6 => self.ranges()?,
-                        _ => bail!("unsupported SRS field {kind}"),
-                    };
-                    items.push(item);
-                }
-                ensure!(!items.is_empty(), "empty SRS rule");
-                Node::Any(items)
-            }
+            0 => self.fields()?,
             _ => bail!("unknown SRS rule type"),
         };
         match self.byte()? {

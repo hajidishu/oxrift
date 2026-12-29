@@ -190,13 +190,14 @@ impl CompiledRouting {
         target: RouteTarget<'_>,
         resolver: &Resolver,
     ) -> Choice<'_> {
-        let facts = if self.metadata.enabled() {
-            Some(self.metadata.lookup(source, network).await)
+        let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
+        let needs = self.metadata.needs(sets.as_deref().map(Arc::as_ref));
+        let facts = if needs.enabled() {
+            Some(self.metadata.lookup(source, network, needs).await)
         } else {
             None
         };
         let geo = self.geodata.as_ref().map(|data| data.snapshot());
-        let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
         let mut request = Request::new(inbound, source, target.destination, network, true);
         request.facts = facts.as_ref();
         request.asn = self.asn.as_ref();
@@ -581,6 +582,7 @@ impl Matcher {
     }
 
     fn collect(&self, plan: &mut Plan) {
+        plan.include(&self.rule_set);
         if let Some(conditions) = &self.conditions {
             conditions.register(plan);
         }
@@ -647,7 +649,19 @@ impl Matcher {
                 let sets = request.rule_sets.expect("validated rule_set");
                 let domain = request.domain(self.domain_source);
                 self.rule_set.iter().fold(Match::No, |state, name| {
-                    state.or(|| sets.route(name, domain, request.address))
+                    state.or(|| {
+                        sets.route(
+                            name,
+                            domain,
+                            request.address,
+                            super::rule_sets::Flow {
+                                network: request.network,
+                                source: request.source,
+                                port: request.port,
+                                facts: request.facts,
+                            },
+                        )
+                    })
                 })
             });
         }

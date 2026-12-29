@@ -144,16 +144,31 @@ impl RuleSets {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Flow<'a> {
+    pub source: std::net::SocketAddr,
+    pub network: &'a str,
+    pub port: u16,
+    pub facts: Option<&'a super::metadata::Facts>,
+}
 impl Snapshot {
+    pub(super) fn needs(&self, name: &str) -> super::metadata::Needs {
+        self.0[name]
+            .binary
+            .as_ref()
+            .map(|b| b.needs())
+            .unwrap_or_default()
+    }
     pub(super) fn route(
         &self,
         name: &str,
         domain: Option<&str>,
         ip: super::matcher::Address,
+        flow: Flow<'_>,
     ) -> super::matcher::Match {
         let set = &self.0[name];
         if let Some(binary) = &set.binary {
-            return binary.route(domain, ip);
+            return binary.route(domain, ip, Some(flow));
         }
         domain.is_some_and(|d| set.contains(d)).into()
     }

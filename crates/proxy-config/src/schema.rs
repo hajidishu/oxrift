@@ -632,7 +632,7 @@ pub enum DomainSource {
     HttpHost,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
     #[serde(default)]
