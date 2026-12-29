@@ -172,18 +172,22 @@ impl Router {
         let (checks, consumers) = jobs.into_iter().unzip();
         (Batch { checks, consumers }, wait)
     }
-    pub fn finish_checks(&self, batch: Batch, results: Vec<Option<u64>>) {
+    pub fn apply_checks(&self, batch: &Batch, results: &[(usize, Option<u64>)]) {
         let mut state = self.groups.state.write().expect("groups");
-        for ((check, users), delay_ms) in batch.checks.into_iter().zip(batch.consumers).zip(results)
-        {
-            for (id, i) in users {
-                let member = &state.groups[&id].spec.members[i];
+        if results.is_empty() {
+            return;
+        }
+        for &(index, delay_ms) in results {
+            let check = &batch.checks[index];
+            for (id, i) in &batch.consumers[index] {
+                let i = *i;
+                let member = &state.groups[id].spec.members[i];
                 if state.leaf(member).unwrap_or(member) != check.outbound {
                     continue;
                 }
                 let c = state
                     .groups
-                    .get_mut(&id)
+                    .get_mut(id)
                     .expect("group")
                     .check
                     .as_mut()

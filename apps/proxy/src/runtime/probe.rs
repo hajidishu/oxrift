@@ -86,7 +86,10 @@ pub(super) async fn run(router: Arc<Router>, stop: tokio_util::sync::Cancellatio
         loop {
             let batch = router.next_checks().await;
             let mut jobs = tokio::task::JoinSet::new();
-            let mut results = vec![None; batch.checks.len()];
+            let mut results = Vec::new();
+            // Publish completed checks even when other members stall until timeout.
+            let mut updates = tokio::time::interval(std::time::Duration::from_millis(250));
+            updates.tick().await;
             let mut pending = batch.checks.iter().cloned().enumerate();
             loop {
                 while jobs.len() < 16 {
@@ -113,13 +116,19 @@ pub(super) async fn run(router: Arc<Router>, stop: tokio_util::sync::Cancellatio
                         (i, delay)
                     });
                 }
-                match jobs.join_next().await {
-                    None => break,
-                    Some(Ok((i, delay))) => results[i] = delay,
-                    Some(Err(e)) => log::warn!("outbound check failed: {e}"),
+                tokio::select! {
+                    _=updates.tick(), if !results.is_empty()=>{
+                        router.apply_checks(&batch,&results);
+                        results.clear();
+                    },
+                    job=jobs.join_next()=>match job{
+                        None=>break,
+                        Some(Ok(result))=>results.push(result),
+                        Some(Err(e))=>log::warn!("outbound check failed: {e}"),
+                    }
                 }
             }
-            router.finish_checks(batch, results);
+            router.apply_checks(&batch, &results);
         }
     };
     tokio::select! {biased; _=stop.cancelled()=>{},_=scheduler=>{}}

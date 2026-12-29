@@ -4,7 +4,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 #[derive(Default)]
 pub(super) struct Candidates {
     indices: Vec<usize>,
-    ring: Vec<(u64, usize)>,
+    ring: Arc<Vec<(u64, usize)>>,
 }
 fn hash(value: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
@@ -77,12 +77,18 @@ impl Group {
             c.indices = vec![chosen];
         }
         if c.indices.len() > 1 && self.spec.strategy != Some(BalanceStrategy::RoundRobin) {
+            let prev = &self.candidates[udp as usize];
+            if prev.indices == c.indices {
+                c.ring = prev.ring.clone();
+                return c;
+            }
+            let ring = Arc::make_mut(&mut c.ring);
             for &i in &c.indices {
                 for replica in 0..32 {
-                    c.ring.push((hash((&self.spec.members[i], replica)), i));
+                    ring.push((hash((&self.spec.members[i], replica)), i));
                 }
             }
-            c.ring.sort_unstable();
+            ring.sort_unstable();
         }
         c
     }
