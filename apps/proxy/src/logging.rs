@@ -24,6 +24,10 @@ impl Log for Stderr {
 
 pub fn init(level: LogLevel) -> Result<()> {
     log::set_logger(&Stderr).map_err(|error| anyhow::anyhow!("initialize logging: {error}"))?;
+    level_filter(level);
+    Ok(())
+}
+pub(crate) fn level_filter(level: LogLevel) {
     log::set_max_level(match level {
         LogLevel::Error => LevelFilter::Error,
         LogLevel::Warn => LevelFilter::Warn,
@@ -31,7 +35,6 @@ pub fn init(level: LogLevel) -> Result<()> {
         LogLevel::Debug => LevelFilter::Debug,
         LogLevel::Trace => LevelFilter::Trace,
     });
-    Ok(())
 }
 
 use std::{

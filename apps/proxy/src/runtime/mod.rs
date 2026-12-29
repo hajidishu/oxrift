@@ -329,6 +329,9 @@ impl Instance {
     }
     pub async fn stop(mut self) -> Result<()> {
         self.shutdown.cancel();
+        if let Some(live) = &mut self.live {
+            live.join().await;
+        }
         self.task.take().expect("owned instance").await?
     }
 }
@@ -374,7 +377,7 @@ impl Prepared {
                     }
                     None => None,
                 };
-                bound.push((listener, udp, node, source.name.clone()));
+                bound.push((listener, udp, node, source.name.clone(), addr));
             }
             refreshes.extend(source.refresh);
             let (rule_sets, remotes) = source.rules;
@@ -399,7 +402,8 @@ impl Prepared {
         if let Some(control) = prepared.control_egress {
             tasks.push(control.start(shared.clone()).await?);
         }
-        for (listener, udp, node, source) in bound {
+        for (listener, udp, node, source, addr) in bound {
+            let cancel = shared.shutdown.child_token();
             let name = node.name.clone();
             let (updates, state) = watch::channel(node);
             if let Some(live) = &mut prepared.live {
@@ -407,7 +411,14 @@ impl Prepared {
                     .get_mut(&source)
                     .expect("GUI source")
                     .senders
-                    .insert(name, updates);
+                    .insert(
+                        name,
+                        gui::Binding {
+                            addr,
+                            updates,
+                            cancel: cancel.clone(),
+                        },
+                    );
             }
             if let Some(udp) = udp {
                 tasks.push(tokio::spawn(datagrams::serve(
@@ -417,11 +428,7 @@ impl Prepared {
                     shared.shutdown.child_token(),
                 )));
             }
-            tasks.push(tokio::spawn(listener.serve(
-                state,
-                shared.clone(),
-                shared.shutdown.child_token(),
-            )));
+            tasks.push(tokio::spawn(listener.serve(state, shared.clone(), cancel)));
         }
         for (addr, node, lease) in waiting {
             tasks.push(tokio::spawn(local::run_acme(

@@ -70,9 +70,12 @@ impl Resolver {
             s.cache.clear();
         }
     }
-    pub async fn lookup(&self, name: &str) -> Result<Vec<IpAddr>> {
+    pub async fn lookup(&self, name: &str, nameserver: Option<String>) -> Result<Vec<IpAddr>> {
+        let group = nameserver
+            .map(|name| self.routing_group(&proxy_config::NameserverSelection::One(name)))
+            .transpose()?;
         Ok(self
-            .routing_addresses(name, 0, None)
+            .routing_addresses(name, 0, group.as_ref())
             .await?
             .into_iter()
             .map(|a| a.ip())

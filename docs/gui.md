@@ -39,6 +39,7 @@
 | `stop` | 停止监听并清理系统资源。桌面子进程随后退出，重新启动时创建新进程。关闭输入管道也会触发停止。 |
 | `status` | 返回运行状态、启动时长，以及各配置的出站名、活动 TCP/UDP 数量、累计流量和缓存条数。 |
 | `reload` | 传 `config` 和可选的 `yaml`，更新单份代理配置。省略文本时重新读取该实例文件。 |
+| `log_level` | 传 `level` 修改运行时日志等级，可填 `error`、`warn`、`info`、`debug`、`trace`。 |
 | `events` | 取出并清空最近的日志和运行事件。最多保留 256 条，每条消息最多 2048 字节。 |
 | `connections` | 传 `config`，可选 `after` 指定上一页最后一个连接 ID。每页最多 256 条。 |
 | `close` | 传 `config`，另选 `id`、`outbound`、`all: true` 之一。返回本次请求关闭的连接数量。 |
@@ -55,7 +56,9 @@
 
 提交完整的代理配置。路由、DNS、规则集和出站可一起替换，校验失败时沿用原配置。已建立的连接及复用会话可继续使用旧策略。需要立即断开时先启用连接追踪，再使用 `close`。
 
-修改主配置、入站、账号集合、Fake-IP 开关、地址池、容量或 TTL 时需要重新启动。含自动证书、WireGuard 入站或 TPROXY 入站的实例请先检查 `status` 中的 `reloadable`。
+HTTP、SOCKS5 和 Mixed 可单独修改 `listen`，但被系统代理选中的端口除外。新端口占用时保留原监听，更换成功后旧端口的连接会关闭。
+
+修改主配置、其他入站设置、账号集合、Fake-IP 开关、地址池、容量或 TTL 时需要重新启动。含自动证书、WireGuard 入站或 TPROXY 入站的实例请先检查 `status` 中的 `reloadable`。
 
 ## 连通性测试
 
@@ -66,7 +69,7 @@
 {"op":"http_request","config":"home","outbound":"direct","url":"https://example.org/"}
 ```
 
-`tcp_ping` 直接建立 TCP 连接。`dns_test` 使用实例的解析器，可能命中 hosts 或缓存。`url_test` 通过指定出站请求 URL，返回响应头到达时的 `elapsed_ms` 和 HTTP 状态码。`http_request` 还返回最多 1 MiB 的 UTF-8 正文。请求使用 GET，支持 HTTP 和 HTTPS，不自动跟随重定向。单次测试超时 15 秒。
+`tcp_ping` 直接建立 TCP 连接。`dns_test` 使用实例的解析器，可用 `nameserver` 指定单个上游，可能命中 hosts 或缓存。`url_test` 通过指定出站请求 URL，返回响应头到达时的 `elapsed_ms` 和 HTTP 状态码。`http_request` 还返回最多 1 MiB 的 UTF-8 正文。请求使用 GET，支持 HTTP 和 HTTPS，不自动跟随重定向。单次测试超时 15 秒。
 
 ## 嵌入式调用
 

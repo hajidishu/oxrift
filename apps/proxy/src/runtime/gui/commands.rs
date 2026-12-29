@@ -20,6 +20,9 @@ enum Command {
     },
     Events,
     NetworkChanged,
+    LogLevel {
+        level: proxy_config::LogLevel,
+    },
 
     Status,
     Start {
@@ -38,6 +41,7 @@ enum Command {
     },
     DnsTest {
         config: String,
+        nameserver: Option<String>,
         host: String,
     },
     TcpPing {
@@ -131,6 +135,7 @@ impl Controller {
         let start = Instant::now();
         let limit = Duration::from_secs(15);
         match command {
+            Command::LogLevel { level } => crate::logging::level_filter(level),
             Command::NetworkChanged => {
                 for source in self.live()?.sources.values() {
                     source.policy.borrow().router.resolver().clear_cache();
@@ -202,6 +207,7 @@ impl Controller {
                     }
                 }
                 self.instance = Some(prepared.start().await?);
+                crate::logging::level_filter(self.live()?.level);
                 self.packets = packets;
                 crate::logging::event("started", "runtime ready");
             }
@@ -211,8 +217,16 @@ impl Controller {
             }
             Command::Reload { config, yaml } => self.live()?.reload(&config, yaml).await?,
             Command::ClearDns { config } => self.router(&config)?.resolver().clear_cache(),
-            Command::DnsTest { config, host } => {
-                let ips = timeout(limit, self.router(&config)?.resolver().lookup(&host)).await??;
+            Command::DnsTest {
+                config,
+                host,
+                nameserver,
+            } => {
+                let ips = timeout(
+                    limit,
+                    self.router(&config)?.resolver().lookup(&host, nameserver),
+                )
+                .await??;
                 return Ok(json!({"addresses":ips,"elapsed_ms":start.elapsed().as_millis()}));
             }
             Command::TcpPing { host, port } => {

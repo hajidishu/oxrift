@@ -104,7 +104,9 @@ impl Selected {
             "TUN fd must be nonblocking"
         );
         // File owns the duplicate and exposes that same descriptor until AsyncFd drops it.
-        self.external = Some(Device::Fd(unsafe { tokio::io::unix::AsyncFd::register(fd.into()) }?));
+        self.external = Some(Device::Fd(unsafe {
+            tokio::io::unix::AsyncFd::register(fd.into())
+        }?));
         Ok(())
     }
     pub fn open(mut self) -> Result<Active> {
