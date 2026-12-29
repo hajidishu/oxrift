@@ -52,7 +52,7 @@ pub(super) async fn prepare(
         .as_mut()
         .and_then(|settings| settings.fake_ip.take())
         .filter(|settings| settings.enabled)
-        .map(proxy_core::dns::FakeIp::new)
+        .map(|settings| proxy_core::dns::FakeIp::new(settings, &data, &rules.0))
         .transpose()?
         .map(Arc::new);
     let router = Arc::new(Router::with_dns(

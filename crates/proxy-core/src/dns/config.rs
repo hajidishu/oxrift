@@ -99,8 +99,9 @@ impl Settings {
             .into_iter()
             .enumerate()
             .map(|(id, (name, value))| {
-                let nameserver = Nameserver::new(name.clone(), value, outbounds, &mut connectors)
-                    .with_context(|| format!("nameserver.{name}"))?;
+                let nameserver =
+                    Nameserver::new(name.clone(), value, outbounds, &mut connectors, geodata)
+                        .with_context(|| format!("nameserver.{name}"))?;
                 ids.insert(name, id);
                 Ok(nameserver)
             })
@@ -281,16 +282,35 @@ impl Nameserver {
         config: DnsNameserver,
         outbounds: &BTreeMap<String, Outbound>,
         connectors: &mut Connectors,
+        geodata: &Arc<GeoData>,
     ) -> Result<Self> {
         ensure!(
             !name.trim().is_empty() && name.trim() == name,
             "invalid nameserver name"
         );
-        let (address, via) = match config {
-            DnsNameserver::Address(address) => (address, None),
-            DnsNameserver::WithOutbound(options) => (options.address, options.via),
+        let (address, via, ecs, filter) = match config {
+            DnsNameserver::Address(address) => (address, None, None, None),
+            DnsNameserver::WithOutbound(options) => (
+                options.address,
+                options.via,
+                options.ecs,
+                options.response_filter,
+            ),
         };
-        let upstream = Upstream::parse(&address).context("address")?;
+        let mut upstream = Upstream::parse(&address).context("address")?;
+        match &mut upstream {
+            Upstream::System => ensure!(
+                ecs.is_none() && filter.is_none(),
+                "system nameserver cannot set ecs or response_filter"
+            ),
+            Upstream::Network(endpoint) => {
+                endpoint.ecs = ecs.map(|net| net.trunc());
+                endpoint.filter = filter
+                    .map(|f| super::filter::Filter::new(f, geodata).map(Box::new))
+                    .transpose()
+                    .context("response_filter")?;
+            }
+        }
         let via = if let Some(via) = via {
             let outbound = outbounds
                 .get(&via)

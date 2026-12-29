@@ -8,12 +8,20 @@ use std::{
 use anyhow::{Result, bail, ensure};
 use ipnet::IpNet;
 
-use crate::routing::matcher::DomainMatcher;
+use crate::routing::{
+    geodata::{Category, GeoData, Kind},
+    matcher::{DomainMatcher, geo_categories},
+    rule_sets::RuleSets,
+};
 
 pub struct FakeIp {
     ttl: u32,
     capacity: usize,
     exclude: DomainMatcher,
+    geo: Arc<GeoData>,
+    sites: Vec<Arc<Category>>,
+    sets: Arc<RuleSets>,
+    rules: Vec<String>,
     state: Mutex<State>,
 }
 
@@ -41,7 +49,11 @@ struct Pool {
 }
 
 impl FakeIp {
-    pub fn new(settings: proxy_config::FakeIp) -> Result<Self> {
+    pub fn new(
+        settings: proxy_config::FakeIp,
+        geo: &Arc<GeoData>,
+        sets: &Arc<RuleSets>,
+    ) -> Result<Self> {
         let ttl = proxy_config::parse_duration(&settings.ttl)?;
         ensure!(
             (Duration::from_secs(1)..=Duration::from_secs(600)).contains(&ttl)
@@ -82,6 +94,7 @@ impl FakeIp {
         }
         ensure!(!pools.is_empty(), "dns.fake_ip requires an address range");
         let spec = settings.exclude;
+        sets.validate_references(&spec.rule_set)?;
         let exclude = DomainMatcher::new(
             spec.domains,
             spec.domain_suffixes,
@@ -93,6 +106,10 @@ impl FakeIp {
             ttl: ttl.as_secs() as u32,
             capacity: settings.max_entries,
             exclude,
+            geo: geo.clone(),
+            sites: geo_categories(geo, Kind::Site, &spec.geosite)?,
+            sets: sets.clone(),
+            rules: spec.rule_set,
             state: Mutex::new(State {
                 pools,
                 by_name: HashMap::new(),
@@ -130,7 +147,15 @@ impl FakeIp {
     }
 
     pub(super) fn uses(&self, domain: &str, v4: bool) -> bool {
-        !self.exclude.matches(domain)
+        !self.exclude.matches_any(domain)
+            && (self.sites.is_empty() || {
+                let geo = self.geo.snapshot();
+                !self.sites.iter().any(|key| geo.domain(key, domain))
+            })
+            && (self.rules.is_empty() || {
+                let sets = self.sets.snapshot();
+                !self.rules.iter().any(|name| sets.matches(name, domain))
+            })
             && self
                 .state
                 .lock()

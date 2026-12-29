@@ -4,6 +4,7 @@ mod doh;
 mod doh3;
 mod doq;
 mod fake_ip;
+mod filter;
 mod query;
 mod quic;
 mod service;

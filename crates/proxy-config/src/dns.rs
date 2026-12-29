@@ -60,6 +60,8 @@ pub enum DnsNameserver {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DnsNameserverOptions {
+    pub ecs: Option<ipnet::IpNet>,
+    pub response_filter: Option<DnsFallbackFilter>,
     pub address: String,
     pub via: Option<String>,
 }
@@ -123,6 +125,8 @@ impl Default for FakeIp {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FakeIpExclude {
+    pub geosite: Vec<String>,
+    pub rule_set: Vec<String>,
     pub domains: Vec<String>,
     pub domain_suffixes: Vec<String>,
     pub domain_keywords: Vec<String>,

@@ -225,6 +225,10 @@ dns:
     public:  # “public”为可自定义的上游名
       address: "https://1.1.1.1/dns-query"
       via: proxy  # 可选，引用代理出站
+      # ecs: "203.0.113.0/24"  # 可选，发送给该上游的客户端网段
+      # response_filter:  # 命中任一条件就放弃该上游的整份应答
+      #   ip_cidrs: ["127.0.0.0/8"]
+      #   geoip: ["private"]
   # fallback_nameserver: public  # 与 fallback_filter 一起填写
   # fallback_filter:
   #   ip_cidrs: ["127.0.0.0/8"]
@@ -251,6 +255,8 @@ dns:
     ttl: "60s"
     max_entries: 4096
     exclude:
+      # geosite: [cn]
+      # rule_set: [office]
       domains: ["intranet.example.net"]
       # domain_suffixes: ["home.arpa"]
       # domain_keywords: ["lan"]
@@ -269,7 +275,7 @@ routing:
   #   office_routes:  # “office_routes”为自定义组名
   #     - match: { ip_version: 4, asn: [64500] }
   #       resolve_destination: true
-  #       nameserver: os  # 引用 dns.nameserver 中的名称
+  #       nameserver: local  # 引用 dns.nameserver 中的名称
   #       outbound: direct
   resolve_destination: true  # 需要目标 IP 时才解析域名，默认 false
   sniff:

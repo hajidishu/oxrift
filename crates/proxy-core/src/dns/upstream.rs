@@ -36,6 +36,8 @@ pub(super) enum Upstream {
 }
 
 pub(super) struct Endpoint {
+    pub ecs: Option<ipnet::IpNet>,
+    pub filter: Option<Box<super::filter::Filter>>,
     pub host: Host,
     pub port: u16,
     protocol: Wire,
@@ -162,6 +164,8 @@ impl Endpoint {
             host,
             port,
             protocol,
+            ecs: None,
+            filter: None,
         })
     }
 
@@ -319,6 +323,33 @@ impl Endpoint {
         connectors: &Connectors,
         via: Option<&dyn ProxyDial>,
     ) -> Result<(Message, u32)> {
+        use hickory_proto::rr::rdata::opt::{ClientSubnet, EdnsCode, EdnsOption};
+        if let Some(net) = self.ecs {
+            let opt = request.edns.get_or_insert_with(Edns::new).options_mut();
+            opt.remove(EdnsCode::Subnet);
+            opt.insert(EdnsOption::Subnet(ClientSubnet::new(
+                net.network(),
+                net.prefix_len(),
+                0,
+            )));
+        }
+        let (mut response, age) = self.query_wire(addresses, request, connectors, via).await?;
+        if let Some(filter) = &self.filter {
+            filter.check(&response)?;
+        }
+        if let Some(edns) = &mut response.edns {
+            edns.options_mut().remove(EdnsCode::Subnet);
+        }
+        Ok((response, age))
+    }
+
+    async fn query_wire(
+        &self,
+        addresses: &[SocketAddr],
+        mut request: Message,
+        connectors: &Connectors,
+        via: Option<&dyn ProxyDial>,
+    ) -> Result<(Message, u32)> {
         if let Wire::Quic(client) = &self.protocol {
             let (config, packet) = if client.is_doq() {
                 (&connectors.doq, doq::packet(&mut request)?)
@@ -402,6 +433,8 @@ impl Endpoint {
             host: Host::Ip(address.ip()),
             port: address.port(),
             protocol: Wire::Udp,
+            ecs: None,
+            filter: None,
         }
     }
 }

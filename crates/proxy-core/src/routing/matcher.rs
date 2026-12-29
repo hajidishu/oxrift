@@ -703,6 +703,19 @@ impl DomainMatcher {
             && self.regexes.is_none()
     }
 
+    pub(crate) fn matches_any(&self, domain: &str) -> bool {
+        self.exact.iter().any(|s| s == domain)
+            || self
+                .suffixes
+                .iter()
+                .any(|s| s == domain || domain.strip_suffix(s).is_some_and(|p| p.ends_with('.')))
+            || self.keywords.iter().any(|s| domain.contains(s))
+            || self
+                .wildcards
+                .iter()
+                .chain(&self.regexes)
+                .any(|set| set.is_match(domain))
+    }
     pub(crate) fn matches(&self, domain: &str) -> bool {
         optional_match(&self.exact, |candidate| domain == candidate)
             && optional_match(&self.suffixes, |suffix| {

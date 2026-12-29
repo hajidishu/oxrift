@@ -162,3 +162,35 @@ dns:
 至少填一个地址池。没配置地址池的地址族返回真实结果。每个地址池对应的地址族也要在 `tun.addresses` 中配置。不同配置实例使用互不重叠的地址池。
 
 `hosts`、排除域名和声明需要 DNSSEC 数据的查询使用真实结果。应用自行发送 DoH 或使用已缓存的真实 IP 时，连接可按真实 IP 分流。映射保存在内存里，Oxrift 重启后，应用需要重新查询 DNS 以取得有效地址。
+
+## ECS 和上游应答过滤
+
+```yaml
+dns:
+  default_nameserver: [regional, public]
+  nameserver:
+    regional:  # “regional”为自定义名称
+      address: "https://dns.example.net/dns-query"
+      ecs: "203.0.113.0/24"  # 示例网段，使用时换成实际网段
+      response_filter:
+        ip_cidrs: ["127.0.0.0/8", "::1/128"]
+        # geoip: [private]  # 需配置 GeoIP 数据库
+    public: "tls://1.1.1.1"  # “public”为自定义名称
+```
+
+- `ecs` 可选。向这一台上游发送 EDNS Client Subnet，支持 IPv4、IPv6 CIDR，主机位会清零。默认不发送。上游可能根据网段选择 CDN 地址，也可能忽略它。网段会透露大致网络位置。
+- `response_filter` 可选。应答或附加记录中的任一 A、AAAA 地址命中 `ip_cidrs` 或 `geoip` 时，放弃整份应答，继续等待同组其他上游。被过滤的结果不会写入缓存。全组都失败时解析失败。需要用另一组重新查询时使用 `fallback_filter`，它只检查通过上述过滤的默认组结果。
+- 两个选项都不能用于 `system`。本地 hosts 记录不经过上游过滤。
+
+## Fake-IP 排除规则集
+
+```yaml
+dns:
+  fake_ip:
+    exclude:
+      geosite: [cn]
+      rule_set: [office]  # 引用 rule_providers 下的自定义名称
+      domain_suffixes: [home.arpa]
+```
+
+`exclude` 下任意域名条件、GeoSite 分类或规则集命中就返回真实地址。省略或留空表示不排除。规则集按域名匹配，引用方式见[规则提供者](rule-providers.md)。
