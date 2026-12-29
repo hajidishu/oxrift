@@ -2294,6 +2294,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "bytes",
+ "core-foundation",
  "flate2",
  "http",
  "http-body-util",

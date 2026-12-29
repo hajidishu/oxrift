@@ -59,6 +59,13 @@ enum Command {
     },
     Events,
     NetworkChanged,
+    SetSystemProxy {
+        enabled: bool,
+        config: Option<String>,
+        inbound: Option<String>,
+        bypass: Option<Vec<String>>,
+    },
+    SystemProxyStatus,
     LogLevel {
         level: proxy_config::LogLevel,
     },
@@ -207,6 +214,38 @@ impl Controller {
                 return Ok(groups::health(&self.router(&config)?));
             }
             Command::LogLevel { level } => crate::logging::level_filter(level),
+            Command::SystemProxyStatus => return self.live()?.system_proxy.status().await,
+            Command::SetSystemProxy {
+                enabled,
+                config,
+                inbound,
+                bypass,
+            } => {
+                let live = self.live()?;
+                let target = if enabled {
+                    let config = config.context("config is required")?;
+                    let inbound = inbound.context("inbound is required")?;
+                    let binding = live
+                        .sources
+                        .get(&config)
+                        .context("unknown config")?
+                        .senders
+                        .get(&inbound)
+                        .context("unknown inbound")?;
+                    ensure!(!binding.updates.is_closed(), "listener unavailable");
+                    let protocol = binding.updates.borrow().protocol;
+                    Some(super::super::system_proxy::Target::new(
+                        &config,
+                        &inbound,
+                        protocol,
+                        binding.addr,
+                        bypass.or_else(|| live.bypass.clone()),
+                    )?)
+                } else {
+                    None
+                };
+                live.system_proxy.set(target).await?;
+            }
             Command::NetworkChanged => {
                 for source in self.live()?.sources.values() {
                     source.policy.borrow().router.resolver().clear_cache();

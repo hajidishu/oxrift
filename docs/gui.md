@@ -98,6 +98,20 @@
 
 运行时选择不会写回 YAML。热重载会保留仍然有效的手动选择和中断开关，失效的选择回退到新配置。进程重启后由 GUI 恢复偏好。
 
+## 系统代理
+
+启动后可动态接管或释放[系统代理](system-proxy.md)。修改只在本次运行生效，不写回 YAML。
+
+```jsonl
+{"op":"set_system_proxy","enabled":true,"config":"home","inbound":"local","bypass":["localhost","127.0.0.1","::1"]}
+{"op":"system_proxy_status"}
+{"op":"set_system_proxy","enabled":false}
+```
+
+启用时指定配置和 HTTP 或 Mixed 入站。`bypass` 省略时沿用主配置。关闭时只需传 `enabled: false`。切换前无需停止内核，修改被接管的入站端口前请先关闭系统代理。
+
+`system_proxy_status` 返回 `supported`、`backend`、`enabled`、`effective`、`config`、`inbound`、`address` 和 `bypass`。`supported` 表示检测到了支持的后端，不保证拥有写权限。`enabled` 表示内核正在管理代理，`effective` 表示系统设置与接管时写入的值一致。
+
 ## 热重载
 
 ```json

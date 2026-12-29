@@ -44,7 +44,7 @@ pub struct Prepared {
     shared: Arc<Shared>,
     local: Vec<local::Prepared>,
     panels: managed::Sources,
-    system_proxy: Option<SocketAddr>,
+    system_proxy: Option<system_proxy::Target>,
     tun: Option<tun::Selected>,
     #[cfg(target_os = "linux")]
     linux_bypass: bool,
@@ -171,14 +171,13 @@ pub async fn prepare_input(
                 .iter()
                 .find(|(_, node)| node.name == inbound)
                 .context("system_proxy references an unknown local inbound")?;
-            ensure!(
-                matches!(
-                    node.protocol,
-                    proxy_config::Protocol::Http | proxy_config::Protocol::Mixed
-                ) && address.port() > 0,
-                "system_proxy requires an HTTP or Mixed inbound with a fixed port"
-            );
-            Ok::<_, anyhow::Error>(*address)
+            system_proxy::Target::new(
+                &source.name,
+                inbound,
+                node.protocol,
+                *address,
+                selection.bypass,
+            )
         })
         .transpose()?;
     let tun = config
@@ -405,12 +404,20 @@ impl Prepared {
         }
 
         let tunnel = prepared.tun.map(tun::Selected::open).transpose()?;
-        let mut system_proxy = system_proxy::apply(prepared.system_proxy)?;
+        let system_proxy = system_proxy::Manager::default();
+        system_proxy.set(prepared.system_proxy).await?;
+        if let Some(live) = &mut prepared.live {
+            live.system_proxy = system_proxy.clone();
+        }
         let shared = prepared.shared;
         let mut tasks = Vec::new();
         if let Some(control) = prepared.control_egress {
             tasks.push(control.start(shared.clone()).await?);
         }
+        #[cfg(target_os = "macos")]
+        tasks.push(tokio::spawn(
+            system_proxy.clone().follow_network(shared.shutdown.clone()),
+        ));
         for (listener, udp, node, source, addr) in bound {
             let cancel = shared.shutdown.child_token();
             let name = node.name.clone();
@@ -468,7 +475,7 @@ impl Prepared {
                 Ok(())
             };
             shared.shutdown.cancel();
-            let restore = system_proxy.restore();
+            let restore = system_proxy.stop().await;
             for task in tasks {
                 let _ = task.await;
             }

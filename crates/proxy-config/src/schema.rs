@@ -34,6 +34,7 @@ pub struct Config {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalIngress {
+    pub bypass: Option<Vec<String>>,
     #[serde(default)]
     pub enabled: bool,
     pub config: Option<String>,
@@ -712,4 +713,21 @@ pub struct Selector {
 pub enum PortSpec {
     Port(u16),
     Range(String),
+}
+
+pub fn validate_bypass(values: &[String]) -> anyhow::Result<()> {
+    for value in values {
+        let name = value.strip_prefix("*.").unwrap_or(value);
+        anyhow::ensure!(
+            value.parse::<IpAddr>().is_ok()
+                || (name.len() <= 253
+                    && name.split('.').all(|part| !part.is_empty()
+                        && part.len() <= 63
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))),
+            "system_proxy.bypass expects an IP, hostname or *.domain"
+        );
+    }
+    Ok(())
 }

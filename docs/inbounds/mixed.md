@@ -1,6 +1,6 @@
 # Mixed 入站
 
-同一个 TCP 端口接受 [HTTP 代理](http.md) 和 [SOCKS5](socks5.md) 连接。Windows 系统代理也可以选择这个入站。
+同一个 TCP 端口接受 [HTTP 代理](http.md) 和 [SOCKS5](socks5.md) 连接。[系统代理](../system-proxy.md)也可以选择这个入站。
 
 ```yaml
 inbounds:

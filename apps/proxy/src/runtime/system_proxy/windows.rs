@@ -1,14 +1,10 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use std::{
-    env, fs,
-    io::{self, Write},
+    io,
     mem::size_of_val,
-    net::SocketAddr,
-    path::PathBuf,
     ptr::{null, null_mut},
 };
-
-use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use windows_sys::Win32::{
     Foundation::GlobalFree,
     Networking::WinInet::{
@@ -20,127 +16,54 @@ use windows_sys::Win32::{
     },
 };
 
-pub(in super::super) struct Guard(Option<Session>);
-
-struct Session {
-    _lock: fs::File,
-    path: PathBuf,
-    record: Option<Record>,
+pub(super) fn backend() -> Result<&'static str> {
+    Ok("windows")
 }
-
-#[derive(Deserialize, Serialize)]
-struct Record {
-    previous: Options,
-    applied: Options,
+pub(super) fn directory() -> Option<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("Oxrift"))
 }
-
 #[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
-struct Options {
+pub(super) struct Options {
     flags: u32,
     address: Vec<u16>,
     bypass: Vec<u16>,
     pac: Vec<u16>,
 }
 
-pub(in super::super) fn apply(address: Option<SocketAddr>) -> Result<Guard> {
-    let Some(directory) = env::var_os("LOCALAPPDATA").map(PathBuf::from) else {
-        ensure!(
-            address.is_none(),
-            "cannot locate the Windows user data directory"
-        );
-        return Ok(Guard(None));
-    };
-    let directory = directory.join("Oxrift");
-    let path = directory.join("system-proxy.json");
-    if address.is_none() && !path.try_exists()? {
-        return Ok(Guard(None));
-    }
-    fs::create_dir_all(&directory)?;
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(directory.join("system-proxy.lock"))?;
-    if let Err(error) = lock.try_lock() {
-        return if address.is_none() {
-            Ok(Guard(None))
-        } else {
-            Err(error).context("another Oxrift instance may own the Windows proxy")
-        };
-    }
-    let record = match fs::read(&path) {
-        Ok(bytes) => {
-            Some(serde_json::from_slice(&bytes).context("read system proxy recovery record")?)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    let mut guard = Guard(Some(Session {
-        _lock: lock,
-        path,
-        record,
-    }));
-    guard.restore()?;
-    if let Some(address) = address {
-        let session = guard.0.as_mut().expect("proxy lock acquired");
-        let record = Record {
-            previous: Options::query()?,
-            applied: Options {
+impl Options {
+    pub(super) fn pair(target: &super::Target) -> Result<(Self, Self)> {
+        let address = target.address;
+        let bypass = target
+            .bypass
+            .iter()
+            .map(|v| {
+                if v.parse::<std::net::Ipv6Addr>().is_ok() {
+                    format!("[{v}]")
+                } else {
+                    v.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(";");
+        Ok((
+            Self::query()?,
+            Self {
                 flags: PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY,
                 address: format!("http={address};https={address}")
                     .encode_utf16()
                     .collect(),
-                bypass: "localhost;127.*;[::1]".encode_utf16().collect(),
+                bypass: bypass.encode_utf16().collect(),
                 pac: Vec::new(),
             },
-        };
-        let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-        serde_json::to_writer(&mut temporary, &record)?;
-        temporary.flush()?;
-        temporary.as_file().sync_all()?;
-        temporary.persist(&session.path)?;
-        session.record = Some(record);
-        let applied = &session.record.as_ref().expect("record saved").applied;
-        applied.set().context("enable Windows system proxy")?;
-        ensure!(
-            Options::query()? == *applied,
-            "Windows did not retain Oxrift system proxy settings"
-        );
-        log::info!("Windows system proxy points to {address}");
+        ))
     }
-    Ok(guard)
-}
-
-impl Guard {
-    pub(in super::super) fn restore(&mut self) -> Result<()> {
-        let Some(session) = &mut self.0 else {
-            return Ok(());
-        };
-        let Some(record) = &session.record else {
-            return Ok(());
-        };
-        if Options::query()? == record.applied {
-            record
-                .previous
-                .set()
-                .context("restore Windows system proxy")?;
-        }
-        fs::remove_file(&session.path)?;
-        session.record = None;
-        Ok(())
+    pub(super) fn matches(&self) -> Result<bool> {
+        Ok(&Self::query()? == self)
     }
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        if let Err(error) = self.restore() {
-            log::error!("Windows system proxy recovery: {error:#}");
-        }
+    pub(super) fn replace(&self, previous: &Self, _rollback: bool) -> Result<()> {
+        anyhow::ensure!(previous.matches()?, "Windows proxy changed during update");
+        Ok(self.set()?)
     }
-}
-
-impl Options {
     fn query() -> io::Result<Self> {
         let mut options = entries(INTERNET_PER_CONN_FLAGS_UI);
         let mut list = option_list(&mut options);

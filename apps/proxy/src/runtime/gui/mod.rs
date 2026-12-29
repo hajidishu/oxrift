@@ -62,7 +62,6 @@ pub(super) struct Binding {
 }
 pub(super) struct Source {
     ports: JoinSet<()>,
-    system_proxy: Option<String>,
     monitor: Arc<proxy_core::routing::monitor::Monitor>,
     path: PathBuf,
     fixed: blake3::Hash,
@@ -88,6 +87,8 @@ impl Source {
     }
 }
 pub(super) struct Live {
+    pub(super) system_proxy: super::system_proxy::Manager,
+    bypass: Option<Vec<String>>,
     pub(super) sources: BTreeMap<String, Source>,
     shared: Arc<Shared>,
     path: PathBuf,
@@ -128,7 +129,7 @@ impl Input {
             config.remote_configs.is_empty(),
             "GUI hosts use local config_files only"
         );
-        let system_proxy = config.system_proxy.as_ref().filter(|s| s.enabled).cloned();
+        let bypass = config.system_proxy.as_ref().and_then(|s| s.bypass.clone());
         let selected = config
             .tun
             .as_ref()
@@ -170,10 +171,6 @@ impl Input {
                 source.name.clone(),
                 Source {
                     ports: JoinSet::new(),
-                    system_proxy: system_proxy
-                        .as_ref()
-                        .filter(|s| s.config.as_ref() == Some(&source.name))
-                        .and_then(|s| s.inbound.clone()),
                     monitor,
                     path: file,
                     fixed,
@@ -186,6 +183,8 @@ impl Input {
             );
         }
         prepared.live = Some(Live {
+            system_proxy: Default::default(),
+            bypass,
             sources,
             shared: prepared.shared.clone(),
             path,
@@ -259,8 +258,8 @@ impl Live {
                 continue;
             }
             ensure!(
-                source.system_proxy.as_ref() != Some(&node.name),
-                "system proxy endpoint requires restart"
+                !self.system_proxy.owns(name, &node.name),
+                "disable system proxy before changing its port"
             );
             ensure!(
                 matches!(

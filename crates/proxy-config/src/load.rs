@@ -39,6 +39,13 @@ fn validate_main(config: Config, path: &Path) -> Result<Config> {
             .is_none_or(|address| address.port() != 0),
         "acme.http_01.listen requires a fixed port"
     );
+    if let Some(values) = config
+        .system_proxy
+        .as_ref()
+        .and_then(|s| s.bypass.as_deref())
+    {
+        crate::validate_bypass(values)?;
+    }
     if let Some(selection) = &config.system_proxy
         && selection.enabled
     {

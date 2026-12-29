@@ -24,9 +24,10 @@ config_files:
   personal: "./config.yaml"  # “personal”为可自定义的配置实例名
 
 system_proxy:
-  enabled: false  # Windows 上可设为 true，启用当前用户代理
+  enabled: false  # 设为 true，启用桌面系统代理
   config: personal  # 引用 config_files 下的实例名
   inbound: local_http  # 引用该实例中的 HTTP 入站名
+  # bypass: [localhost, "127.0.0.1", "::1"]  # 可选，绕过系统代理的主机
 
 tun:
   enabled: false  # 是否启用 TUN
@@ -77,8 +78,9 @@ remote_configs:
 | `limits.relay_buffer_budget` | 进程转发缓冲总预算，默认 `"128MiB"`。 |
 | `relay.splice` | 默认 `false`。设为 `true` 时，Linux 上符合条件的原始 TCP 连接使用 `splice()`。适用范围见 [TCP 转发](#tcp-转发)。 |
 | `config_files` | 可选。键为自定义实例名，值为[本地代理配置文件](#configyaml)的路径。 |
-| `system_proxy.enabled` | 默认 `false`，Windows 上可开启[系统代理](system-proxy.md)。 |
+| `system_proxy.enabled` | 默认 `false`，Windows、macOS 和 Linux 桌面可开启[系统代理](system-proxy.md)。 |
 | `system_proxy.config`、`system_proxy.inbound` | 启用时必填，分别引用本地实例和其中的 HTTP 或 Mixed 入站。 |
+| `system_proxy.bypass` | 可选。直接访问的主机名、IP 或通配域名，见[系统代理](system-proxy.md)。 |
 | `tun.enabled` | 默认 `false`，用于启用选中的 [TUN 入站](inbounds/tun.md)。 |
 | `tun.config`、`tun.inbound` | 启用时必填，分别引用本地实例和其中的 TUN 入站。 |
 | `tun.wintun_dll` | 可选，Windows DLL 路径。省略时使用 `oxrift.exe` 同目录下的 `wintun.dll`。 |
