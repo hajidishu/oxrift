@@ -4,6 +4,7 @@ mod udp_ingress;
 pub use udp_ingress::{UdpPackets, UdpTunnel};
 pub(crate) mod matcher;
 mod metadata;
+pub mod monitor;
 pub mod rule_sets;
 pub mod sniff;
 pub use ingress::{TcpIngress, TcpPlan};
@@ -43,6 +44,7 @@ use self::{
 };
 
 pub struct Router {
+    monitor: std::sync::OnceLock<Arc<monitor::Monitor>>,
     routes: Option<CompiledRouting>,
     sniffer: Option<Sniffer>,
     outbounds: BTreeMap<String, Arc<ConfiguredOutbound>>,
@@ -60,12 +62,16 @@ struct RouteTarget<'a> {
 
 #[derive(Default)]
 struct Selection<'a> {
+    rule: Option<usize>,
+    process: Option<String>,
     name: Option<&'a Arc<str>>,
     outbound: Option<&'a Arc<ConfiguredOutbound>>,
     addresses: Vec<SocketAddr>,
 }
 
 pub struct UdpRoute {
+    info: Option<Box<monitor::Info>>,
+    observed: bool,
     name: Option<Arc<str>>,
     outbound: Option<Arc<ConfiguredOutbound>>,
     source: Source,
@@ -85,7 +91,8 @@ impl UdpRoute {
     }
 
     pub fn uses_shared_direct_socket(&self) -> bool {
-        self.source == Source::default()
+        !self.observed
+            && self.source == Source::default()
             && matches!(
                 self.outbound.as_deref().map(|outbound| &outbound.protocol),
                 None | Some(RouteOutbound::Direct)
@@ -353,6 +360,7 @@ impl Router {
             })
             .collect::<Result<_>>()?;
         Ok(Self {
+            monitor: Default::default(),
             routes,
             sniffer,
             outbounds,
@@ -363,6 +371,7 @@ impl Router {
 
     pub fn direct(resolver: Resolver) -> Self {
         Self {
+            monitor: Default::default(),
             routes: None,
             sniffer: None,
             outbounds: BTreeMap::new(),
@@ -407,6 +416,11 @@ impl Router {
             })
     }
 
+    pub fn monitor(&self, monitor: Arc<monitor::Monitor>) -> Result<()> {
+        self.monitor
+            .set(monitor)
+            .map_err(|_| anyhow::anyhow!("monitor already installed"))
+    }
     pub fn outbound_names(&self) -> impl Iterator<Item = &str> {
         self.outbounds.keys().map(String::as_str)
     }
@@ -457,46 +471,50 @@ impl Router {
     ) -> Result<Stream> {
         let destination = self.sniffed_destination(original, sniffed);
         let target = destination.as_ref();
+        let route = RouteTarget {
+            original,
+            destination: target,
+            ipv4,
+            sniffed,
+        };
+        let choice = self.selection(inbound, source, "tcp", route).await?;
+        let info = self
+            .monitor
+            .get()
+            .and_then(|m| m.describe(inbound, source, route, &choice));
         let Selection {
             outbound,
             addresses,
             ..
-        } = self
-            .selection(
-                inbound,
-                source,
-                "tcp",
-                RouteTarget {
-                    original,
-                    destination: target,
-                    ipv4,
-                    sniffed,
-                },
-            )
-            .await?;
+        } = choice;
         let bind = outbound.map_or(Ok(Source::default()), |outbound| {
             outbound.source(Some(source))
         })?;
-        bind.scope(async {
-            match outbound
-                .map(|outbound| &outbound.protocol)
-                .unwrap_or(&RouteOutbound::Direct)
-            {
-                RouteOutbound::Direct => {
-                    let stream = if addresses.is_empty() {
-                        self.resolver.tcp(target, ipv4).await?
-                    } else {
-                        crate::network::outbound::tcp_any(&addresses).await?
-                    };
-                    stream.set_nodelay(true)?;
-                    Ok(Box::new(stream) as Stream)
+        let stream = bind
+            .scope(async {
+                match outbound
+                    .map(|outbound| &outbound.protocol)
+                    .unwrap_or(&RouteOutbound::Direct)
+                {
+                    RouteOutbound::Direct => {
+                        let stream = if addresses.is_empty() {
+                            self.resolver.tcp(target, ipv4).await?
+                        } else {
+                            crate::network::outbound::tcp_any(&addresses).await?
+                        };
+                        stream.set_nodelay(true)?;
+                        Ok(Box::new(stream) as Stream)
+                    }
+                    RouteOutbound::Reject => bail!("rejected by routing"),
+                    // Keep the largest protocol handshake out of every long-lived relay future.
+                    proxy => Box::pin(proxy.connect_tcp(target)).await,
                 }
-                RouteOutbound::Reject => bail!("rejected by routing"),
-                // Keep the largest protocol handshake out of every long-lived relay future.
-                proxy => Box::pin(proxy.connect_tcp(target)).await,
-            }
+            })
+            .await?;
+        Ok(match self.monitor.get() {
+            Some(m) => m.open("tcp", info).wrap(stream),
+            None => stream,
         })
-        .await
     }
 
     pub async fn udp(
@@ -606,11 +624,18 @@ impl Router {
         source: SocketAddr,
         target: RouteTarget<'_>,
     ) -> Result<UdpRoute> {
+        let choice = self.selection(inbound, source, "udp", target).await?;
+        let info = self
+            .monitor
+            .get()
+            .and_then(|m| m.describe(inbound, source, target, &choice))
+            .map(Box::new);
         let Selection {
             name,
             outbound,
             addresses,
-        } = self.selection(inbound, source, "udp", target).await?;
+            ..
+        } = choice;
         let bind = outbound.map_or(Ok(Source::default()), |outbound| {
             outbound.source(Some(source))
         })?;
@@ -630,6 +655,8 @@ impl Router {
             Some(_) => None,
         };
         Ok(UdpRoute {
+            info,
+            observed: self.monitor.get().is_some(),
             name: name.cloned(),
             outbound: outbound.cloned(),
             source: bind,
@@ -644,7 +671,7 @@ impl Router {
         target: &Destination,
         association: Option<u64>,
     ) -> Result<DatagramLink> {
-        route
+        let link = route
             .source
             .scope(async {
                 match route.outbound.as_deref().map(|outbound| &outbound.protocol) {
@@ -655,7 +682,14 @@ impl Router {
                     Some(proxy) => Box::pin(proxy.connect_udp(target, association)).await,
                 }
             })
-            .await
+            .await?;
+        Ok(match self.monitor.get() {
+            Some(m) => DatagramLink::Observed(
+                Box::new(link),
+                Box::new(m.open("udp", route.info.map(|i| *i))),
+            ),
+            None => link,
+        })
     }
 
     async fn selection(
@@ -676,6 +710,8 @@ impl Router {
             .get(choice.outbound.as_ref())
             .context("outbound missing")?;
         Ok(Selection {
+            rule: choice.rule,
+            process: choice.process,
             name: Some(choice.outbound),
             outbound: Some(outbound),
             addresses: choice.addresses,

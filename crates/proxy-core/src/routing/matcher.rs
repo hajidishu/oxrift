@@ -220,7 +220,8 @@ impl CompiledRouting {
         request.rule_sets = sets.as_deref().map(Arc::as_ref);
         let mut resolved: Vec<ResolvedGroup<'_>> = Vec::new();
         let address = request.address;
-        for matcher in &self.rules {
+        let process = || facts.as_ref().and_then(|f| f.path.clone());
+        for (index, matcher) in self.rules.iter().enumerate() {
             let outbound = &matcher.outbound;
             request.address = if !matcher.resolve && matches!(address, Address::Unknown) {
                 Address::Absent
@@ -228,7 +229,7 @@ impl CompiledRouting {
                 address
             };
             match matcher.matches(&request) {
-                Match::Yes => return Choice::unresolved(outbound),
+                Match::Yes => return Choice::unresolved(outbound, Some(index), process()),
                 Match::No => continue,
                 Match::NeedsAddress => {}
             }
@@ -264,23 +265,29 @@ impl CompiledRouting {
                 .collect();
             if !addresses.is_empty() {
                 return Choice {
+                    rule: Some(index),
+                    process: process(),
                     outbound,
                     addresses,
                 };
             }
         }
-        Choice::unresolved(&self.default_outbound)
+        Choice::unresolved(&self.default_outbound, None, process())
     }
 }
 
 pub(super) struct Choice<'a> {
+    pub rule: Option<usize>,
+    pub process: Option<String>,
     pub outbound: &'a Arc<str>,
     pub addresses: Vec<SocketAddr>,
 }
 
 impl<'a> Choice<'a> {
-    fn unresolved(outbound: &'a Arc<str>) -> Self {
+    fn unresolved(outbound: &'a Arc<str>, rule: Option<usize>, process: Option<String>) -> Self {
         Self {
+            rule,
+            process,
             outbound,
             addresses: Vec::new(),
         }

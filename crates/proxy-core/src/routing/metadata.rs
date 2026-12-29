@@ -16,7 +16,7 @@ mod platform;
 
 #[derive(Default)]
 pub(super) struct Facts {
-    path: Option<String>,
+    pub(super) path: Option<String>,
     uid: Option<u32>,
     package: Option<String>,
     link: Option<Arc<Link>>,

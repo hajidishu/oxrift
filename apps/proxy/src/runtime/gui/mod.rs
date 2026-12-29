@@ -23,6 +23,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    #[serde(default)]
+    pub track_connections: bool,
     #[serde(default = "default_path")]
     pub path: PathBuf,
     pub yaml: Option<String>,
@@ -50,6 +52,7 @@ impl Policy {
     }
 }
 pub(super) struct Source {
+    monitor: Arc<proxy_core::routing::monitor::Monitor>,
     path: PathBuf,
     fixed: blake3::Hash,
     policy: watch::Sender<Policy>,
@@ -116,6 +119,10 @@ impl Input {
             let (file, fixed) = files
                 .remove(&source.name)
                 .context("missing config source")?;
+            let monitor = Arc::new(proxy_core::routing::monitor::Monitor::new(
+                self.track_connections,
+            ));
+            source.router.monitor(monitor.clone())?;
             let (policy, rx) = watch::channel(Policy::new(source));
             if selected.as_ref() == Some(&source.name)
                 && let Some(tun) = prepared.tun.as_mut()
@@ -130,6 +137,7 @@ impl Input {
             sources.insert(
                 source.name.clone(),
                 Source {
+                    monitor,
                     path: file,
                     fixed,
                     policy,
@@ -153,8 +161,8 @@ impl Input {
 impl Live {
     fn status(&self) -> Value {
         let sources=self.sources.iter().map(|(name,source)|{
-            let current=source.policy.borrow();
-            (name.clone(),json!({"outbounds":current.router.outbound_names().collect::<Vec<_>>(),
+            let current=source.policy.borrow();let stats=source.monitor.totals();
+            (name.clone(),json!({"upload":stats.up,"download":stats.down,"tcp":stats.tcp,"udp":stats.udp,"outbounds":current.router.outbound_names().collect::<Vec<_>>(),
                 "dns_entries":current.router.resolver().cache_entries(),"fake_ip_entries":current.fake.as_ref().map_or(0,|f|f.len()),
                 "reloadable":source.reloadable}))
         }).collect::<BTreeMap<_,_>>();
@@ -197,6 +205,7 @@ impl Live {
                 .all(|(_, n)| source.senders.get(&n.name).is_some_and(|s| !s.is_closed())),
             "listener unavailable"
         );
+        next.router.monitor(source.monitor.clone())?;
         source.stop.cancel();
         source.tasks.shutdown().await;
         source.stop = self.shared.shutdown.child_token();

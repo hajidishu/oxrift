@@ -4,6 +4,7 @@ use std::io::{self, BufRead, Read, Write};
 
 // Private child pipes, never a network listener. EOF means the parent exited.
 pub async fn serve() -> Result<()> {
+    crate::logging::enable_events();
     let mut controller = Controller::default();
     let result = run(&mut controller).await;
     controller.stop().await?;

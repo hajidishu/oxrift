@@ -11,7 +11,11 @@ impl Log for Stderr {
 
     fn log(&self, record: &Record<'_>) {
         if self.enabled(record.metadata()) {
-            eprintln!("{} {}", record.level(), record.args());
+            if EVENTS.get().is_some() {
+                event(record.level().as_str(), &record.args().to_string());
+            } else {
+                eprintln!("{} {}", record.level(), record.args());
+            }
         }
     }
 
@@ -28,4 +32,30 @@ pub fn init(level: LogLevel) -> Result<()> {
         LogLevel::Trace => LevelFilter::Trace,
     });
     Ok(())
+}
+
+use std::{
+    collections::VecDeque,
+    sync::{Mutex, OnceLock},
+};
+static EVENTS: OnceLock<Mutex<VecDeque<serde_json::Value>>> = OnceLock::new();
+pub fn enable_events() {
+    EVENTS.get_or_init(Default::default);
+}
+pub(crate) fn event(kind: &str, message: &str) {
+    if let Some(events) = EVENTS.get() {
+        let mut queue = events.lock().expect("event queue");
+        if queue.len() >= 256 {
+            queue.pop_front();
+        }
+        let message = &message[..message.floor_char_boundary(2048.min(message.len()))];
+        queue.push_back(serde_json::json!({"type":kind,"message":message,"time_ms":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis()}));
+    }
+}
+pub(crate) fn events() -> serde_json::Value {
+    let mut queue = EVENTS
+        .get_or_init(Default::default)
+        .lock()
+        .expect("event queue");
+    serde_json::Value::Array(queue.drain(..).collect())
 }

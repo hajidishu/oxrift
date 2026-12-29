@@ -30,6 +30,7 @@ pub fn tune_receive_queue(socket: &UdpSocket) {
 }
 
 pub enum DatagramLink {
+    Observed(Box<DatagramLink>, Box<crate::routing::monitor::Flow>),
     Direct(UdpSocket),
     Socks5(Box<socks5::Datagrams>),
     Snell(Box<super::snell::Datagrams>),
@@ -46,7 +47,16 @@ pub enum DatagramLink {
 
 impl DatagramLink {
     pub async fn send(&mut self, destination: &Destination, data: &[u8]) -> Result<()> {
+        if let Self::Observed(link, flow) = self {
+            tokio::select! {biased;_=flow.cancelled()=>anyhow::bail!("connection closed"), result=link.send_raw(destination,data)=>result?}
+            flow.count(true, data.len());
+            return Ok(());
+        }
+        self.send_raw(destination, data).await
+    }
+    async fn send_raw(&mut self, destination: &Destination, data: &[u8]) -> Result<()> {
         match self {
+            Self::Observed(..) => unreachable!(),
             Self::Direct(socket) => {
                 socket.send(data).await?;
             }
@@ -74,7 +84,16 @@ impl DatagramLink {
     }
 
     pub async fn receive_from(&mut self) -> Result<(DatagramBuffer, Option<Destination>)> {
+        if let Self::Observed(link, flow) = self {
+            let result = tokio::select! {biased;_=flow.cancelled()=>anyhow::bail!("connection closed"), result=link.receive_raw()=>result?};
+            flow.count(false, result.0.len());
+            return Ok(result);
+        }
+        self.receive_raw().await
+    }
+    async fn receive_raw(&mut self) -> Result<(DatagramBuffer, Option<Destination>)> {
         match self {
+            Self::Observed(..) => unreachable!(),
             Self::Direct(socket) => {
                 let packet = receive(socket).await?;
                 let peer = socket.peer_addr()?;
