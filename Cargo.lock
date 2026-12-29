@@ -2682,6 +2682,7 @@ dependencies = [
  "http",
  "ipnet",
  "serde",
+ "serde_json",
  "uuid",
  "yaml_serde",
  "zeroize",

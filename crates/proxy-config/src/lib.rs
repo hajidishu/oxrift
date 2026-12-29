@@ -7,6 +7,7 @@ mod load;
 mod mkcp;
 mod multiplex;
 mod named;
+pub mod panel_edit;
 mod quic;
 mod rule_provider;
 mod schema;

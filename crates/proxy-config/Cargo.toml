@@ -10,6 +10,7 @@ ipnet = { version = "2", features = ["serde"] }
 base64.workspace = true
 http.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 uuid.workspace = true
 yaml_serde.workspace = true
 zeroize.workspace = true

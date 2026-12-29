@@ -1,3 +1,4 @@
+mod config_command;
 mod logging;
 mod runtime;
 
@@ -11,6 +12,9 @@ async fn main() -> Result<()> {
     let command = args
         .next()
         .context("usage: oxrift run|check --config FILE")?;
+    if command == "config" {
+        return config_command::run(args);
+    }
     if command == "--version" || command == "-V" {
         println!("oxrift {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

@@ -265,7 +265,8 @@ impl Routing {
 
 fn read_yaml<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    yaml_serde::from_str(&text).with_context(|| format!("parse {}", path.display()))
+    yaml_serde::from_str(text.trim_start_matches('\u{feff}'))
+        .with_context(|| format!("parse {}", path.display()))
 }
 
 impl crate::Wrapper {
