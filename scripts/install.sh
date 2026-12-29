@@ -128,10 +128,6 @@ if [[ -n $panel_interface ]]; then
     [[ $ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'ID 必须是正整数，多个 ID 用英文逗号分隔。'
 fi
 
-has_yaml() {
-    /usr/bin/python3 -I -c 'import yaml' 2>/dev/null
-}
-
 dependencies() {
     local family=unknown
     local -a packages=()
@@ -147,10 +143,6 @@ dependencies() {
     if ! command -v vim >/dev/null && ! command -v vi >/dev/null; then
         if [[ $family == apt ]]; then packages+=(vim-tiny); else packages+=(vim-minimal); fi
     fi
-    if [[ -n $panel_interface ]] && ! has_yaml; then
-        packages+=(python3)
-        if [[ $family == apt ]]; then packages+=(python3-yaml); else packages+=(python3-pyyaml); fi
-    fi
     if [[ $version == v0.0.1 ]] && ! command -v tar >/dev/null; then packages+=(tar); fi
     if ((${#packages[@]})); then
         case $family in
@@ -161,97 +153,6 @@ dependencies() {
             *) fail "请先安装依赖：${packages[*]}" ;;
         esac
     fi
-    [[ -z $panel_interface ]] || has_yaml || fail '需要 Python 3 和 PyYAML。'
-}
-
-write_config() {
-    if [[ -z $panel_interface ]]; then
-        printf 'schema_version: 2\n'
-        return
-    fi
-    PANEL_KEY=$api_key /usr/bin/python3 -I - "$config" "$panel_interface" "$api_host" "$ids" "$panel_name" <<'PY'
-import json, os, sys
-from pathlib import Path
-import yaml
-
-path, kind, url, ids, name = sys.argv[1:]
-path = Path(path)
-source = path.read_bytes().decode("utf-8") if path.exists() else "schema_version: 2\n"
-key = os.environ["PANEL_KEY"]
-numbers = list(dict.fromkeys(ids.split(",")))
-field = {"xbnode":"machine_id", "ppanel":"server_ids", "v2node":"node_ids"}[kind]
-secret = "secret_key" if kind == "ppanel" else "token"
-def parse(text):
-    try:
-        return yaml.load(text, Loader=yaml.BaseLoader)
-    except yaml.YAMLError:
-        sys.exit("无法读取 YAML，请检查主配置格式")
-
-data = parse(source)
-if not isinstance(data, dict) or not isinstance(data.get("remote_configs", {}), dict):
-    sys.exit("主配置和 remote_configs 必须是映射")
-bindings = data.setdefault("remote_configs", {})
-for panel in bindings.values():
-    if not isinstance(panel, dict):
-        sys.exit("已有面板配置格式错误")
-    if panel.get("interface") != kind or str(panel.get("url")).rstrip("/") != url.rstrip("/"):
-        continue
-    previous = panel.get(field, [])
-    if kind == "xbnode":
-        previous = [previous]
-    if panel.get(secret) != key and set(numbers).intersection(previous):
-        print("已有 ID 的密钥不同，保留原密钥；如需更换请使用 oxriftctl edit", file=sys.stderr)
-    numbers = [number for number in numbers if number not in previous]
-if not numbers:
-    sys.stdout.buffer.write(source.encode("utf-8"))
-    sys.exit()
-
-fields = {"interface": kind, "url": url, secret: key, field: numbers}
-if kind == "xbnode":
-    fields.update(mode="machine", machine_id=ids)
-
-taken = set(bindings) | set(data.get("config_files", {}))
-base = name or "panel"
-name = base
-n = 1
-while name in taken:
-    n += 1
-    name = base + "_" + str(n)
-
-# Insert at the YAML mapping boundary without reserializing user settings.
-root = yaml.compose(source, Loader=yaml.BaseLoader)
-remote = next((v for k, v in root.value if k.value == "remote_configs"), None)
-target = remote or root
-encoded = dict(fields)
-encoded["url"] = json.dumps(url, ensure_ascii=False)
-encoded[secret] = json.dumps(key, ensure_ascii=False)
-if kind != "xbnode":
-    encoded[field] = "[" + ", ".join(numbers) + "]"
-pairs = [k + ": " + v for k, v in encoded.items()]
-entry = json.dumps(name) + ":"
-if target.flow_style:
-    i = target.start_mark.index + 1
-    snippet = entry + " {" + ", ".join(pairs) + "}"
-    if remote is None:
-        snippet = "remote_configs: {" + snippet + "}"
-    snippet += ", " if target.value else ""
-else:
-    mark = target.value[0][0].start_mark
-    i = max(int(source.startswith("\ufeff")), mark.index - mark.column)
-    pad = " " * mark.column
-    snippet = ""
-    if remote is None:
-        snippet = pad + "remote_configs:\n"
-        pad += "  "
-    snippet += pad + entry + "\n" + "".join(pad + "  " + p + "\n" for p in pairs)
-if "\r\n" in source:
-    snippet = snippet.replace("\n", "\r\n")
-result = source[:i] + snippet + source[i:]
-bindings[name] = fields
-if parse(result) != data:
-    sys.exit("无法安全追加，请使用 oxriftctl edit")
-sys.stdout.buffer.write(result.encode("utf-8"))
-PY
 }
 
 [[ $EUID -eq 0 ]] || fail '请用 root 用户运行。'
@@ -323,7 +224,17 @@ fi
 config_to_check=$config
 if [[ ! -e $config || -n $panel_interface ]]; then
     staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-    write_config > "$staged_config"
+    if [[ -f $config ]]; then
+        cat -- "$config" > "$staged_config"
+    else
+        printf 'schema_version: 2\n' > "$staged_config"
+    fi
+    if [[ -n $panel_interface ]]; then
+        printf '%s' "$api_key" | "$download" config add --config "$staged_config" \
+            --interface "$panel_interface" --api-host "$api_host" "$id_option" "$ids" \
+            --name "${panel_name:-panel}" --api-key-stdin \
+            || fail '无法追加面板，请检查配置并确认目标版本支持 config add。'
+    fi
     config_to_check=$staged_config
 fi
 
