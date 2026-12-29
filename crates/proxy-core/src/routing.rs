@@ -1,3 +1,4 @@
+pub mod diagnostics;
 pub mod geodata;
 mod ingress;
 mod udp_ingress;
@@ -353,7 +354,7 @@ impl Router {
             let out = outbounds.clone();
             let registry = groups.clone();
             resolver.with_proxy(Arc::new(move |id, udp, target| {
-                let name = registry.resolve(Some(id), udp, None, target, None)?;
+                let name = registry.resolve(Some(id), udp, None, target, None, false)?;
                 let selected = &out[name.as_ref()];
                 match selected.protocol {
                     RouteOutbound::Direct => Ok(None),
@@ -437,7 +438,9 @@ impl Router {
         self.outbounds.keys().map(String::as_str)
     }
     pub async fn probe_tcp(&self, name: &str, target: &Destination) -> Result<Stream> {
-        let name = self.groups.resolve(Some(name), false, None, target, None)?;
+        let name = self
+            .groups
+            .resolve(Some(name), false, None, target, None, false)?;
         let outbound = &self.outbounds[name.as_ref()];
         let bind = outbound.source(None)?;
         bind.scope(async {
@@ -490,7 +493,7 @@ impl Router {
             ipv4,
             sniffed,
         };
-        let mut choice = self.selection(inbound, source, "tcp", route).await?;
+        let mut choice = self.selection(inbound, source, "tcp", route, None).await?;
         let info = self
             .monitor
             .get()
@@ -637,7 +640,7 @@ impl Router {
         source: SocketAddr,
         target: RouteTarget<'_>,
     ) -> Result<UdpRoute> {
-        let mut choice = self.selection(inbound, source, "udp", target).await?;
+        let mut choice = self.selection(inbound, source, "udp", target, None).await?;
         let info = self
             .monitor
             .get()
@@ -707,15 +710,18 @@ impl Router {
         source: SocketAddr,
         network: &str,
         target: RouteTarget<'_>,
+        trace: Option<&mut diagnostics::Trace>,
     ) -> Result<Selection<'_>> {
         let Some(settings) = &self.routes else {
             return Ok(Selection::default());
         };
+        let preview = trace.is_some();
         let choice = settings
-            .outbound(inbound, source, network, target, &self.resolver)
+            .outbound(inbound, source, network, target, &self.resolver, trace)
             .await;
         let mut path = Vec::new();
-        let name = if self.monitor.get().is_none()
+        let name = if !preview
+            && self.monitor.get().is_none()
             && (choice.rule.is_some()
                 || !self
                     .groups
@@ -730,7 +736,8 @@ impl Router {
                 network == "udp",
                 Some(source.ip()),
                 target.destination,
-                self.monitor.get().map(|_| &mut path),
+                (preview || self.monitor.get().is_some()).then_some(&mut path),
+                preview,
             )?
         };
         let outbound = self

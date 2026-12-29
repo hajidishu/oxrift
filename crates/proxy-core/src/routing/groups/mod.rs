@@ -191,6 +191,7 @@ impl Registry {
         source: Option<IpAddr>,
         target: &Destination,
         mut path: Option<&mut Vec<Arc<str>>>,
+        preview: bool,
     ) -> Result<&Arc<str>> {
         let state = self.state.read().expect("groups");
         let mut id = id
@@ -200,16 +201,19 @@ impl Registry {
             if let Some(p) = &mut path {
                 p.push(self.names[id].clone());
             }
-            if let Some(check) = &group.check
+            if !preview
+                && let Some(check) = &group.check
                 && !check.used.swap(true, Relaxed)
             {
                 self.wake.notify_one();
             }
-            let index = group.pick(udp, source, target).with_context(|| {
+            let index = group.pick(udp, source, target, preview).with_context(|| {
                 // If a child failed its last check the parent has no candidate to visit.
                 // Reactivate its lazy checks on demand so this branch can recover.
-                state.activate_children(id);
-                self.wake.notify_one();
+                if !preview {
+                    state.activate_children(id);
+                    self.wake.notify_one();
+                }
                 format!(
                     "no usable {} member in {id}",
                     if udp { "UDP" } else { "TCP" }

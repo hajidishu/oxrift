@@ -97,6 +97,21 @@ HTTP、SOCKS5 和 Mixed 可单独修改 `listen`，但被系统代理选中的�
 
 `tcp_ping` 直接建立 TCP 连接。`dns_test` 使用实例的解析器，可用 `nameserver` 指定单个上游，可能命中 hosts 或缓存。`url_test` 通过指定出站请求 URL，返回响应头到达时的 `elapsed_ms` 和 HTTP 状态码。`http_request` 还返回最多 1 MiB 的 UTF-8 正文。请求使用 GET，支持 HTTP 和 HTTPS，不自动跟随重定向。单次测试超时 15 秒。
 
+## 路由调试
+
+`route_test` 预览新连接会走哪条规则和哪个节点。不会向目标建立业务连接，也不会消耗轮询组的下一次选择。涉及按 IP 分流时可能访问 DNS，DNS 自己的代理出站仍按正常方式选路。
+
+```jsonl
+{"op":"route_test","config":"home","host":"www.example.org","port":443}
+{"op":"route_test","config":"home","host":"192.0.2.1","port":443,"network":"tcp","inbound":"local","source":"127.0.0.1:52100","protocol":"tls","sniffed":"www.example.org"}
+```
+
+- `host` 填域名或 IP，`port` 填目标端口。`network` 默认 `tcp`，也可填 `udp`。`source` 默认 `127.0.0.1:0`，`inbound` 默认空字符串。涉及来源或入站条件时请传真实值。
+- `protocol` 可选 `http`、`tls`、`quic`。`sniffed` 模拟已经嗅探到的域名，需同时提供协议。预览不解析报文，也没有已认证的用户身份。
+- `rule` 和 `rule_label` 给出命中序号与规则摘要。走默认出站时分别为 `null` 和 `Match`。`outbound_path` 按顺序列出组和最终节点，`action` 为 `direct`、`proxy` 或 `reject`。
+- `checked` 为已检查规则数。`steps` 展示前 256 条的初次匹配结果，`miss` 表示跳过，`match` 表示命中，`resolve` 表示需要结合 DNS 结果判断。
+- `lookups` 列出路由解析时选用的主上游组、返回地址和错误。可能命中缓存或 hosts，不能据此判断哪台服务器实际应答。`matched_addresses` 只列出命中 IP 规则的解析结果。
+
 ## 后台任务
 
 用 `submit` 提交任务，内核立即返回任务 ID 和总数。等待结果期间可以切换节点或查询状态。IPC 和 FFI 使用相同的请求格式。
@@ -107,7 +122,7 @@ HTTP、SOCKS5 和 Mixed 可单独修改 `listen`，但被系统代理选中的�
 ```
 
 - `request_id` 自定义，长度 1～128 字节，未结束的任务不能重名。
-- `requests` 支持 `url_test`、`dns_test`、`tcp_ping`，带正文的 `http_request` 需单独提交。任务使用提交时的路由实例。
+- `requests` 支持 `route_test`、`url_test`、`dns_test`、`tcp_ping`，带正文的 `http_request` 需单独提交。任务使用提交时的路由实例。
 - `concurrency` 默认 8，范围 1～16。一个控制器最多同时执行 16 个子请求，最多保留 32 批共 1024 个子请求。
 - `poll` 每次取走最多 16 个结果。按完成顺序返回 `items`，每项的 `index` 对应原请求下标，从 0 开始，其余字段与直接调用一致。`completed` 是累计取出的数量，`done: true` 时任务自动释放。
 - 用 `{"op":"cancel","request_id":"check-1"}` 取消整批并丢弃未取出的结果。停止内核时取消所有任务。

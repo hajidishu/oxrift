@@ -189,6 +189,18 @@ impl Resolver {
         Ok(ids.into())
     }
 
+    pub(crate) fn routing_names(&self, host: &str, group: Option<&Arc<[usize]>>) -> Vec<String> {
+        let Some(state) = &self.state else {
+            return vec!["system".into()];
+        };
+        let settings = &state.settings;
+        group
+            .unwrap_or_else(|| settings.select(&normalize_domain(host), false).primary)
+            .iter()
+            .map(|&id| settings.upstreams[id].name.clone())
+            .collect()
+    }
+
     pub(crate) async fn routing_addresses(
         &self,
         host: &str,

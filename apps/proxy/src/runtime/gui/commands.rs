@@ -73,6 +73,16 @@ enum Command {
     ClearDns {
         config: String,
     },
+    RouteTest {
+        config: String,
+        host: String,
+        port: u16,
+        network: Option<String>,
+        source: Option<std::net::SocketAddr>,
+        inbound: Option<String>,
+        sniffed: Option<String>,
+        protocol: Option<proxy_config::SniffProtocol>,
+    },
     DnsTest {
         config: String,
         nameserver: Option<String>,
@@ -308,6 +318,39 @@ impl Controller {
         let limit = Duration::from_secs(15);
         let body = matches!(op, Command::HttpRequest { .. });
         match op {
+            Command::RouteTest {
+                config,
+                host,
+                port,
+                network,
+                source,
+                inbound,
+                sniffed,
+                protocol,
+            } => {
+                let router = self.router(&config)?;
+                let input = proxy_core::routing::diagnostics::Preview {
+                    host,
+                    port,
+                    network: network.unwrap_or_else(|| "tcp".into()),
+                    source: source.unwrap_or_else(|| ([127, 0, 0, 1], 0).into()),
+                    inbound: inbound.unwrap_or_default(),
+                    sniffed,
+                    protocol,
+                };
+                Ok(Box::pin(async move {
+                    let t = timeout(limit, router.preview(input)).await??;
+                    let lookups:Vec<_>=t.lookups.iter().map(|l|json!({"rule":l.rule,"nameservers":l.nameservers,"addresses":l.addresses,"error":l.error})).collect();
+                    let steps: Vec<_> = t
+                        .steps
+                        .iter()
+                        .map(|(i, label, state)| json!({"rule":i,"label":label,"result":state}))
+                        .collect();
+                    Ok(
+                        json!({"target":t.target,"action":t.action,"rule":t.rule,"rule_label":t.label,"outbound":t.outbound_path.last(),"outbound_path":t.outbound_path,"matched_addresses":t.matched_addresses,"lookups":lookups,"checked":t.checked,"steps":steps}),
+                    )
+                }))
+            }
             Command::DnsTest {
                 config,
                 host,

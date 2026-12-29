@@ -26,6 +26,7 @@ impl Group {
         udp: bool,
         source: Option<IpAddr>,
         target: &Destination,
+        preview: bool,
     ) -> Option<usize> {
         let c = &self.candidates[udp as usize];
         let first = *c.indices.first()?;
@@ -34,9 +35,13 @@ impl Group {
         }
         let key = match self.spec.strategy.unwrap_or_default() {
             BalanceStrategy::RoundRobin => {
-                return Some(
-                    c.indices[self.counter[udp as usize].fetch_add(1, Relaxed) % c.indices.len()],
-                );
+                let counter = &self.counter[udp as usize];
+                let index = if preview {
+                    counter.load(Relaxed)
+                } else {
+                    counter.fetch_add(1, Relaxed)
+                };
+                return Some(c.indices[index % c.indices.len()]);
             }
             BalanceStrategy::ConsistentHashing => hash(&target.host),
             BalanceStrategy::StickySessions => hash((source, &target.host)),

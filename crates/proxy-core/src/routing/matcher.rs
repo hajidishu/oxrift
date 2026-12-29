@@ -182,6 +182,14 @@ impl CompiledRouting {
             }
         }
     }
+    pub fn label(&self, i: usize) -> String {
+        self.rules[i]
+            .path
+            .iter()
+            .map(|m| m.label.as_str())
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
     pub async fn outbound(
         &self,
         inbound: &str,
@@ -189,6 +197,7 @@ impl CompiledRouting {
         network: &str,
         target: RouteTarget<'_>,
         resolver: &Resolver,
+        mut trace: Option<&mut super::diagnostics::Trace>,
     ) -> Choice<'_> {
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
         let needs = self.metadata.needs(sets.as_deref().map(Arc::as_ref));
@@ -228,7 +237,22 @@ impl CompiledRouting {
             } else {
                 address
             };
-            match matcher.matches(&request) {
+            let result = matcher.matches(&request);
+            if let Some(t) = trace.as_deref_mut() {
+                t.checked += 1;
+                if t.steps.len() < 256 {
+                    t.steps.push((
+                        index,
+                        self.label(index),
+                        match result {
+                            Match::Yes => "match",
+                            Match::No => "miss",
+                            Match::NeedsAddress => "resolve",
+                        },
+                    ));
+                }
+            }
+            match result {
                 Match::Yes => return Choice::unresolved(outbound, Some(index), process()),
                 Match::No => continue,
                 Match::NeedsAddress => {}
@@ -240,10 +264,18 @@ impl CompiledRouting {
                     let Host::Domain(domain) = &target.destination.host else {
                         unreachable!("only a domain needs address resolution")
                     };
-                    let mut addresses = resolver
+                    let lookup = resolver
                         .routing_addresses(domain, target.destination.port, group)
-                        .await
-                        .unwrap_or_default();
+                        .await;
+                    if let Some(t) = trace.as_deref_mut() {
+                        t.lookups.push(super::diagnostics::Lookup {
+                            rule: index,
+                            nameservers: resolver.routing_names(domain, group),
+                            addresses: lookup.as_ref().cloned().unwrap_or_default(),
+                            error: lookup.as_ref().err().map(ToString::to_string),
+                        });
+                    }
+                    let mut addresses = lookup.unwrap_or_default();
                     if let Some(ipv4) = target.ipv4 {
                         addresses.retain(|address| address.is_ipv4() == ipv4);
                     }
@@ -453,6 +485,7 @@ pub(crate) fn normalize_domain(domain: &str) -> Cow<'_, str> {
 }
 
 struct Matcher {
+    label: String,
     conditions: Option<Box<Conditions>>,
     users: Vec<String>,
     user_ids: Vec<u64>,
@@ -530,6 +563,11 @@ impl Matcher {
             "ip_version must be 4 or 6"
         );
         Ok(Self {
+            label: if depth == 0 {
+                super::diagnostics::describe(&selector)
+            } else {
+                String::new()
+            },
             conditions: Conditions::compile(&selector)?,
             users: selector.users,
             user_ids: selector.user_ids,
