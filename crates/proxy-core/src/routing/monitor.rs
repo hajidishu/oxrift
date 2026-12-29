@@ -7,7 +7,7 @@ use std::{
     net::SocketAddr,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     task::{Context, Poll},
@@ -29,6 +29,14 @@ pub struct Monitor {
     next: AtomicU64,
     entries: Mutex<BTreeMap<u64, Arc<Entry>>>,
     detailed: bool,
+    // Lightweight mode shares one signal per route path, including across reloads.
+    signals: Mutex<BTreeMap<Scope, Weak<CancellationToken>>>,
+}
+#[derive(PartialEq, Eq, Ord, PartialOrd)]
+struct Scope {
+    default: bool,
+    network: &'static str,
+    groups: Vec<Arc<str>>,
 }
 pub struct Totals {
     pub up: u64,
@@ -103,6 +111,25 @@ impl Monitor {
         count
     }
     pub(super) fn switched(&self, group: Option<&str>, network: Option<&str>) {
+        if !self.detailed {
+            self.signals
+                .lock()
+                .expect("switch signals")
+                .retain(|scope, signal| {
+                    let Some(token) = signal.upgrade() else {
+                        return false;
+                    };
+                    let affected = group.map_or(scope.default, |id| {
+                        scope.groups.iter().any(|name| name.as_ref() == id)
+                    });
+                    if affected && network.is_none_or(|n| n == scope.network) {
+                        token.cancel();
+                        return false;
+                    }
+                    true
+                });
+            return;
+        }
         for entry in self.entries.lock().expect("flow registry").values() {
             let affected = match group {
                 None => entry.rule.is_none(),
@@ -118,89 +145,88 @@ impl Monitor {
         inbound: &str,
         source: SocketAddr,
         target: RouteTarget<'_>,
+        network: &'static str,
         choice: &mut super::Selection<'_>,
     ) -> Option<Info> {
-        if !self.detailed && choice.rule.is_some() && choice.path.len() <= 1 {
-            return None;
+        let path = std::mem::take(&mut choice.path);
+        if !self.detailed {
+            if choice.rule.is_some() && path.is_empty() {
+                return None;
+            }
+            let key = Scope {
+                default: choice.rule.is_none(),
+                network,
+                groups: path,
+            };
+            let mut signals = self.signals.lock().expect("switch signals");
+            if let Some(token) = signals.get(&key).and_then(Weak::upgrade) {
+                return Some(Info::Shared(token));
+            }
+            // Prune obsolete paths when a new scope is first used.
+            signals.retain(|_, s| s.strong_count() != 0);
+            let token = Arc::new(CancellationToken::new());
+            signals.insert(key, Arc::downgrade(&token));
+            return Some(Info::Shared(token));
         }
-        Some(Info {
-            path: std::mem::take(&mut choice.path),
-            inbound: if self.detailed {
-                inbound.into()
-            } else {
-                String::new()
-            },
+        let outbound = choice
+            .name
+            .map_or_else(|| "direct".to_owned(), |name| name.to_string());
+        let mut outbound_path: Vec<_> = path.into_iter().map(|n| n.to_string()).collect();
+        outbound_path.push(outbound.clone());
+        Some(Info::Detailed(Arc::new(Entry {
+            id: 0,
+            inbound: inbound.into(),
             source,
-            target: if self.detailed {
-                target.destination.to_string()
-            } else {
-                String::new()
-            },
-            original: if self.detailed {
-                target.original.to_string()
-            } else {
-                String::new()
-            },
+            network,
+            target: target.destination.to_string(),
+            original: target.original.to_string(),
             sniffed: target.sniffed.and_then(|s| s.domain.clone()),
-            outbound: choice
-                .name
-                .map_or_else(|| "direct".into(), |s| s.to_string()),
+            outbound,
+            outbound_path,
             rule: choice.rule,
-            process: choice.process.clone(),
-        })
+            process: choice.process.take(),
+            since: Instant::now(),
+            bytes: Default::default(),
+            cancel: CancellationToken::new(),
+        })))
     }
-    pub(super) fn open(self: &Arc<Self>, network: &'static str, info: Option<Info>) -> Flow {
+    pub(super) fn open(self: &Arc<Self>, network: &'static str, mut info: Option<Info>) -> Flow {
         let active = if network == "tcp" {
             &self.tcp
         } else {
             &self.udp
         };
         active.fetch_add(1, Relaxed);
-        let entry = info.map(|i| {
-            let id = self.next.fetch_add(1, Relaxed) + 1;
-            let e = Arc::new(Entry {
-                id,
-                inbound: i.inbound,
-                source: i.source,
-                original: i.original,
-                target: i.target,
-                sniffed: i.sniffed,
-                outbound: i.outbound,
-                outbound_path: i.path,
-                network,
-                rule: i.rule,
-                process: i.process,
-                since: Instant::now(),
-                bytes: Default::default(),
-                cancel: CancellationToken::new(),
-            });
-            self.entries
-                .lock()
-                .expect("flow registry")
-                .insert(id, e.clone());
-            e
-        });
+        if let Some(Info::Detailed(e)) = &mut info {
+            let mut entries = self.entries.lock().expect("flow registry");
+            // Publish IDs in opening order, even when handshakes finish out of order.
+            let entry = Arc::get_mut(e).expect("unpublished entry");
+            entry.id = self.next.fetch_add(1, Relaxed) + 1;
+            entry.since = Instant::now();
+            entries.insert(e.id, e.clone());
+        }
         Flow {
             monitor: self.clone(),
-            entry,
+            info,
             network,
         }
     }
 }
-pub(super) struct Info {
-    inbound: String,
-    source: SocketAddr,
-    target: String,
-    original: String,
-    sniffed: Option<String>,
-    outbound: String,
-    path: Vec<String>,
-    rule: Option<usize>,
-    process: Option<String>,
+pub(super) enum Info {
+    Shared(Arc<CancellationToken>),
+    Detailed(Arc<Entry>),
+}
+impl Info {
+    fn token(&self) -> &CancellationToken {
+        match self {
+            Self::Shared(t) => t,
+            Self::Detailed(e) => &e.cancel,
+        }
+    }
 }
 pub struct Flow {
     monitor: Arc<Monitor>,
-    entry: Option<Arc<Entry>>,
+    info: Option<Info>,
     network: &'static str,
 }
 impl Flow {
@@ -212,21 +238,21 @@ impl Flow {
             (if upload { &c.up } else { &c.down }).fetch_add(n as u64, Relaxed);
         };
         count(&self.monitor.bytes);
-        if let Some(e) = &self.entry {
+        if let Some(Info::Detailed(e)) = &self.info {
             count(&e.bytes);
         }
     }
     pub(crate) async fn cancelled(&self) {
-        match &self.entry {
-            Some(e) => e.cancel.cancelled().await,
+        match &self.info {
+            Some(e) => e.token().cancelled().await,
             None => std::future::pending().await,
         }
     }
     pub(super) fn wrap(self, stream: Stream) -> Stream {
         let wait = || {
-            self.entry
+            self.info
                 .as_ref()
-                .map(|e| Box::pin(e.cancel.clone().cancelled_owned()))
+                .map(|e| Box::pin(e.token().clone().cancelled_owned()))
         };
         Box::new(Counted {
             stream,
@@ -244,7 +270,7 @@ impl Drop for Flow {
             &self.monitor.udp
         };
         active.fetch_sub(1, Relaxed);
-        if let Some(e) = &self.entry {
+        if let Some(Info::Detailed(e)) = &self.info {
             self.monitor
                 .entries
                 .lock()

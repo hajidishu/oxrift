@@ -190,7 +190,7 @@ impl Registry {
         udp: bool,
         source: Option<IpAddr>,
         target: &Destination,
-        mut path: Option<&mut Vec<String>>,
+        mut path: Option<&mut Vec<Arc<str>>>,
     ) -> Result<&Arc<str>> {
         let state = self.state.read().expect("groups");
         let mut id = id
@@ -198,7 +198,7 @@ impl Registry {
             .context("no default outbound")?;
         while let Some(group) = state.groups.get(id) {
             if let Some(p) = &mut path {
-                p.push(id.to_owned());
+                p.push(self.names[id].clone());
             }
             if let Some(check) = &group.check
                 && !check.used.swap(true, Relaxed)
@@ -218,9 +218,6 @@ impl Registry {
             id = &group.spec.members[index];
         }
         let name = self.names.get(id).context("unknown outbound")?;
-        if let Some(p) = path {
-            p.push(id.to_owned());
-        }
         Ok(name)
     }
 }

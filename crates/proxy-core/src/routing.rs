@@ -65,7 +65,7 @@ struct RouteTarget<'a> {
 
 #[derive(Default)]
 struct Selection<'a> {
-    path: Vec<String>,
+    path: Vec<Arc<str>>,
     rule: Option<usize>,
     process: Option<String>,
     name: Option<&'a Arc<str>>,
@@ -74,7 +74,7 @@ struct Selection<'a> {
 }
 
 pub struct UdpRoute {
-    info: Option<Box<monitor::Info>>,
+    info: Option<monitor::Info>,
     observed: bool,
     name: Option<Arc<str>>,
     outbound: Option<Arc<ConfiguredOutbound>>,
@@ -494,7 +494,7 @@ impl Router {
         let info = self
             .monitor
             .get()
-            .and_then(|m| m.describe(inbound, source, route, &mut choice));
+            .and_then(|m| m.describe(inbound, source, route, "tcp", &mut choice));
         let Selection {
             outbound,
             addresses,
@@ -641,8 +641,7 @@ impl Router {
         let info = self
             .monitor
             .get()
-            .and_then(|m| m.describe(inbound, source, target, &mut choice))
-            .map(Box::new);
+            .and_then(|m| m.describe(inbound, source, target, "udp", &mut choice));
         let Selection {
             name,
             outbound,
@@ -697,10 +696,7 @@ impl Router {
             })
             .await?;
         Ok(match self.monitor.get() {
-            Some(m) => DatagramLink::Observed(
-                Box::new(link),
-                Box::new(m.open("udp", route.info.map(|i| *i))),
-            ),
+            Some(m) => DatagramLink::Observed(Box::new(link), Box::new(m.open("udp", route.info))),
             None => link,
         })
     }
