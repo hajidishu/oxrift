@@ -2,6 +2,8 @@
 
 桌面客户端把 `oxrift gui` 作为子进程启动，使用私有管道连接标准输入和标准输出。每行发送一条 UTF-8 JSON 请求，按顺序读取一行响应。代理配置仍使用 [YAML](configuration.md)。
 
+也可以由 GUI 先创建私有双向管道，让内核主动连接。Windows 使用字节模式的命名管道，例如 `oxrift gui --connect \\.\pipe\oxrift-demo`。Linux 和 macOS 使用 Unix 域套接字，例如 `oxrift gui --connect /run/user/1000/oxrift.sock`。套接字两端的有效 UID 必须一致。只允许当前用户访问该端点，实际部署应选用每次启动独立的名称。断开连接会停止内核。
+
 ## 快速开始
 
 以下四行分别用于启动内核、查看状态、查看事件和退出。示例只监听本机回环地址。

@@ -61,6 +61,7 @@ enum Command {
 }
 #[derive(Default)]
 pub struct Controller {
+    stopped: bool,
     instance: Option<Instance>,
     packets: Option<Arc<PacketPort>>,
     external: bool,
@@ -68,6 +69,9 @@ pub struct Controller {
     fd: Option<std::os::fd::OwnedFd>,
 }
 impl Controller {
+    pub fn stop_requested(&self) -> bool {
+        self.stopped
+    }
     pub fn packets(&self) -> Option<Arc<PacketPort>> {
         self.packets.clone()
     }
@@ -120,6 +124,7 @@ impl Controller {
             .clone())
     }
     pub async fn request(&mut self, bytes: &[u8]) -> Value {
+        self.stopped = false;
         let result = self.execute(bytes).await;
         if result.is_err() {
             crate::logging::event("error", "command failed");
@@ -211,7 +216,10 @@ impl Controller {
                 self.packets = packets;
                 crate::logging::event("started", "runtime ready");
             }
-            Command::Stop => self.stop().await?,
+            Command::Stop => {
+                self.stop().await?;
+                self.stopped = true;
+            }
             Command::Validate { input } => {
                 input.prepare().await?;
             }

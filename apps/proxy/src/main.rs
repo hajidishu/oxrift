@@ -13,9 +13,14 @@ async fn main() -> Result<()> {
         .next()
         .context("usage: oxrift run|check --config FILE")?;
     if command == "gui" {
-        ensure!(args.next().is_none(), "usage: oxrift gui");
+        let address = match args.next() {
+            None => None,
+            Some(flag) if flag == "--connect" => Some(args.next().context("missing IPC endpoint")?),
+            _ => anyhow::bail!("usage: oxrift gui [--connect ENDPOINT]"),
+        };
+        ensure!(args.next().is_none(), "unexpected argument");
         logging::init(proxy_config::LogLevel::Info)?;
-        return ipc::serve().await;
+        return ipc::serve(address.as_deref()).await;
     }
     if command == "config" {
         return config_command::run(args);
