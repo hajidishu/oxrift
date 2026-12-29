@@ -27,6 +27,10 @@ reqwest.workspace = true
 rustls-pemfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+yaml_serde.workspace = true
+tokio-rustls.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
 sha2.workspace = true
 socket2 = { version = "0.6", features = ["all"] }
 tempfile.workspace = true

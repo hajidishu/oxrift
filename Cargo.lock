@@ -2309,6 +2309,7 @@ dependencies = [
  "quinn",
  "rcgen",
  "reqwest",
+ "rustls",
  "rustls-pemfile",
  "serde",
  "serde_json",
@@ -2317,11 +2318,14 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tun-rs",
  "uuid",
+ "webpki-roots",
  "windows-sys 0.61.2",
  "x509-parser",
+ "yaml_serde",
 ]
 
 [[package]]

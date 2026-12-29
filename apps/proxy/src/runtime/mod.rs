@@ -50,6 +50,19 @@ pub struct Prepared {
 }
 
 pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
+    prepare_input(config, path, Default::default()).await
+}
+pub async fn prepare_input(
+    config: Config,
+    path: &Path,
+    mut inline: std::collections::BTreeMap<String, String>,
+) -> Result<Prepared> {
+    ensure!(
+        inline
+            .keys()
+            .all(|key| config.config_files.contains_key(key)),
+        "unknown inline config_files key"
+    );
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let duration = |value: &Option<String>, default| {
         value
@@ -72,8 +85,11 @@ pub async fn prepare(config: Config, path: &Path) -> Result<Prepared> {
         .into_iter()
         .map(|(name, file)| {
             let file = base.join(file);
-            let settings = proxy_config::load_proxy(&file)
-                .with_context(|| format!("config_files.{name} ({})", file.display()))?;
+            let settings = match inline.remove(&name) {
+                Some(yaml) => proxy_config::parse_proxy(&yaml, &file),
+                None => proxy_config::load_proxy(&file),
+            }
+            .with_context(|| format!("config_files.{name} ({})", file.display()))?;
             Ok((name, file, settings))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -285,111 +301,148 @@ fn parse_speed(text: &str) -> Result<u32> {
 }
 
 pub async fn run(prepared: Prepared) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    let _bypass = prepared.linux_bypass.then(|| {
-        use proxy_core::network::outbound::{Bypass, LINUX_BYPASS_MARK};
-        Bypass::set(LINUX_BYPASS_MARK, LINUX_BYPASS_MARK)
-    });
-    let mut bound = Vec::new();
-    let mut waiting = Vec::new();
-    let mut refreshes = Vec::new();
-    let mut rule_refreshes = Vec::new();
-    for mut source in prepared.local {
-        for (addr, node) in source.listeners {
-            if let Some(lease) = source.certificates.remove(&node.name) {
-                waiting.push((addr, node, lease));
-                continue;
-            }
-            let listener = listeners::Bound::bind(addr, &node)
-                .await
-                .with_context(|| format!("bind {} on {addr}", node.label))?;
-            let udp = match &node.shadowsocks {
-                Some(server) => {
-                    let listeners::Bound::Tcp(tcp) = &listener else {
-                        anyhow::bail!("Shadowsocks requires a TCP and UDP listener");
-                    };
-                    Some(
-                        server
-                            .bind_udp(tcp.local_addr()?)
-                            .await
-                            .with_context(|| format!("bind {} UDP on {addr}", node.label))?,
-                    )
-                }
-                None => None,
-            };
-            bound.push((listener, udp, node));
-        }
-        refreshes.extend(source.refresh);
-        let (rule_sets, remotes) = source.rules;
-        rule_refreshes.extend(
-            remotes
-                .into_iter()
-                .map(|remote| (rule_sets.clone(), remote)),
-        );
+    let instance = prepared.start().await?;
+    tokio::select! {
+        signal=shutdown_signal()=>{instance.shutdown.cancel();signal?;},
+        _=instance.shutdown.cancelled()=>{}
     }
-    if bound.is_empty()
-        && waiting.is_empty()
-        && prepared.panels.is_empty()
-        && prepared.tun.is_none()
-    {
-        log::warn!("no proxy listeners or remote configurations configured");
-    }
+    instance.stop().await
+}
 
-    let tunnel = prepared.tun.map(tun::Selected::open).transpose()?;
-    let mut system_proxy = system_proxy::apply(prepared.system_proxy)?;
-    let shared = prepared.shared;
-    let mut tasks = Vec::new();
-    if let Some(control) = prepared.control_egress {
-        tasks.push(control.start(shared.clone()).await?);
+/// Dropping the handle requests shutdown. Await stop before reusing a listener.
+pub struct Instance {
+    shutdown: CancellationToken,
+    task: Option<tokio::task::JoinHandle<Result<()>>>,
+}
+impl Drop for Instance {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
     }
-    for (listener, udp, node) in bound {
-        let (_updates, state) = watch::channel(node);
-        if let Some(udp) = udp {
-            tasks.push(tokio::spawn(datagrams::serve(
-                udp,
-                state.clone(),
+}
+impl Instance {
+    pub fn running(&self) -> bool {
+        !self.shutdown.is_cancelled() && self.task.as_ref().is_some_and(|t| !t.is_finished())
+    }
+    pub async fn stop(mut self) -> Result<()> {
+        self.shutdown.cancel();
+        self.task.take().expect("owned instance").await?
+    }
+}
+impl Prepared {
+    pub async fn start(self) -> Result<Instance> {
+        let prepared = self;
+        #[cfg(target_os = "linux")]
+        let _bypass = prepared.linux_bypass.then(|| {
+            use proxy_core::network::outbound::{Bypass, LINUX_BYPASS_MARK};
+            Bypass::set(LINUX_BYPASS_MARK, LINUX_BYPASS_MARK)
+        });
+        let mut bound = Vec::new();
+        let mut waiting = Vec::new();
+        let mut refreshes = Vec::new();
+        let mut rule_refreshes = Vec::new();
+        for mut source in prepared.local {
+            for (addr, node) in source.listeners {
+                if let Some(lease) = source.certificates.remove(&node.name) {
+                    waiting.push((addr, node, lease));
+                    continue;
+                }
+                let listener = listeners::Bound::bind(addr, &node)
+                    .await
+                    .with_context(|| format!("bind {} on {addr}", node.label))?;
+                let udp = match &node.shadowsocks {
+                    Some(server) => {
+                        let listeners::Bound::Tcp(tcp) = &listener else {
+                            anyhow::bail!("Shadowsocks requires a TCP and UDP listener");
+                        };
+                        Some(
+                            server
+                                .bind_udp(tcp.local_addr()?)
+                                .await
+                                .with_context(|| format!("bind {} UDP on {addr}", node.label))?,
+                        )
+                    }
+                    None => None,
+                };
+                bound.push((listener, udp, node));
+            }
+            refreshes.extend(source.refresh);
+            let (rule_sets, remotes) = source.rules;
+            rule_refreshes.extend(
+                remotes
+                    .into_iter()
+                    .map(|remote| (rule_sets.clone(), remote)),
+            );
+        }
+        if bound.is_empty()
+            && waiting.is_empty()
+            && prepared.panels.is_empty()
+            && prepared.tun.is_none()
+        {
+            log::warn!("no proxy listeners or remote configurations configured");
+        }
+
+        let tunnel = prepared.tun.map(tun::Selected::open).transpose()?;
+        let mut system_proxy = system_proxy::apply(prepared.system_proxy)?;
+        let shared = prepared.shared;
+        let mut tasks = Vec::new();
+        if let Some(control) = prepared.control_egress {
+            tasks.push(control.start(shared.clone()).await?);
+        }
+        for (listener, udp, node) in bound {
+            let (_updates, state) = watch::channel(node);
+            if let Some(udp) = udp {
+                tasks.push(tokio::spawn(datagrams::serve(
+                    udp,
+                    state.clone(),
+                    shared.clone(),
+                    shared.shutdown.child_token(),
+                )));
+            }
+            tasks.push(tokio::spawn(listener.serve(
+                state,
                 shared.clone(),
                 shared.shutdown.child_token(),
             )));
         }
-        tasks.push(tokio::spawn(listener.serve(
-            state,
-            shared.clone(),
-            shared.shutdown.child_token(),
-        )));
-    }
-    for (addr, node, lease) in waiting {
-        tasks.push(tokio::spawn(local::run_acme(
-            addr,
-            node,
-            lease,
-            shared.clone(),
-        )));
-    }
-    tasks.extend(prepared.panels.start(&shared));
-    for (data, refresh) in refreshes {
-        tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
-    }
-    for (sets, remote) in rule_refreshes {
-        tasks.push(tokio::spawn(remote.run(sets, shared.shutdown.clone())));
-    }
-    let signal = if let Some(tunnel) = tunnel {
-        tokio::select! {
-            signal = shutdown_signal() => signal.map_err(anyhow::Error::from),
-            result = tunnel.run(Arc::clone(&shared)) => result,
+        for (addr, node, lease) in waiting {
+            tasks.push(tokio::spawn(local::run_acme(
+                addr,
+                node,
+                lease,
+                shared.clone(),
+            )));
         }
-    } else {
-        shutdown_signal().await.map_err(anyhow::Error::from)
-    };
-    let restore = system_proxy.restore();
-    shared.shutdown.cancel();
-    for task in tasks {
-        let _ = task.await;
+        tasks.extend(prepared.panels.start(&shared));
+        for (data, refresh) in refreshes {
+            tasks.push(tokio::spawn(refresh.run(data, shared.shutdown.clone())));
+        }
+        for (sets, remote) in rule_refreshes {
+            tasks.push(tokio::spawn(remote.run(sets, shared.shutdown.clone())));
+        }
+        let shutdown = shared.shutdown.clone();
+        let task = tokio::spawn(async move {
+            #[cfg(target_os = "linux")]
+            let _bypass = _bypass;
+            let signal = if let Some(tunnel) = tunnel {
+                tunnel.run(shared.clone()).await
+            } else {
+                shared.shutdown.cancelled().await;
+                Ok(())
+            };
+            shared.shutdown.cancel();
+            let restore = system_proxy.restore();
+            for task in tasks {
+                let _ = task.await;
+            }
+            shared.acme.join().await;
+            signal?;
+            restore
+        });
+        Ok(Instance {
+            shutdown,
+            task: Some(task),
+        })
     }
-    shared.acme.join().await;
-    signal?;
-    restore?;
-    Ok(())
 }
 
 #[cfg(unix)]

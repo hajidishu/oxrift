@@ -1,6 +1,5 @@
 mod config_command;
-mod logging;
-mod runtime;
+use oxrift::{logging, runtime};
 
 use std::{env, path::Path};
 

@@ -13,7 +13,15 @@ use crate::{
 };
 
 pub fn load(path: &Path) -> Result<Config> {
-    let config: Config = read_yaml(path)?;
+    validate_main(read_yaml(path)?, path)
+}
+pub fn parse_main(yaml: &str, path: &Path) -> Result<Config> {
+    validate_main(
+        yaml_serde::from_str(yaml.trim_start_matches('\u{feff}'))?,
+        path,
+    )
+}
+fn validate_main(config: Config, path: &Path) -> Result<Config> {
     ensure!(
         config.schema_version == 2,
         "unsupported schema_version in {}",
@@ -142,7 +150,15 @@ fn validate_selection(
 }
 
 pub fn load_proxy(path: &Path) -> Result<ProxyConfig> {
-    let config: ProxyConfig = read_yaml(path)?;
+    validate_proxy(read_yaml(path)?, path)
+}
+pub fn parse_proxy(yaml: &str, path: &Path) -> Result<ProxyConfig> {
+    validate_proxy(
+        yaml_serde::from_str(yaml.trim_start_matches('\u{feff}'))?,
+        path,
+    )
+}
+fn validate_proxy(config: ProxyConfig, path: &Path) -> Result<ProxyConfig> {
     config
         .validate()
         .with_context(|| format!("validate {}", path.display()))?;

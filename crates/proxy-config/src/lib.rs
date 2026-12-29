@@ -27,7 +27,10 @@ pub use dns::{
 };
 pub use geodata::{GeoData, GeoSource};
 pub use http_upgrade::HttpUpgrade;
-pub use load::{load, load_proxy, parse_duration, validate_inbound_layers, validate_layers};
+pub use load::{
+    load, load_proxy, parse_duration, parse_main, parse_proxy, validate_inbound_layers,
+    validate_layers,
+};
 pub use mkcp::{Mkcp, MkcpHeader, MkcpMode};
 pub use multiplex::{MultiplexInbound, MultiplexOutbound, MultiplexProtocol};
 pub use quic::*;
