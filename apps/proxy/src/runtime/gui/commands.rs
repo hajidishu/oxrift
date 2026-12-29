@@ -6,6 +6,17 @@ use tokio::time::timeout;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Version,
+    Submit {
+        request_id: String,
+        requests: Vec<Value>,
+        concurrency: Option<usize>,
+    },
+    Poll {
+        request_id: String,
+    },
+    Cancel {
+        request_id: String,
+    },
     SetDefaultOutbound {
         config: String,
         outbound: String,
@@ -85,6 +96,7 @@ enum Command {
 #[derive(Default)]
 pub struct Controller {
     stopped: bool,
+    jobs: jobs::Jobs,
     instance: Option<Instance>,
     packets: Option<Arc<PacketPort>>,
     external: bool,
@@ -116,6 +128,7 @@ impl Controller {
     }
 
     pub async fn stop(&mut self) -> Result<()> {
+        self.jobs.stop().await;
         self.packets = None;
         #[cfg(unix)]
         {
@@ -160,8 +173,7 @@ impl Controller {
     async fn execute(&mut self, bytes: &[u8]) -> Result<Value> {
         ensure!(bytes.len() <= 16 * 1024 * 1024, "command exceeds 16 MiB");
         let command: Command = serde_json::from_slice(bytes)?;
-        let start = Instant::now();
-        let limit = Duration::from_secs(15);
+
         match command {
             Command::SetDefaultOutbound { config, outbound } => {
                 self.router(&config)?.set_default_outbound(&outbound)?
@@ -264,46 +276,74 @@ impl Controller {
             }
             Command::Reload { config, yaml } => self.live()?.reload(&config, yaml).await?,
             Command::ClearDns { config } => self.router(&config)?.resolver().clear_cache(),
+            Command::Submit {
+                request_id,
+                requests,
+                concurrency,
+            } => {
+                ensure!(
+                    (1..=1024).contains(&requests.len()),
+                    "expected 1..1024 operations"
+                );
+                let batch = requests.len() > 1;
+                let mut work = Vec::with_capacity(requests.len());
+                for request in requests {
+                    let op = serde_json::from_value(request)?;
+                    ensure!(
+                        !batch || !matches!(op, Command::HttpRequest { .. }),
+                        "submit http_request separately"
+                    );
+                    work.push(self.work(op)?);
+                }
+                return self.jobs.submit(request_id, work, concurrency.unwrap_or(8));
+            }
+            Command::Poll { request_id } => return self.jobs.poll(&request_id),
+            Command::Cancel { request_id } => self.jobs.cancel(&request_id).await?,
+            op => return self.work(op)?.await,
+        }
+        Ok(Value::Null)
+    }
+
+    fn work(&mut self, op: Command) -> Result<jobs::Work> {
+        let limit = Duration::from_secs(15);
+        let body = matches!(op, Command::HttpRequest { .. });
+        match op {
             Command::DnsTest {
                 config,
                 host,
                 nameserver,
             } => {
-                let ips = timeout(
-                    limit,
-                    self.router(&config)?.resolver().lookup(&host, nameserver),
-                )
-                .await??;
-                return Ok(json!({"addresses":ips,"elapsed_ms":start.elapsed().as_millis()}));
+                let router = self.router(&config)?;
+                Ok(Box::pin(async move {
+                    let start = Instant::now();
+                    let ips = timeout(limit, router.resolver().lookup(&host, nameserver)).await??;
+                    Ok(json!({"addresses":ips,"elapsed_ms":start.elapsed().as_millis()}))
+                }))
             }
             Command::TcpPing { host, port } => {
                 self.live()?;
-                timeout(limit, proxy_core::network::outbound::tcp_host(&host, port)).await??;
-                return Ok(json!({"elapsed_ms":start.elapsed().as_millis()}));
+                Ok(Box::pin(async move {
+                    let start = Instant::now();
+                    timeout(limit, proxy_core::network::outbound::tcp_host(&host, port)).await??;
+                    Ok(json!({"elapsed_ms":start.elapsed().as_millis()}))
+                }))
             }
             Command::UrlTest {
                 config,
                 outbound,
                 url,
-            } => {
-                return timeout(
-                    limit,
-                    probe::http(self.router(&config)?.as_ref(), &outbound, &url, false),
-                )
-                .await?;
             }
-            Command::HttpRequest {
+            | Command::HttpRequest {
                 config,
                 outbound,
                 url,
             } => {
-                return timeout(
-                    limit,
-                    probe::http(self.router(&config)?.as_ref(), &outbound, &url, true),
-                )
-                .await?;
+                let router = self.router(&config)?;
+                Ok(Box::pin(async move {
+                    timeout(limit, probe::http(&router, &outbound, &url, body)).await?
+                }))
             }
+            _ => anyhow::bail!("operation cannot run in background"),
         }
-        Ok(Value::Null)
     }
 }

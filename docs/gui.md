@@ -29,7 +29,7 @@
 - `track_connections` 默认关闭。开启后可查询并关闭单条连接。GUI 模式始终累计各实例的上传、下载字节数。
 - GUI 模式只加载本地代理配置。面板服务端继续使用 `oxrift run --config oxrift.yaml`。
 
-每条请求最大 16 MiB。成功返回 `{"ok":true,"data":...}`，失败返回 `{"ok":false,"error":"..."}`。控制请求串行执行，建议在后台线程调用。只允许受信任的宿主程序使用，配置和错误信息可能包含敏感内容。
+每条请求最大 16 MiB。成功返回 `{"ok":true,"data":...}`，失败返回 `{"ok":false,"error":"..."}`。直接调用会等待操作完成。批量测速和耗时查询建议使用[后台任务](#后台任务)。只允许受信任的宿主程序使用，配置和错误信息可能包含敏感内容。
 
 ## 控制命令
 
@@ -96,6 +96,21 @@ HTTP、SOCKS5 和 Mixed 可单独修改 `listen`，但被系统代理选中的�
 ```
 
 `tcp_ping` 直接建立 TCP 连接。`dns_test` 使用实例的解析器，可用 `nameserver` 指定单个上游，可能命中 hosts 或缓存。`url_test` 通过指定出站请求 URL，返回响应头到达时的 `elapsed_ms` 和 HTTP 状态码。`http_request` 还返回最多 1 MiB 的 UTF-8 正文。请求使用 GET，支持 HTTP 和 HTTPS，不自动跟随重定向。单次测试超时 15 秒。
+
+## 后台任务
+
+用 `submit` 提交任务，内核立即返回任务 ID 和总数。等待结果期间可以切换节点或查询状态。IPC 和 FFI 使用相同的请求格式。
+
+```jsonl
+{"op":"submit","request_id":"check-1","concurrency":4,"requests":[{"op":"url_test","config":"home","outbound":"direct","url":"https://example.org/"},{"op":"dns_test","config":"home","host":"example.org"}]}
+{"op":"poll","request_id":"check-1"}
+```
+
+- `request_id` 自定义，长度 1～128 字节，未结束的任务不能重名。
+- `requests` 支持 `url_test`、`dns_test`、`tcp_ping`，带正文的 `http_request` 需单独提交。任务使用提交时的路由实例。
+- `concurrency` 默认 8，范围 1～16。一个控制器最多同时执行 16 个子请求，最多保留 32 批共 1024 个子请求。
+- `poll` 每次取走最多 16 个结果。按完成顺序返回 `items`，每项的 `index` 对应原请求下标，从 0 开始，其余字段与直接调用一致。`completed` 是累计取出的数量，`done: true` 时任务自动释放。
+- 用 `{"op":"cancel","request_id":"check-1"}` 取消整批并丢弃未取出的结果。停止内核时取消所有任务。
 
 ## 嵌入式调用
 
