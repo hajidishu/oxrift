@@ -48,6 +48,7 @@ use self::{
 pub struct Router {
     groups: Arc<groups::Registry>,
     labels: BTreeMap<String, String>,
+    inbound_protocols: BTreeMap<String, Protocol>,
     monitor: std::sync::OnceLock<Arc<monitor::Monitor>>,
     routes: Option<CompiledRouting>,
     sniffer: Option<Sniffer>,
@@ -368,6 +369,7 @@ impl Router {
         Ok(Self {
             groups,
             labels,
+            inbound_protocols: Default::default(),
             monitor: Default::default(),
             routes,
             sniffer,
@@ -385,6 +387,7 @@ impl Router {
             outbounds: Default::default(),
             groups: Default::default(),
             labels: Default::default(),
+            inbound_protocols: Default::default(),
             needs_origin: false,
             resolver,
         }
@@ -395,6 +398,10 @@ impl Router {
         inbounds: &BTreeMap<String, proxy_config::Inbound>,
         groups: &BTreeMap<String, proxy_config::UserSet>,
     ) {
+        self.inbound_protocols = inbounds
+            .iter()
+            .map(|(name, spec)| (name.clone(), spec.protocol))
+            .collect();
         if let Some(routes) = &mut self.routes {
             routes.local_accounts(inbounds, groups);
         }
@@ -494,10 +501,10 @@ impl Router {
             sniffed,
         };
         let mut choice = self.selection(inbound, source, "tcp", route, None).await?;
-        let info = self
+        let mut info = self
             .monitor
             .get()
-            .and_then(|m| m.describe(inbound, source, route, "tcp", &mut choice));
+            .and_then(|m| m.describe(self, inbound, source, route, "tcp", &mut choice));
         let Selection {
             outbound,
             addresses,
@@ -518,6 +525,11 @@ impl Router {
                         } else {
                             crate::network::outbound::tcp_any(&addresses).await?
                         };
+                        if let Some(i) = &mut info
+                            && let Ok(peer) = stream.peer_addr()
+                        {
+                            i.peer(peer);
+                        }
                         stream.set_nodelay(true)?;
                         Ok(Box::new(stream) as Stream)
                     }
@@ -644,7 +656,7 @@ impl Router {
         let info = self
             .monitor
             .get()
-            .and_then(|m| m.describe(inbound, source, target, "udp", &mut choice));
+            .and_then(|m| m.describe(self, inbound, source, target, "udp", &mut choice));
         let Selection {
             name,
             outbound,
@@ -682,7 +694,7 @@ impl Router {
 
     pub async fn open_udp(
         &self,
-        route: UdpRoute,
+        mut route: UdpRoute,
         target: &Destination,
         association: Option<u64>,
     ) -> Result<DatagramLink> {
@@ -698,6 +710,12 @@ impl Router {
                 }
             })
             .await?;
+        if let DatagramLink::Direct(socket) = &link
+            && let Some(i) = &mut route.info
+            && let Ok(peer) = socket.peer_addr()
+        {
+            i.peer(peer);
+        }
         Ok(match self.monitor.get() {
             Some(m) => DatagramLink::Observed(Box::new(link), Box::new(m.open("udp", route.info))),
             None => link,
@@ -713,11 +731,20 @@ impl Router {
         trace: Option<&mut diagnostics::Trace>,
     ) -> Result<Selection<'_>> {
         let Some(settings) = &self.routes else {
-            return Ok(Selection::default());
+            let mut selected = Selection::default();
+            if trace.is_none() && self.monitor.get().is_some_and(|m| m.detailed) {
+                let mut needs = metadata::Needs::default();
+                needs.process();
+                selected.process = metadata::Plan::default()
+                    .lookup(source, network, needs)
+                    .await
+                    .process_name();
+            }
+            return Ok(selected);
         };
         let preview = trace.is_some();
         let choice = settings
-            .outbound(inbound, source, network, target, &self.resolver, trace)
+            .outbound(inbound, source, network, target, self, trace)
             .await;
         let mut path = Vec::new();
         let name = if !preview

@@ -196,11 +196,15 @@ impl CompiledRouting {
         source: SocketAddr,
         network: &str,
         target: RouteTarget<'_>,
-        resolver: &Resolver,
+        router: &super::Router,
         mut trace: Option<&mut super::diagnostics::Trace>,
     ) -> Choice<'_> {
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
-        let needs = self.metadata.needs(sets.as_deref().map(Arc::as_ref));
+        let resolver = &router.resolver;
+        let mut needs = self.metadata.needs(sets.as_deref().map(Arc::as_ref));
+        if trace.is_none() && router.monitor.get().is_some_and(|m| m.detailed) {
+            needs.process();
+        }
         let facts = if needs.enabled() {
             Some(self.metadata.lookup(source, network, needs).await)
         } else {
@@ -229,7 +233,7 @@ impl CompiledRouting {
         request.rule_sets = sets.as_deref().map(Arc::as_ref);
         let mut resolved: Vec<ResolvedGroup<'_>> = Vec::new();
         let address = request.address;
-        let process = || facts.as_ref().and_then(|f| f.path.clone());
+        let process = || facts.as_ref().and_then(|f| f.process_name());
         for (index, matcher) in self.rules.iter().enumerate() {
             let outbound = &matcher.outbound;
             request.address = if !matcher.resolve && matches!(address, Address::Unknown) {

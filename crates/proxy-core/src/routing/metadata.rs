@@ -21,6 +21,11 @@ pub(super) struct Facts {
     package: Option<String>,
     link: Option<Arc<Link>>,
 }
+impl Facts {
+    pub fn process_name(&self) -> Option<String> {
+        self.path.clone().or_else(|| self.package.clone())
+    }
+}
 struct Link {
     name: String,
     kind: &'static str,
@@ -34,6 +39,10 @@ pub(super) struct Needs {
     ssid: bool,
 }
 impl Needs {
+    pub fn process(&mut self) {
+        self.process = true;
+    }
+
     fn merge(&mut self, rhs: Self) {
         self.process |= rhs.process;
         self.link |= rhs.link;

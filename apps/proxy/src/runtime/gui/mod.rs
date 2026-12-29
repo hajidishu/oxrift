@@ -1,5 +1,6 @@
 //! Host-owned client operation. No control channel is created by normal CLI runs.
 mod commands;
+mod connections;
 mod groups;
 mod jobs;
 use super::probe;
@@ -209,7 +210,7 @@ impl Live {
             (name.clone(),json!({"upload":stats.up,"download":stats.down,"tcp":stats.tcp,"udp":stats.udp,"default_outbound":current.router.default_outbound(),"interrupt_existing_connections":current.router.interrupt_existing_connections(),
                 "outbound_labels":current.router.outbound_labels(),"outbounds":current.router.outbound_names().collect::<Vec<_>>(),
                 "dns_entries":current.router.resolver().cache_entries(),"fake_ip_entries":current.fake.as_ref().map_or(0,|f|f.len()),
-                "reloadable":source.reloadable}))
+                "closed":source.monitor.history_len(),"reloadable":source.reloadable}))
         }).collect::<BTreeMap<_,_>>();
         json!({"running":true,"uptime_ms":self.since.elapsed().as_millis(),"configs":sources})
     }

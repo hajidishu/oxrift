@@ -40,7 +40,12 @@ enum Command {
     OutboundHealth {
         config: String,
     },
+    ClearClosed {
+        config: String,
+    },
     Connections {
+        #[serde(default)]
+        closed: bool,
         config: String,
         #[serde(default)]
         after: u64,
@@ -209,19 +214,25 @@ impl Controller {
                 crate::logging::event("network_changed", "DNS cache cleared");
             }
             Command::Events => return Ok(crate::logging::events()),
-            Command::Connections { config, after } => {
+            Command::ClearClosed { config } => {
+                self.live()?
+                    .sources
+                    .get(&config)
+                    .context("unknown config")?
+                    .monitor
+                    .clear_history();
+            }
+            Command::Connections {
+                config,
+                after,
+                closed,
+            } => {
                 let source = self
                     .live()?
                     .sources
                     .get(&config)
                     .context("unknown config")?;
-                let entries=source.monitor.list(after,256).into_iter().map(|e|{
-                    let (up,down)=e.bytes();
-                    json!({"id":e.id,"network":e.network,"source":e.source,"target":e.target,"original":e.original,
-                        "sniffed":e.sniffed,"inbound":e.inbound,"outbound":e.outbound,"outbound_path":e.outbound_path,"rule":e.rule,"process":e.process,
-                        "age_ms":e.since.elapsed().as_millis(),"upload":up,"download":down})
-                }).collect::<Vec<_>>();
-                return Ok(json!(entries));
+                return Ok(connections::list(&source.monitor, after, closed));
             }
             Command::Close {
                 config,

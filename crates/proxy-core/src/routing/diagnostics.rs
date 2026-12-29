@@ -97,7 +97,7 @@ impl Router {
         };
         Ok(trace)
     }
-    fn rule_label(&self, index: Option<usize>) -> String {
+    pub(super) fn rule_label(&self, index: Option<usize>) -> String {
         match (&self.routes, index) {
             (Some(routes), Some(i)) => routes.label(i),
             _ => "Match".into(),

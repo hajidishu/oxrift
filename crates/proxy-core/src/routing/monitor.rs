@@ -11,7 +11,7 @@ use std::{
         atomic::{AtomicU64, Ordering::Relaxed},
     },
     task::{Context, Poll},
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::sync::CancellationToken;
@@ -28,7 +28,8 @@ pub struct Monitor {
     udp: AtomicU64,
     next: AtomicU64,
     entries: Mutex<BTreeMap<u64, Arc<Entry>>>,
-    detailed: bool,
+    pub(super) detailed: bool,
+    history: Mutex<History>,
     // Lightweight mode shares one signal per route path, including across reloads.
     signals: Mutex<BTreeMap<Scope, Weak<CancellationToken>>>,
 }
@@ -44,7 +45,30 @@ pub struct Totals {
     pub tcp: u64,
     pub udp: u64,
 }
+#[derive(Default)]
+struct History {
+    next: u64,
+    closed: BTreeMap<u64, Closed>,
+}
+#[derive(Clone)]
+pub struct Closed {
+    pub sequence: u64,
+    pub duration_ms: u64,
+    pub entry: Arc<Entry>,
+}
+struct Sample {
+    at: Instant,
+    bytes: (u64, u64),
+    rates: (u64, u64),
+}
 pub struct Entry {
+    pub started_ms: u64,
+    pub peer: Option<SocketAddr>,
+    pub rule_label: String,
+    pub inbound_protocol: Option<String>,
+    pub host: String,
+    pub port: u16,
+    sample: Mutex<Sample>,
     pub id: u64,
     pub inbound: String,
     pub source: SocketAddr,
@@ -61,6 +85,22 @@ pub struct Entry {
     cancel: CancellationToken,
 }
 impl Entry {
+    pub fn rates(&self) -> (u64, u64) {
+        let mut sample = self.sample.lock().expect("speed sample");
+        let now = Instant::now();
+        let elapsed = now.duration_since(sample.at).as_secs_f64();
+        if elapsed >= 0.2 {
+            let bytes = self.bytes();
+            let rate = |delta: u64| (delta as f64 / elapsed).round() as u64;
+            sample.rates = (
+                rate(bytes.0.saturating_sub(sample.bytes.0)),
+                rate(bytes.1.saturating_sub(sample.bytes.1)),
+            );
+            sample.at = now;
+            sample.bytes = bytes;
+        }
+        sample.rates
+    }
     pub fn bytes(&self) -> (u64, u64) {
         (self.bytes.up.load(Relaxed), self.bytes.down.load(Relaxed))
     }
@@ -92,6 +132,23 @@ impl Monitor {
             .take(limit.min(1024))
             .map(|(_, e)| e.clone())
             .collect()
+    }
+    pub fn history(&self, after: u64) -> Vec<Closed> {
+        use std::ops::Bound::*;
+        self.history
+            .lock()
+            .expect("flow history")
+            .closed
+            .range((Excluded(after), Unbounded))
+            .take(256)
+            .map(|(_, item)| item.clone())
+            .collect()
+    }
+    pub fn history_len(&self) -> usize {
+        self.history.lock().expect("flow history").closed.len()
+    }
+    pub fn clear_history(&self) {
+        self.history.lock().expect("flow history").closed.clear();
     }
     pub fn close(&self, id: Option<u64>, outbound: Option<&str>) -> usize {
         if !self.detailed {
@@ -142,6 +199,7 @@ impl Monitor {
     }
     pub(super) fn describe(
         &self,
+        router: &super::Router,
         inbound: &str,
         source: SocketAddr,
         target: RouteTarget<'_>,
@@ -175,6 +233,23 @@ impl Monitor {
         outbound_path.push(outbound.clone());
         Some(Info::Detailed(Arc::new(Entry {
             id: 0,
+            rule_label: router.rule_label(choice.rule),
+            inbound_protocol: router
+                .inbound_protocols
+                .get(inbound)
+                .map(|p| format!("{p:?}").to_ascii_lowercase()),
+            started_ms: 0,
+            host: match &target.destination.host {
+                crate::protocol::address::Host::Ip(ip) => ip.to_string(),
+                crate::protocol::address::Host::Domain(name) => name.clone(),
+            },
+            port: target.destination.port,
+            peer: None,
+            sample: Mutex::new(Sample {
+                at: Instant::now(),
+                bytes: (0, 0),
+                rates: (0, 0),
+            }),
             inbound: inbound.into(),
             source,
             network,
@@ -203,6 +278,11 @@ impl Monitor {
             let entry = Arc::get_mut(e).expect("unpublished entry");
             entry.id = self.next.fetch_add(1, Relaxed) + 1;
             entry.since = Instant::now();
+            entry.sample.get_mut().expect("speed sample").at = entry.since;
+            entry.started_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
             entries.insert(e.id, e.clone());
         }
         Flow {
@@ -217,6 +297,11 @@ pub(super) enum Info {
     Detailed(Arc<Entry>),
 }
 impl Info {
+    pub(super) fn peer(&mut self, address: SocketAddr) {
+        if let Self::Detailed(entry) = self {
+            Arc::get_mut(entry).expect("unpublished entry").peer = Some(address);
+        }
+    }
     fn token(&self) -> &CancellationToken {
         match self {
             Self::Shared(t) => t,
@@ -276,6 +361,20 @@ impl Drop for Flow {
                 .lock()
                 .expect("flow registry")
                 .remove(&e.id);
+            let mut history = self.monitor.history.lock().expect("flow history");
+            history.next += 1;
+            let sequence = history.next;
+            history.closed.insert(
+                sequence,
+                Closed {
+                    sequence,
+                    duration_ms: e.since.elapsed().as_millis() as u64,
+                    entry: e.clone(),
+                },
+            );
+            if history.closed.len() > 500 {
+                history.closed.pop_first();
+            }
         }
     }
 }

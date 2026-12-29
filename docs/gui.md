@@ -26,7 +26,7 @@
 - `path` 默认为当前工作目录下的 `oxrift.yaml`。即使使用内存配置，也建议传绝对路径作为相对路径和缓存的基准。
 - `yaml` 可选，填写主配置的 YAML 文本。省略时读取 `path`。
 - `configs` 可选，按 `config_files` 中的名称传入代理配置文本。没有提供文本的实例从文件读取。
-- `track_connections` 默认关闭。开启后可查询并关闭单条连接。GUI 模式始终累计各实例的上传、下载字节数。
+- `track_connections` 默认关闭。开启后可查询、关闭单条连接，并在内存中保留最近 500 条关闭记录。GUI 模式始终累计各实例的上传、下载字节数。
 - GUI 模式只加载本地代理配置。面板服务端继续使用 `oxrift run --config oxrift.yaml`。
 
 每条请求最大 16 MiB。成功返回 `{"ok":true,"data":...}`，失败返回 `{"ok":false,"error":"..."}`。直接调用会等待操作完成。批量测速和耗时查询建议使用[后台任务](#后台任务)。只允许受信任的宿主程序使用，配置和错误信息可能包含敏感内容。
@@ -43,12 +43,36 @@
 | `reload` | 传 `config` 和可选的 `yaml`，更新单份代理配置。省略文本时重新读取该实例文件。 |
 | `log_level` | 传 `level` 修改运行时日志等级，可填 `error`、`warn`、`info`、`debug`、`trace`。 |
 | `events` | 取出并清空最近的日志和运行事件。最多保留 256 条，每条消息最多 2048 字节。 |
-| `connections` | 传 `config`，可选 `after` 指定上一页最后一个连接 ID。每页最多 256 条。 |
+| `connections` | 传 `config`，可选 `after` 指定上一页最后一个连接 ID。每页最多 256 条。加 `closed: true` 查询已关闭记录，翻页使用 `closed_id`。 |
+| `clear_closed` | 传 `config` 清空关闭记录，活跃连接和累计流量不受影响。 |
 | `close` | 传 `config`，另选 `id`、`outbound`、`all: true` 之一。返回本次请求关闭的连接数量。 |
 | `clear_dns` | 传 `config` 清除该实例的 DNS 应答缓存。 |
 | `network_changed` | 宿主检测到网络切换后调用，清除各实例 DNS 应答缓存。 |
 
-连接信息包含来源、原始目标、实际拨号目标、嗅探域名、入站、出站、存活时长和双向流量。`rule` 是子规则展开后的序号，从 0 开始，默认出站为 `null`。`process` 仅在路由查询了进程信息且系统允许时返回。统计以出站有效载荷为准，不含传输层开销。GUI 可通过两次累计字节数之差计算速度。
+## 活跃与已关闭连接
+
+启动时设置 `track_connections: true`。每份配置独立保留最近 500 条已关闭的 TCP 连接和 UDP 会话，重启后清空。可用 `status` 中的 `tcp`、`udp` 和 `closed` 显示数量。
+
+```jsonl
+{"op":"connections","config":"home"}
+{"op":"connections","config":"home","closed":true}
+{"op":"close","config":"home","id":42}
+{"op":"clear_closed","config":"home"}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `id`、`closed_id` | 连接 ID 和关闭顺序号。列表按各自序号升序返回，下一页把对应序号传给 `after`。关闭顺序与建立顺序可以不同。 |
+| `source`、`original` | 来源地址与路由收到的原始目标，均带端口。 |
+| `host`、`port`、`target` | 实际交给出站的主机、端口和组合地址。`sniffed` 为嗅探域名。 |
+| `peer` | 直连时套接字连接的目标 IP 和端口。代理远端解析的地址可能不可见，缺失时为 `null`。 |
+| `inbound`、`inbound_protocol`、`network` | 入站 ID、入站协议及 `tcp` 或 `udp`。 |
+| `outbound_path`、`outbound` | 完整出站链和最终节点。 |
+| `rule`、`rule_label` | 子规则展开后的序号，从 0 开始，以及建立时的规则摘要。走默认出站时为 `null` 和 `Match`。 |
+| `process_name`、`process` | 进程名和可执行文件路径。移动端可返回包名。系统权限不足或无法找到来源时为 `null`。 |
+| `started_ms`、`closed_ms`、`age_ms` | 开始和结束的 Unix 毫秒时间戳，以及持续毫秒数。活跃连接的结束时间为 `null`。 |
+| `upload`、`download` | 出站有效载荷字节数，不含传输层开销。 |
+| `upload_bytes_per_second`、`download_bytes_per_second` | 两次采样之间的平均字节速率，首次从建立时算起。间隔不足 200 毫秒沿用上次值，关闭后为 0。建议每秒查询一次。 |
 
 ## 切换出站
 
@@ -144,5 +168,5 @@ HTTP、SOCKS5 和 Mixed 可单独修改 `listen`，但被系统代理选中的�
 - Unix 文件描述符模式调用 `oxrift_tun(fd)`。传入非阻塞、无额外包头的 TUN 描述符，内核复制它，原描述符仍归宿主所有。
 - 数据包模式调用 `oxrift_tun(-1)`。宿主用 `oxrift_packet_write` 交入完整 IPv4 或 IPv6 包，返回 1 表示入队，0 表示包无效或队列已满。用 `oxrift_packet_read` 读取回包，提供至少 MTU 大小的缓冲区，返回实际长度，0 表示暂无数据。负值表示接口不可用或参数错误。双向队列各容纳 64 个包。
 - `oxrift_hooks(protect, owner)` 注册可选回调。Unix 的 `protect` 接收待连接的 Socket FD，成功返回 1，失败时内核放弃本次拨号。Android 宿主可在回调中调用 `VpnService.protect`。
-- `owner` 接收来源和目标地址字符串、协议号（TCP 为 6，UDP 为 17）、包名缓冲区和容量。返回系统 UID，失败返回负数。包名按 UTF-8 写入并以零结尾。只在外部或本机 TUN 流量需要进程条件时查询。
+- `owner` 接收来源和目标地址字符串、协议号（TCP 为 6，UDP 为 17）、包名缓冲区和容量。返回系统 UID，失败返回负数。包名按 UTF-8 写入并以零结尾。TUN 的进程分流或详细连接追踪会使用此回调。
 - 回调会在内核工作线程运行，须保持有效且线程安全。回调内不要再次调用控制接口。
