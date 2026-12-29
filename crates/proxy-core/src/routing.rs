@@ -327,7 +327,7 @@ impl Router {
             .context("routing.sniff")?
             .flatten();
         let routes = routes
-            .map(|routes| CompiledRouting::new(routes, geodata, rule_sets))
+            .map(|routes| CompiledRouting::new(routes, geodata, rule_sets, base, &resolver))
             .transpose()?;
         let needs_origin = outbounds.values().any(|outbound| {
             matches!(

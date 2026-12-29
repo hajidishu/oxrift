@@ -20,34 +20,128 @@ use crate::{
 };
 
 pub(super) struct CompiledRouting {
-    rules: Vec<(Matcher, Arc<str>)>,
+    rules: Vec<Leaf>,
     default_outbound: Arc<str>,
-    resolve_destination: bool,
+    asn: Option<maxminddb::Reader<Vec<u8>>>,
     geodata: Option<Arc<GeoData>>,
     rule_sets: Option<Arc<RuleSets>>,
 }
 
+struct Entry {
+    matcher: Arc<Matcher>,
+    outbound: Option<Arc<str>>,
+    child: Option<String>,
+    resolve: bool,
+    group: Option<Arc<[usize]>>,
+}
+struct Leaf {
+    path: Vec<Arc<Matcher>>,
+    outbound: Arc<str>,
+    resolve: bool,
+    group: Option<Arc<[usize]>>,
+}
+impl Leaf {
+    fn matches(&self, request: &Request<'_>) -> Match {
+        self.path
+            .iter()
+            .fold(Match::Yes, |state, m| state.and(|| m.matches(request)))
+    }
+}
+fn expand(
+    entries: &[Entry],
+    groups: &std::collections::BTreeMap<String, Vec<Entry>>,
+    path: &mut Vec<Arc<Matcher>>,
+    out: &mut Vec<Leaf>,
+    seen: &mut std::collections::BTreeSet<String>,
+) -> Result<()> {
+    ensure!(path.len() < 16, "cyclic or deeply nested sub_rule");
+    for e in entries {
+        path.push(e.matcher.clone());
+        if let Some(name) = &e.child {
+            seen.insert(name.clone());
+            expand(&groups[name], groups, path, out, seen)?;
+        } else {
+            ensure!(out.len() < 65536, "too many expanded rules");
+            out.push(Leaf {
+                path: path.clone(),
+                outbound: e.outbound.clone().context("missing outbound")?,
+                resolve: e.resolve,
+                group: e.group.clone(),
+            });
+        }
+        path.pop();
+    }
+    Ok(())
+}
+
 impl CompiledRouting {
-    pub fn new(config: Routing, geodata: &Arc<GeoData>, rule_sets: &Arc<RuleSets>) -> Result<Self> {
-        let rules: Vec<_> = config
-            .rules
+    pub fn new(
+        config: Routing,
+        geodata: &Arc<GeoData>,
+        rule_sets: &Arc<RuleSets>,
+        base: &std::path::Path,
+        resolver: &Resolver,
+    ) -> Result<Self> {
+        let asn = config
+            .asn_file
+            .map(|f| maxminddb::Reader::open_readfile(base.join(f)))
+            .transpose()
+            .context("routing.asn_file")?;
+        let compile = |rules: Vec<proxy_config::Rule>| -> Result<Vec<Entry>> {
+            rules
+                .into_iter()
+                .enumerate()
+                .map(|(i, rule)| {
+                    let matcher = Matcher::new(rule.selector, 0, geodata, rule_sets)
+                        .with_context(|| format!("rule [{i}].match"))?;
+                    ensure!(
+                        asn.is_some() || !matcher.uses_asn(),
+                        "rule [{i}] requires routing.asn_file"
+                    );
+                    let group = rule
+                        .nameserver
+                        .as_ref()
+                        .map(|s| resolver.routing_group(s))
+                        .transpose()?;
+                    Ok(Entry {
+                        matcher: Arc::new(matcher),
+                        outbound: rule.outbound.map(Into::into),
+                        child: rule.sub_rule,
+                        resolve: rule
+                            .resolve_destination
+                            .unwrap_or(group.is_some() || config.resolve_destination),
+                        group,
+                    })
+                })
+                .collect()
+        };
+        let groups = config
+            .sub_rules
             .into_iter()
-            .enumerate()
-            .map(|(index, rule)| {
-                let matcher = Matcher::new(rule.selector, 0, geodata, rule_sets)
-                    .with_context(|| format!("routing.rules[{index}].match"))?;
-                Ok((matcher, rule.outbound.into()))
+            .map(|(name, list)| {
+                Ok((
+                    name.clone(),
+                    compile(list).with_context(|| format!("routing.sub_rules.{name}"))?,
+                ))
             })
-            .collect::<Result<_>>()?;
+            .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
+        let root = compile(config.rules).context("routing.rules")?;
+        let mut rules = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        expand(&root, &groups, &mut Vec::new(), &mut rules, &mut seen)?;
+        ensure!(
+            seen.len() == groups.len(),
+            "routing.sub_rules contains unreachable groups"
+        );
         Ok(Self {
+            asn,
             geodata: rules
                 .iter()
-                .any(|(matcher, _)| matcher.uses_geodata())
-                .then(|| Arc::clone(geodata)),
+                .any(|leaf| leaf.path.iter().any(|m| m.uses_geodata()))
+                .then(|| geodata.clone()),
             rule_sets: (!rule_sets.is_empty()).then(|| rule_sets.clone()),
             rules,
             default_outbound: config.default_outbound.into(),
-            resolve_destination: config.resolve_destination,
         })
     }
 
@@ -61,40 +155,44 @@ impl CompiledRouting {
     ) -> Choice<'_> {
         let geo = self.geodata.as_ref().map(|data| data.snapshot());
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
-        let mut request = Request::new(
-            inbound,
-            source,
-            target.destination,
-            network,
-            self.resolve_destination,
-        );
+        let mut request = Request::new(inbound, source, target.destination, network, true);
+        request.asn = self.asn.as_ref();
         request.sniffed = target.sniffed;
         if let Host::Domain(name) = &target.original.host {
             request.original = Some(normalize_domain(name));
         }
         request.geodata = geo.as_deref().map(Arc::as_ref);
         request.rule_sets = sets.as_deref().map(Arc::as_ref);
-        let mut resolved = None;
-        for (matcher, outbound) in &self.rules {
+        let mut resolved: Vec<(Option<&Arc<[usize]>>, Vec<SocketAddr>)> = Vec::new();
+        let address = request.address;
+        for matcher in &self.rules {
+            let outbound = &matcher.outbound;
+            request.address = if !matcher.resolve && matches!(address, Address::Unknown) {
+                Address::Absent
+            } else {
+                address
+            };
             match matcher.matches(&request) {
                 Match::Yes => return Choice::unresolved(outbound),
                 Match::No => continue,
                 Match::NeedsAddress => {}
             }
-            let addresses = match &resolved {
-                Some(addresses) => addresses,
+            let group = matcher.group.as_ref();
+            let addresses = match resolved.iter().position(|(g, _)| *g == group) {
+                Some(i) => &resolved[i].1,
                 None => {
                     let Host::Domain(domain) = &target.destination.host else {
                         unreachable!("only a domain needs address resolution")
                     };
                     let mut addresses = resolver
-                        .routing_addresses(domain, target.destination.port)
+                        .routing_addresses(domain, target.destination.port, group)
                         .await
                         .unwrap_or_default();
                     if let Some(ipv4) = target.ipv4 {
                         addresses.retain(|address| address.is_ipv4() == ipv4);
                     }
-                    resolved.insert(addresses)
+                    resolved.push((group, addresses));
+                    &resolved.last().unwrap().1
                 }
             };
             // Domain conditions and every IP condition in the rule see the same candidate.
@@ -187,6 +285,7 @@ impl From<bool> for Match {
 }
 
 struct Request<'a> {
+    asn: Option<&'a maxminddb::Reader<Vec<u8>>>,
     inbound: &'a str,
     source: SocketAddr,
     port: u16,
@@ -212,6 +311,7 @@ impl<'a> Request<'a> {
             Host::Ip(ip) => Address::Known(*ip),
         };
         Self {
+            asn: None,
             inbound,
             source,
             port: target.port,
@@ -255,6 +355,14 @@ impl<'a> Request<'a> {
         }
     }
 
+    fn lookup_asn(&self, ip: IpAddr) -> Option<u32> {
+        self.asn?
+            .lookup(ip.to_canonical())
+            .ok()?
+            .decode::<maxminddb::geoip2::Asn>()
+            .ok()??
+            .autonomous_system_number
+    }
     fn match_address<T>(&self, items: &[T], mut matches: impl FnMut(&T, IpAddr) -> bool) -> Match {
         if items.is_empty() {
             return Match::Yes;
@@ -277,6 +385,9 @@ pub(crate) fn normalize_domain(domain: &str) -> Cow<'_, str> {
 }
 
 struct Matcher {
+    ip_version: Option<u8>,
+    asn: Vec<u32>,
+    source_asn: Vec<u32>,
     domain_source: DomainSource,
     domains: DomainMatcher,
     rule_set: Vec<String>,
@@ -335,7 +446,14 @@ impl Matcher {
                     .context("source_geoip")?,
             }))
         };
+        ensure!(
+            matches!(selector.ip_version, None | Some(4 | 6)),
+            "ip_version must be 4 or 6"
+        );
         Ok(Self {
+            ip_version: selector.ip_version,
+            asn: selector.asn,
+            source_asn: selector.source_asn,
             domain_source: selector.domain_source,
             geodata: geo,
             rule_set: selector.rule_set,
@@ -388,6 +506,13 @@ impl Matcher {
             .collect()
     }
 
+    fn uses_asn(&self) -> bool {
+        !self.asn.is_empty()
+            || !self.source_asn.is_empty()
+            || self.and.iter().chain(&self.or).any(Self::uses_asn)
+            || self.not.as_deref().is_some_and(Self::uses_asn)
+    }
+
     fn uses_geodata(&self) -> bool {
         self.geodata.is_some()
             || self.and.iter().chain(&self.or).any(Self::uses_geodata)
@@ -414,11 +539,29 @@ impl Matcher {
                     .sniffed
                     .is_some_and(|found| found.protocol == *protocol)
             })
-            && self.matches_domain(request);
+            && self.matches_domain(request)
+            && (self.source_asn.is_empty()
+                || request
+                    .lookup_asn(request.source.ip())
+                    .is_some_and(|n| self.source_asn.contains(&n)));
         if !immediate {
             return Match::No;
         }
         let mut result = request.match_address(&self.ip_cidrs, |range, ip| range.contains(ip));
+        result = result.and(|| {
+            request.match_address(self.ip_version.as_slice(), |v, ip| {
+                (*v == 4) == ip.is_ipv4()
+            })
+        });
+        if !self.asn.is_empty() {
+            result = result.and(|| {
+                request.match_address(&[()], |_, ip| {
+                    request
+                        .lookup_asn(ip)
+                        .is_some_and(|n| self.asn.contains(&n))
+                })
+            });
+        }
         if let Some(geo) = &self.geodata {
             result = result.and(|| geo.matches(request, self.domain_source));
         }

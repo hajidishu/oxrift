@@ -599,6 +599,9 @@ pub struct LocalUser {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Routing {
+    pub asn_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub sub_rules: BTreeMap<String, Vec<Rule>>,
     pub default_outbound: String,
     #[serde(default)]
     pub resolve_destination: bool,
@@ -612,7 +615,10 @@ pub struct Routing {
 pub struct Rule {
     #[serde(rename = "match")]
     pub selector: Selector,
-    pub outbound: String,
+    pub outbound: Option<String>,
+    pub sub_rule: Option<String>,
+    pub resolve_destination: Option<bool>,
+    pub nameserver: Option<crate::NameserverSelection>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -629,6 +635,11 @@ pub enum DomainSource {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
+    pub ip_version: Option<u8>,
+    #[serde(default)]
+    pub asn: Vec<u32>,
+    #[serde(default)]
+    pub source_asn: Vec<u32>,
     #[serde(default)]
     pub domain_source: DomainSource,
     #[serde(default)]

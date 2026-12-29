@@ -102,3 +102,33 @@ routing:
 每份本地代理配置独立填写 `outbounds` 和 `routing`。V2Node 托管节点的策略由各自面板下发。见 [V2Node 路由](panels/v2node.md#路由)。
 
 UDP 规则可以选用支持 UDP 的代理出站。例如，Hysteria2 或 TUIC 入站可以把 UDP 转发到 Shadowsocks 或 SOCKS5 出站。QUIC 入站按数据报的目标选路，同一会话可转发到多个目标。路由选择 `reject` 时会丢弃数据报。
+
+## 子规则和单条规则的 DNS
+
+```yaml
+routing:
+  default_outbound: proxy
+  sub_rules:
+    web:  # “web”为自定义组名
+      - match: { ip_version: 4, ip_cidrs: ["192.168.0.0/16"] }
+        resolve_destination: true
+        nameserver: office  # 引用 dns.nameserver 中自定义的 office
+        outbound: direct
+  rules:
+    - match: { destination_ports: [80, 443] }
+      sub_rule: web
+```
+
+每条规则选填 `outbound` 或 `sub_rule` 之一。父条件满足才检查组内规则，子规则均未命中就继续下一条主规则。组不能循环引用，含主规则最多 16 层。同一条路径上的所有目标 IP 条件必须由同一个地址满足。
+
+在指定出站的规则上，`resolve_destination` 可覆盖全局开关。`nameserver` 指定本次路由解析使用的一个或多个上游，默认启用解析，不能同时关闭解析。仍优先使用 hosts。没有指定时沿用全局 DNS 策略。代理出站仍然传递域名。
+
+## 地址族和 ASN
+
+| match 字段 | 用法 |
+| --- | --- |
+| `ip_version` | 填 `4` 或 `6`，匹配目标地址族。域名需要开启路由解析。 |
+| `asn` | 目标自治系统编号列表，例如 `[13335, 15169]`。 |
+| `source_asn` | 来源自治系统编号列表，例如 `[4134]`。 |
+
+使用 ASN 时在本地 `routing` 下加 `asn_file: "./GeoLite2-ASN.mmdb"`，路径相对代理配置文件。数据库须含 `autonomous_system_number` 字段。未收录的地址不会命中。

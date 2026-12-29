@@ -59,6 +59,10 @@ fn ensure_native_policy(policy: NativeRouting) -> Result<RoutingPolicy> {
             "oxrift_routing outbounds must use literal credentials and no local certificate files"
         );
     }
+    ensure!(
+        policy.routing.asn_file.is_none(),
+        "panel routing cannot read a local ASN database"
+    );
     if let Some(geodata) = &policy.geodata {
         for source in [&geodata.geosite, &geodata.geoip].into_iter().flatten() {
             ensure!(

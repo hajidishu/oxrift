@@ -101,7 +101,7 @@ impl Resolver {
 
     pub(crate) async fn tcp(&self, target: &Destination, ipv4: Option<bool>) -> Result<TcpStream> {
         if let Host::Domain(host) = &target.host {
-            let mut addresses = self.target_addresses(host, target.port, true).await?;
+            let mut addresses = self.target_addresses(host, target.port, true, None).await?;
             if let Some(ipv4) = ipv4 {
                 addresses.retain(|addr| addr.is_ipv4() == ipv4);
             }
@@ -126,7 +126,7 @@ impl Resolver {
         match &target.host {
             Host::Ip(ip) => Ok(SocketAddr::new(*ip, target.port)),
             Host::Domain(host) => self
-                .target_addresses(host, target.port, true)
+                .target_addresses(host, target.port, true, None)
                 .await?
                 .into_iter()
                 .find(|addr| {
@@ -137,8 +137,41 @@ impl Resolver {
         }
     }
 
-    pub(crate) async fn routing_addresses(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>> {
-        self.target_addresses(host, port, false).await
+    pub(crate) fn routing_group(
+        &self,
+        selection: &proxy_config::NameserverSelection,
+    ) -> Result<Arc<[usize]>> {
+        let settings = &self
+            .state
+            .as_ref()
+            .context("routing nameserver requires dns")?
+            .settings;
+        let names = selection.names();
+        anyhow::ensure!(
+            (1..=8).contains(&names.len()),
+            "select 1 through 8 nameservers"
+        );
+        let mut ids = Vec::new();
+        for name in names {
+            let id = settings
+                .upstreams
+                .iter()
+                .position(|up| &up.name == name)
+                .with_context(|| format!("unknown routing nameserver {name}"))?;
+            anyhow::ensure!(!ids.contains(&id), "duplicate nameserver {name}");
+            ids.push(id);
+        }
+        ids.sort_unstable();
+        Ok(ids.into())
+    }
+
+    pub(crate) async fn routing_addresses(
+        &self,
+        host: &str,
+        port: u16,
+        group: Option<&Arc<[usize]>>,
+    ) -> Result<Vec<SocketAddr>> {
+        self.target_addresses(host, port, false, group).await
     }
 
     async fn target_addresses(
@@ -146,13 +179,20 @@ impl Resolver {
         host: &str,
         port: u16,
         direct: bool,
+        group: Option<&Arc<[usize]>>,
     ) -> Result<Vec<SocketAddr>> {
         let resolve = async {
             let Some(state) = &self.state else {
                 return system::lookup(host, port).await;
             };
             let domain = normalize_domain(host);
-            let selection = state.settings.select(&domain, direct);
+            let selection = match group {
+                Some(primary) => config::Selection {
+                    primary,
+                    fallback: None,
+                },
+                None => state.settings.select(&domain, direct),
+            };
             // DNS work ends at dial time. Keep its state out of long-lived IP relays.
             Box::pin(state.addresses(
                 host,

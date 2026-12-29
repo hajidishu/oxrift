@@ -264,6 +264,13 @@ dns:
 
 ```yaml
 routing:
+  # asn_file: "./GeoLite2-ASN.mmdb"  # 按来源或目标 ASN 匹配时必填
+  # sub_rules:
+  #   office_routes:  # “office_routes”为自定义组名
+  #     - match: { ip_version: 4, asn: [64500] }
+  #       resolve_destination: true
+  #       nameserver: os  # 引用 dns.nameserver 中的名称
+  #       outbound: direct
   resolve_destination: true  # 需要目标 IP 时才解析域名，默认 false
   sniff:
     enabled: false
@@ -289,6 +296,9 @@ routing:
     #     domain_regexes: ['^service[0-9]+[.]example[.]org$']
     #     geosite: ["cn"]
     #     rule_set: [office]
+    #     source_asn: [64501]  # 需要 asn_file
+    # - match: { network: tcp }
+    #   sub_rule: office_routes  # 引用上面的子规则组
     #     ip_cidrs: ["192.0.2.0/24"]
     #     geoip: ["cn"]
     #     source_ip_cidrs: ["192.168.0.0/16"]

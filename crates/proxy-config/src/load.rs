@@ -227,7 +227,12 @@ impl ProxyConfig {
             if let Some(sniff) = &routing.sniff {
                 sniff.validate_inbounds(&self.inbounds)?;
             }
-            for (index, rule) in routing.rules.iter().enumerate() {
+            for (index, rule) in routing
+                .rules
+                .iter()
+                .chain(routing.sub_rules.values().flatten())
+                .enumerate()
+            {
                 validate_inbound_names(&rule.selector, &self.inbounds)
                     .with_context(|| format!("routing.rules[{index}].match"))?;
             }
@@ -254,10 +259,36 @@ fn validate_inbound_names(selector: &Selector, inbounds: &BTreeMap<String, Inbou
 
 impl Routing {
     pub fn validate_outbounds(&self, outbounds: &BTreeMap<String, Outbound>) -> Result<()> {
-        for name in std::iter::once(&self.default_outbound)
-            .chain(self.rules.iter().map(|rule| &rule.outbound))
-        {
-            ensure!(outbounds.contains_key(name), "unknown outbound {name}");
+        ensure!(
+            outbounds.contains_key(&self.default_outbound),
+            "unknown default_outbound {}",
+            self.default_outbound
+        );
+        for (name, rules) in &self.sub_rules {
+            ensure!(
+                !name.trim().is_empty() && !rules.is_empty(),
+                "empty sub_rules key or group {name:?}"
+            );
+        }
+        for rule in self.rules.iter().chain(self.sub_rules.values().flatten()) {
+            ensure!(
+                rule.outbound.is_some() != rule.sub_rule.is_some(),
+                "each routing rule needs exactly one of outbound or sub_rule"
+            );
+            if let Some(name) = &rule.outbound {
+                ensure!(outbounds.contains_key(name), "unknown outbound {name}");
+            }
+            if let Some(name) = &rule.sub_rule {
+                ensure!(self.sub_rules.contains_key(name), "unknown sub_rule {name}");
+                ensure!(
+                    rule.nameserver.is_none() && rule.resolve_destination.is_none(),
+                    "set DNS options on the child rules"
+                );
+            }
+            ensure!(
+                rule.nameserver.is_none() || rule.resolve_destination != Some(false),
+                "nameserver conflicts with resolve_destination: false"
+            );
         }
         Ok(())
     }
