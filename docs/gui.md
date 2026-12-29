@@ -50,6 +50,30 @@
 
 连接信息包含来源、原始目标、实际拨号目标、嗅探域名、入站、出站、存活时长和双向流量。`rule` 是子规则展开后的序号，从 0 开始，默认出站为 `null`。`process` 仅在路由查询了进程信息且系统允许时返回。统计以出站有效载荷为准，不含传输层开销。GUI 可通过两次累计字节数之差计算速度。
 
+## 切换出站
+
+配置了 `routing.default_outbound` 就能切换默认出口，无需创建手动组。用 `status` 读取各配置的 `outbounds`、显示名映射 `outbound_labels`、当前 `default_outbound` 和 `interrupt_existing_connections`。
+
+以下示例沿用[出站组](outbound-groups.md)中的 ID。每行是一条独立请求。
+
+```jsonl
+{"op":"set_default_outbound","config":"home","outbound":"jp"}
+{"op":"set_interrupt_existing_connections","config":"home","enabled":true}
+{"op":"select_outbound","config":"home","group":"video","member":"hk"}
+{"op":"outbound_groups","config":"home"}
+{"op":"test_group","config":"home","group":"auto"}
+{"op":"outbound_health","config":"home"}
+```
+
+- `set_default_outbound` 接受普通出站或组 ID，只改变未命中显式路由规则的流量。
+- `set_interrupt_existing_connections` 修改后续切换行为。开启时仅关闭经过被切换路径的已有连接，关闭时保留旧连接。无需开启 `track_connections`。
+- `select_outbound` 只修改指定 `select` 组。所有引用该组的规则与 DNS 上游都使用新选择，已有 DNS 应答缓存仍按 TTL 生效。
+- `outbound_groups` 返回组信息。`selected` 和 `udp_selected` 分别指 TCP 和 UDP 的直接成员，`resolved` 是 TCP 最终出口。没有固定选择或无可用成员时返回 `null`。
+- `test_group` 异步触发自动组检查。`outbound_health` 按组和成员返回最近的 `alive` 和 `delay_ms`。未检测时两者均为 `null`，失败时 `alive` 为 `false`。
+- 开启连接追踪后，`connections` 的 `outbound_path` 按顺序列出组和最终节点，例如 `["video","auto","hk"]`。
+
+运行时选择不会写回 YAML。热重载会保留仍然有效的手动选择和中断开关，失效的选择回退到新配置。进程重启后由 GUI 恢复偏好。
+
 ## 热重载
 
 ```json

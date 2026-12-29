@@ -6,6 +6,29 @@ use tokio::time::timeout;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
     Version,
+    SetDefaultOutbound {
+        config: String,
+        outbound: String,
+    },
+    SetInterruptExistingConnections {
+        config: String,
+        enabled: bool,
+    },
+    SelectOutbound {
+        config: String,
+        group: String,
+        member: String,
+    },
+    OutboundGroups {
+        config: String,
+    },
+    TestGroup {
+        config: String,
+        group: String,
+    },
+    OutboundHealth {
+        config: String,
+    },
     Connections {
         config: String,
         #[serde(default)]
@@ -140,6 +163,22 @@ impl Controller {
         let start = Instant::now();
         let limit = Duration::from_secs(15);
         match command {
+            Command::SetDefaultOutbound { config, outbound } => {
+                self.router(&config)?.set_default_outbound(&outbound)?
+            }
+            Command::SetInterruptExistingConnections { config, enabled } => {
+                self.router(&config)?.set_interrupt(enabled)
+            }
+            Command::SelectOutbound {
+                config,
+                group,
+                member,
+            } => self.router(&config)?.select_outbound(&group, &member)?,
+            Command::OutboundGroups { config } => return Ok(groups::list(&self.router(&config)?)),
+            Command::TestGroup { config, group } => self.router(&config)?.test_group(&group)?,
+            Command::OutboundHealth { config } => {
+                return Ok(groups::health(&self.router(&config)?));
+            }
             Command::LogLevel { level } => crate::logging::level_filter(level),
             Command::NetworkChanged => {
                 for source in self.live()?.sources.values() {
@@ -157,7 +196,7 @@ impl Controller {
                 let entries=source.monitor.list(after,256).into_iter().map(|e|{
                     let (up,down)=e.bytes();
                     json!({"id":e.id,"network":e.network,"source":e.source,"target":e.target,"original":e.original,
-                        "sniffed":e.sniffed,"inbound":e.inbound,"outbound":e.outbound,"rule":e.rule,"process":e.process,
+                        "sniffed":e.sniffed,"inbound":e.inbound,"outbound":e.outbound,"outbound_path":e.outbound_path,"rule":e.rule,"process":e.process,
                         "age_ms":e.since.elapsed().as_millis(),"upload":up,"download":down})
                 }).collect::<Vec<_>>();
                 return Ok(json!(entries));
