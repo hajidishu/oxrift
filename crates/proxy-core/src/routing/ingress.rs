@@ -91,7 +91,7 @@ impl TcpIngress<'_> {
         stream: &mut (impl AsyncRead + Unpin + ?Sized),
         session: Option<&Session>,
     ) -> Result<Stream> {
-        let plan = timeout(self.connect, self.prepare(target)).await??;
+        let plan = timeout(self.connect, Session::route(session, self.prepare(target))).await??;
         self.finish(plan, stream, session).await
     }
 
@@ -112,8 +112,11 @@ impl TcpIngress<'_> {
         let (prefix, found) = sniffer.tcp(stream, target.port, self.budget).await;
         let mut remote = timeout(
             self.connect,
-            self.router
-                .connect_sniffed(self.inbound, self.peer, &target, None, found.as_ref()),
+            Session::route(
+                session,
+                self.router
+                    .connect_sniffed(self.inbound, self.peer, &target, None, found.as_ref()),
+            ),
         )
         .await??;
         // Drain before relay so a saturated buffer budget cannot deadlock on the prefix.

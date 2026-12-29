@@ -250,7 +250,10 @@ pub(super) async fn connection(
             }
             let connection = timeout(
                 shared.connect,
-                node.tcp(&shared, peer).prepare(&destination),
+                proxy_core::users::Session::route(
+                    account.as_ref(),
+                    node.tcp(&shared, peer).prepare(&destination),
+                ),
             )
             .await;
             let plan = match connection {
@@ -304,7 +307,10 @@ pub(super) async fn connection(
                             Some(
                                 timeout(
                                     shared.connect,
-                                    node.router.udp(&node.name, peer, &destination),
+                                    proxy_core::users::Session::route(
+                                        Some(&account),
+                                        node.router.udp(&node.name, peer, &destination),
+                                    ),
                                 )
                                 .await??,
                             )
@@ -351,7 +357,10 @@ pub(super) async fn connection(
                         }
                         let plan = timeout(
                             shared.connect,
-                            node.tcp(&shared, peer).prepare(&destination),
+                            Session::route(
+                                Some(&account),
+                                node.tcp(&shared, peer).prepare(&destination),
+                            ),
                         )
                         .await??;
                         let mut stream = request.accept(stream).await?;
@@ -504,9 +513,14 @@ pub(super) async fn connection(
                         )
                         .await;
                     }
-                    let plan =
-                        timeout(shared.connect, node.tcp(&shared, peer).prepare(destination))
-                            .await??;
+                    let plan = timeout(
+                        shared.connect,
+                        proxy_core::users::Session::route(
+                            Some(&session),
+                            node.tcp(&shared, peer).prepare(destination),
+                        ),
+                    )
+                    .await??;
                     vless::write_response(&mut stream).await?;
                     if request.flow.is_some() {
                         stream = vless::vision::wrap(stream, request.user, false, true)?;
@@ -540,7 +554,10 @@ pub(super) async fn connection(
                     }
                     let link = timeout(
                         shared.connect,
-                        node.router.udp(&node.name, peer, destination),
+                        proxy_core::users::Session::route(
+                            Some(&session),
+                            node.router.udp(&node.name, peer, destination),
+                        ),
                     )
                     .await??;
                     vless::write_response(&mut stream).await?;

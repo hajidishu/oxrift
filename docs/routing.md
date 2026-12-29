@@ -46,6 +46,8 @@ routing:
 | `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |
 | `sniffed_protocols` | [流量嗅探](sniff.md)识别的协议列表，支持 `http`、`tls`、`quic`。 |
 | `network` | 连接的网络类型。填 `tcp` 或 `udp`。 |
+| `users` | 本地认证用户名列表，例如 `[alice, bob]`。使用 `user_set` 下的键名，WireGuard 使用 Peer 键名。 |
+| `user_ids` | 面板用户的数字 ID 列表，例如 `[123, 456]`，只匹配当前面板实例的认证用户。 |
 | `inbounds` | 引用同一份代理配置的[入站名称](inbounds/README.md)。 |
 
 `domain_source: auto` 优先使用嗅探域名，缺失时使用原目标域名。握手带 ECH 扩展时优先保留原域名。`domain_source` 只控制当前层的域名条件，嵌套条件可以各自指定来源。拨号目标由 [`sniff.mode`](sniff.md#路由和实际目标) 控制。
@@ -132,3 +134,18 @@ routing:
 | `source_asn` | 来源自治系统编号列表，例如 `[4134]`。 |
 
 使用 ASN 时在本地 `routing` 下加 `asn_file: "./GeoLite2-ASN.mmdb"`，路径相对代理配置文件。数据库须含 `autonomous_system_number` 字段。未收录的地址不会命中。
+
+## 按认证用户分流
+
+```yaml
+routing:
+  default_outbound: direct
+  rules:
+    - match: { inbounds: [office], users: [alice, bob] }
+      outbound: proxy
+    # 面板下发的路由可以改用数字 ID
+    # - match: { user_ids: [123, 456] }
+    #   outbound: proxy
+```
+
+同一层不能同时填 `users` 和 `user_ids`。名称来自本地账号配置，区分大小写。多个入站有同名用户时，可用 `inbounds` 限定来源。匿名连接不会命中这两个条件。

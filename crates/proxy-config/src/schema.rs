@@ -635,6 +635,10 @@ pub enum DomainSource {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
+    #[serde(default)]
+    pub users: Vec<String>,
+    #[serde(default)]
+    pub user_ids: Vec<u64>,
     pub ip_version: Option<u8>,
     #[serde(default)]
     pub asn: Vec<u32>,

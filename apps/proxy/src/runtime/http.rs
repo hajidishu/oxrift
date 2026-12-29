@@ -161,9 +161,11 @@ async fn forward(
     let remote = match timeout(shared.connect, async {
         let tcp = node.tcp(shared, peer);
         if connect {
-            tcp.prepare(&destination).await
+            proxy_core::users::Session::route(account.as_ref(), tcp.prepare(&destination)).await
         } else {
-            tcp.http(&destination).await.map(TcpPlan::Connected)
+            proxy_core::users::Session::route(account.as_ref(), tcp.http(&destination))
+                .await
+                .map(TcpPlan::Connected)
         }
     })
     .await

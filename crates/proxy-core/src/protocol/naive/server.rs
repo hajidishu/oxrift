@@ -300,9 +300,12 @@ impl Server {
         } else {
             match timeout(
                 forward.connect,
-                router
-                    .tcp_ingress(&forward.inbound, peer, &forward.budget, forward.connect)
-                    .prepare(&destination),
+                Session::route(
+                    Some(&session),
+                    router
+                        .tcp_ingress(&forward.inbound, peer, &forward.budget, forward.connect)
+                        .prepare(&destination),
+                ),
             )
             .await
             {

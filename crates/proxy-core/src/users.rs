@@ -287,7 +287,22 @@ impl User {
     }
 }
 
+tokio::task_local! {static ROUTE_ACCOUNT:Option<(u64,bool)>;}
+pub(crate) fn route_account() -> Option<(u64, bool)> {
+    ROUTE_ACCOUNT.try_with(|account| *account).ok().flatten()
+}
+
 impl Session {
+    /// Bind only the authenticated identity while selecting a route, never a relay-wide global.
+    pub fn route<F: std::future::Future>(
+        session: Option<&Self>,
+        future: F,
+    ) -> impl std::future::Future<Output = F::Output> + use<F> {
+        ROUTE_ACCOUNT.scope(
+            session.map(|s| (s.user.spec.uid, s.reports.is_some())),
+            future,
+        )
+    }
     /// Keep revocation attached to a reconnectable channel without holding a device open.
     pub fn account(&self) -> Arc<User> {
         Arc::clone(&self.user)

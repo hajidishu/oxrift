@@ -94,7 +94,7 @@ impl Flows {
                         let mut stream = stream;
                         let mut remote = router
                             .tcp_ingress(&inbound, source, &budget, connect)
-                            .open(&address(target), &mut stream, None)
+                            .open(&address(target), &mut stream, account.as_deref())
                             .await?;
                         relay::relay(
                             &mut stream,
@@ -196,12 +196,15 @@ impl UdpFlow {
             .await;
         let mut remote = timeout(
             self.connect,
-            self.router.udp_tunnel(
-                &self.inbound,
-                self.source,
-                &destination,
-                found.as_ref(),
-                None,
+            crate::users::Session::route(
+                self.account.as_deref(),
+                self.router.udp_tunnel(
+                    &self.inbound,
+                    self.source,
+                    &destination,
+                    found.as_ref(),
+                    None,
+                ),
             ),
         )
         .await??;

@@ -136,7 +136,7 @@ pub(super) async fn serve(
             };
             let link = tokio::select! {
                 _ = shutdown.cancelled() => return,
-                link = timeout(duration, node.router.udp_tunnel(&node.name, peer, &destination, found.as_ref(), Some(association))) => link,
+                link = timeout(duration, proxy_core::users::Session::route(account.as_deref(),node.router.udp_tunnel(&node.name, peer, &destination, found.as_ref(), Some(association)))) => link,
             };
             if let Ok(Ok(link)) = link {
                 let _ = forward(server, peer, destination, link, receive, shutdown, account).await;

@@ -20,6 +20,7 @@ use crate::{
 };
 
 pub(super) struct CompiledRouting {
+    local_names: std::collections::BTreeMap<String, Vec<String>>,
     rules: Vec<Leaf>,
     default_outbound: Arc<str>,
     asn: Option<maxminddb::Reader<Vec<u8>>>,
@@ -134,6 +135,7 @@ impl CompiledRouting {
             "routing.sub_rules contains unreachable groups"
         );
         Ok(Self {
+            local_names: Default::default(),
             asn,
             geodata: rules
                 .iter()
@@ -145,6 +147,29 @@ impl CompiledRouting {
         })
     }
 
+    pub fn local_accounts(
+        &mut self,
+        inbounds: &std::collections::BTreeMap<String, proxy_config::Inbound>,
+        groups: &std::collections::BTreeMap<String, proxy_config::UserSet>,
+    ) {
+        if !self
+            .rules
+            .iter()
+            .any(|leaf| leaf.path.iter().any(|m| m.uses_users()))
+        {
+            return;
+        }
+        // Local listeners assign IDs in BTreeMap order, starting at one.
+        for (name, spec) in inbounds {
+            if let Some(group) = spec.user_set.as_ref().and_then(|key| groups.get(key)) {
+                self.local_names
+                    .insert(name.clone(), group.0.keys().cloned().collect());
+            } else if let Some(wg) = &spec.wireguard {
+                self.local_names
+                    .insert(name.clone(), wg.peers.keys().cloned().collect());
+            }
+        }
+    }
     pub async fn outbound(
         &self,
         inbound: &str,
@@ -157,6 +182,17 @@ impl CompiledRouting {
         let sets = self.rule_sets.as_ref().map(|sets| sets.snapshot());
         let mut request = Request::new(inbound, source, target.destination, network, true);
         request.asn = self.asn.as_ref();
+        match crate::users::route_account() {
+            Some((id, true)) => request.user_id = Some(id),
+            Some((id, false)) => {
+                request.user = self
+                    .local_names
+                    .get(inbound)
+                    .and_then(|names| names.get(id.checked_sub(1)? as usize))
+                    .map(String::as_str)
+            }
+            None => {}
+        }
         request.sniffed = target.sniffed;
         if let Host::Domain(name) = &target.original.host {
             request.original = Some(normalize_domain(name));
@@ -285,6 +321,8 @@ impl From<bool> for Match {
 }
 
 struct Request<'a> {
+    user: Option<&'a str>,
+    user_id: Option<u64>,
     asn: Option<&'a maxminddb::Reader<Vec<u8>>>,
     inbound: &'a str,
     source: SocketAddr,
@@ -311,6 +349,8 @@ impl<'a> Request<'a> {
             Host::Ip(ip) => Address::Known(*ip),
         };
         Self {
+            user: None,
+            user_id: None,
             asn: None,
             inbound,
             source,
@@ -385,6 +425,8 @@ pub(crate) fn normalize_domain(domain: &str) -> Cow<'_, str> {
 }
 
 struct Matcher {
+    users: Vec<String>,
+    user_ids: Vec<u64>,
     ip_version: Option<u8>,
     asn: Vec<u32>,
     source_asn: Vec<u32>,
@@ -411,6 +453,14 @@ impl Matcher {
         geodata: &GeoData,
         rule_sets: &RuleSets,
     ) -> Result<Self> {
+        ensure!(
+            selector.users.is_empty() || selector.user_ids.is_empty(),
+            "use users or user_ids separately"
+        );
+        ensure!(
+            selector.users.iter().all(|u| !u.trim().is_empty()),
+            "empty user name"
+        );
         rule_sets
             .validate_references(&selector.rule_set)
             .context("rule_set")?;
@@ -451,6 +501,8 @@ impl Matcher {
             "ip_version must be 4 or 6"
         );
         Ok(Self {
+            users: selector.users,
+            user_ids: selector.user_ids,
             ip_version: selector.ip_version,
             asn: selector.asn,
             source_asn: selector.source_asn,
@@ -506,6 +558,12 @@ impl Matcher {
             .collect()
     }
 
+    fn uses_users(&self) -> bool {
+        !self.users.is_empty()
+            || self.and.iter().chain(&self.or).any(Self::uses_users)
+            || self.not.as_deref().is_some_and(Self::uses_users)
+    }
+
     fn uses_asn(&self) -> bool {
         !self.asn.is_empty()
             || !self.source_asn.is_empty()
@@ -524,6 +582,8 @@ impl Matcher {
             .network
             .as_deref()
             .is_none_or(|network| network == request.network)
+            && optional_match(&self.users, |u| request.user == Some(u.as_str()))
+            && optional_match(&self.user_ids, |id| request.user_id == Some(*id))
             && optional_match(&self.inbounds, |name| name == request.inbound)
             && optional_match(&self.destination_ports, |range| {
                 range.contains(&request.port)

@@ -127,9 +127,16 @@ impl Carrier<'_> {
     ) -> Result<Attachment> {
         let (route, redirect) = timeout(
             self.shared.connect,
-            self.node
-                .router
-                .udp_selection(&self.node.name, self.peer, destination, None, found),
+            proxy_core::users::Session::route(
+                Some(self.user),
+                self.node.router.udp_selection(
+                    &self.node.name,
+                    self.peer,
+                    destination,
+                    None,
+                    found,
+                ),
+            ),
         )
         .await??;
         let key = Key {

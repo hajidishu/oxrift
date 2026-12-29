@@ -108,7 +108,11 @@ async fn forward(
     let tcp = router.tcp_ingress(inbound, peer, &shared.budget, shared.connect);
     let target = async {
         let destination = timeout(shared.handshake, mux::read_target(&mut stream)).await??;
-        timeout(shared.connect, tcp.prepare(&destination)).await?
+        timeout(
+            shared.connect,
+            proxy_core::users::Session::route(Some(account), tcp.prepare(&destination)),
+        )
+        .await?
     }
     .await;
     let plan = match target {

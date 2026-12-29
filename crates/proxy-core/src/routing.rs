@@ -370,6 +370,15 @@ impl Router {
         }
     }
 
+    pub fn local_accounts(
+        &mut self,
+        inbounds: &BTreeMap<String, proxy_config::Inbound>,
+        groups: &BTreeMap<String, proxy_config::UserSet>,
+    ) {
+        if let Some(routes) = &mut self.routes {
+            routes.local_accounts(inbounds, groups);
+        }
+    }
     pub fn needs_origin(&self) -> bool {
         self.needs_origin
     }

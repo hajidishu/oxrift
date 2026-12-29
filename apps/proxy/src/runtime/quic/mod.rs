@@ -303,7 +303,14 @@ async fn tcp(
         }
     };
     let destination = timeout(shared.handshake, request).await??;
-    let target = timeout(shared.connect, node.tcp(shared, peer).prepare(&destination)).await;
+    let target = timeout(
+        shared.connect,
+        proxy_core::users::Session::route(
+            Some(session),
+            node.tcp(shared, peer).prepare(&destination),
+        ),
+    )
+    .await;
     if matches!(wire, Wire::Hysteria2) {
         hysteria2::write_response(&mut send, matches!(target, Ok(Ok(_)))).await?;
     }

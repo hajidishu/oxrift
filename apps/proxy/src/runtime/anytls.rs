@@ -140,7 +140,14 @@ async fn forward(
             Some(target) if !node.router.inspect_udp(&node.name, target) => Some(
                 acknowledge(
                     acknowledgment,
-                    timeout(shared.connect, node.router.udp(&node.name, peer, target)).await,
+                    timeout(
+                        shared.connect,
+                        proxy_core::users::Session::route(
+                            Some(account),
+                            node.router.udp(&node.name, peer, target),
+                        ),
+                    )
+                    .await,
                 )
                 .await?,
             ),
@@ -162,7 +169,14 @@ async fn forward(
     }
     let plan = acknowledge(
         acknowledgment,
-        timeout(shared.connect, node.tcp(shared, peer).prepare(&destination)).await,
+        timeout(
+            shared.connect,
+            proxy_core::users::Session::route(
+                Some(account),
+                node.tcp(shared, peer).prepare(&destination),
+            ),
+        )
+        .await,
     )
     .await?;
     let mut target = node

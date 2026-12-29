@@ -195,12 +195,15 @@ pub async fn serve(
                     timeout,
                     proxy_core::network::outbound::received_on(
                         origin,
-                        router.udp_tunnel(
-                            &inbound,
-                            packet.peer,
-                            &packet.destination,
-                            found.as_ref(),
-                            None,
+                        proxy_core::users::Session::route(
+                            session.as_ref(),
+                            router.udp_tunnel(
+                                &inbound,
+                                packet.peer,
+                                &packet.destination,
+                                found.as_ref(),
+                                None,
+                            ),
                         ),
                     ),
                 )

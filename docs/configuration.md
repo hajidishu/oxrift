@@ -302,6 +302,8 @@ routing:
     #     domain_regexes: ['^service[0-9]+[.]example[.]org$']
     #     geosite: ["cn"]
     #     rule_set: [office]
+    #     users: [alice]  # 本地 user_set 中的账号名
+    #     # user_ids: [123]  # 面板用户 ID，与 users 二选一
     #     source_asn: [64501]  # 需要 asn_file
     # - match: { network: tcp }
     #   sub_rule: office_routes  # 引用上面的子规则组
@@ -341,7 +343,7 @@ routing:
 | --- | --- |
 | `routing` | `rules` 按顺序匹配，`resolve_destination` 控制目标解析，`default_outbound` 指定兜底。各匹配条件见[路由](routing.md)，`sniff` 的用法见[流量嗅探](sniff.md)。 |
 | `geodata` | `geosite` 和 `geoip` 选择本地文件或远程数据，`refresh_interval` 控制更新周期。见 [GeoSite 和 GeoIP](geodata.md)。 |
-| `rule_providers` | 具名的本地或远程域名规则集。`format` 填 `native_yaml`，自定义规则文件字段见[规则提供者](rule-providers.md)。 |
+| `rule_providers` | 具名的本地或远程规则集。`format` 填 `native_yaml`、`mrs` 或 `srs`，自定义规则文件字段见[规则提供者](rule-providers.md)。 |
 
 规划中的功能见[代理提供者](proxy-providers.md)和[出站组](outbound-groups.md)。
 

@@ -218,8 +218,11 @@ async fn receive_frames(
             let _permit = permit;
             let link = timeout(
                 shared.connect,
-                node.router
-                    .udp_tunnel(&node.name, peer, &destination, found.as_ref(), None),
+                proxy_core::users::Session::route(
+                    Some(&user),
+                    node.router
+                        .udp_tunnel(&node.name, peer, &destination, found.as_ref(), None),
+                ),
             )
             .await;
             if let Ok(Ok(link)) = link {

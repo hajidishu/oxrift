@@ -221,7 +221,7 @@ async fn associate(
                         } else {
                             let Ok(Ok(route)) = timeout(
                                 carrier.shared.connect,
-                                router.udp_route(&carrier.node.name, carrier.peer, target),
+                                proxy_core::users::Session::route(Some(&carrier.session),router.udp_route(&carrier.node.name, carrier.peer, target)),
                             ).await else { return Ok(true); };
                             Some(route)
                         };
@@ -351,8 +351,11 @@ async fn relay_proxy(
         None => {
             timeout(
                 shared.connect,
-                node.router
-                    .udp_tunnel(&node.name, peer, &target, found.as_ref(), None),
+                proxy_core::users::Session::route(
+                    Some(session),
+                    node.router
+                        .udp_tunnel(&node.name, peer, &target, found.as_ref(), None),
+                ),
             )
             .await??
         }
