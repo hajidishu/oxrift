@@ -331,7 +331,7 @@ routing:
 
 # rule_providers:
 #   office:  # “office”为可自定义的规则集名，供 DNS 和路由引用
-#     format: native_yaml
+#     format: native_yaml  # 也可填 mrs 或 srs，须与文件内容一致
 #     file: "./rules/office.yaml"
 #     # url: "https://rules.example.net/office.yaml"  # 远程方式替换 file
 #     # refresh_interval: "24h"  # 仅远程方式可填

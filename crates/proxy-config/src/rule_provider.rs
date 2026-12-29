@@ -17,10 +17,12 @@ pub enum RuleProvider {
     },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleProviderFormat {
     NativeYaml,
+    Mrs,
+    Srs,
 }
 
 #[derive(Deserialize)]

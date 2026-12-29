@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use proxy_config::{RuleProvider, RuleProviderFormat::NativeYaml};
+use proxy_config::{RuleProvider, RuleProviderFormat};
 use proxy_core::routing::rule_sets::{DomainRuleSet, MAX_RULE_FILE_BYTES, RuleSets};
 use reqwest::{
     Client, StatusCode, Url,
@@ -34,11 +34,8 @@ pub(super) async fn prepare(
             "invalid rule provider name"
         );
         match config {
-            RuleProvider::Local {
-                file,
-                format: NativeYaml,
-            } => {
-                let rules = read(base.join(file))
+            RuleProvider::Local { file, format } => {
+                let rules = read(base.join(file), format)
                     .await
                     .with_context(|| format!("rule_providers.{name}.file"))?
                     .context("rule file does not exist")?;
@@ -46,7 +43,7 @@ pub(super) async fn prepare(
             }
             RuleProvider::Remote {
                 url,
-                format: NativeYaml,
+                format,
                 refresh_interval,
             } => {
                 if client.is_none() {
@@ -56,6 +53,7 @@ pub(super) async fn prepare(
                 remotes.push(
                     Remote::start(
                         name.clone(),
+                        format,
                         directory,
                         &url,
                         refresh_interval.as_deref(),
@@ -73,6 +71,7 @@ pub(super) async fn prepare(
 
 pub(super) struct Remote {
     name: String,
+    format: RuleProviderFormat,
     cache: PathBuf,
     client: Client,
     url: Url,
@@ -84,6 +83,7 @@ pub(super) struct Remote {
 impl Remote {
     async fn start(
         name: String,
+        format: RuleProviderFormat,
         directory: &Path,
         url: &str,
         interval: Option<&str>,
@@ -107,9 +107,15 @@ impl Remote {
         key.update(name.as_bytes());
         key.update(&[0]);
         key.update(url.as_str().as_bytes());
-        let cache = directory.join(format!("{}.yaml", key.finalize().to_hex()));
+        let ext = match format {
+            RuleProviderFormat::NativeYaml => "yaml",
+            RuleProviderFormat::Mrs => "mrs",
+            RuleProviderFormat::Srs => "srs",
+        };
+        let cache = directory.join(format!("{}.{ext}", key.finalize().to_hex()));
         let mut remote = Self {
             name,
+            format,
             cache,
             client,
             url,
@@ -117,7 +123,7 @@ impl Remote {
             etag: None,
             from_cache: false,
         };
-        match read(remote.cache.clone()).await {
+        match read(remote.cache.clone(), format).await {
             Ok(Some(rules)) => {
                 sets.install(&remote.name, rules);
                 remote.from_cache = true;
@@ -194,8 +200,9 @@ impl Remote {
             bytes.extend_from_slice(&chunk);
         }
         let cache = self.cache.clone();
+        let format = self.format;
         let rules = tokio::task::spawn_blocking(move || {
-            let rules = DomainRuleSet::parse(&bytes)?;
+            let rules = DomainRuleSet::parse(&bytes, format)?;
             let parent = cache.parent().expect("rule cache has a directory");
             let mut candidate = NamedTempFile::new_in(parent)?;
             candidate.write_all(&bytes)?;
@@ -210,7 +217,7 @@ impl Remote {
     }
 }
 
-async fn read(path: PathBuf) -> Result<Option<DomainRuleSet>> {
+async fn read(path: PathBuf, format: RuleProviderFormat) -> Result<Option<DomainRuleSet>> {
     tokio::task::spawn_blocking(move || {
         let file = match File::open(&path) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -219,7 +226,7 @@ async fn read(path: PathBuf) -> Result<Option<DomainRuleSet>> {
         let mut bytes = Vec::new();
         file.take(MAX_RULE_FILE_BYTES as u64 + 1)
             .read_to_end(&mut bytes)?;
-        DomainRuleSet::parse(&bytes)
+        DomainRuleSet::parse(&bytes, format)
             .map(Some)
             .with_context(|| format!("parse {}", path.display()))
     })

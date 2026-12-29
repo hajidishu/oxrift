@@ -233,21 +233,21 @@ impl<'a> Choice<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum Address {
+pub(super) enum Address {
     Absent,
     Unknown,
     Known(IpAddr),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Match {
+pub(super) enum Match {
     No,
     NeedsAddress,
     Yes,
 }
 
 impl Match {
-    fn and(self, right: impl FnOnce() -> Self) -> Self {
+    pub(super) fn and(self, right: impl FnOnce() -> Self) -> Self {
         match self {
             Self::No => Self::No,
             Self::Yes => right(),
@@ -258,7 +258,7 @@ impl Match {
         }
     }
 
-    fn or(self, right: impl FnOnce() -> Self) -> Self {
+    pub(super) fn or(self, right: impl FnOnce() -> Self) -> Self {
         match self {
             Self::Yes => Self::Yes,
             Self::No => right(),
@@ -269,7 +269,7 @@ impl Match {
         }
     }
 
-    fn negate(self) -> Self {
+    pub(super) fn negate(self) -> Self {
         match self {
             Self::Yes => Self::No,
             Self::No => Self::Yes,
@@ -548,6 +548,15 @@ impl Matcher {
             return Match::No;
         }
         let mut result = request.match_address(&self.ip_cidrs, |range, ip| range.contains(ip));
+        if !self.rule_set.is_empty() {
+            result = result.and(|| {
+                let sets = request.rule_sets.expect("validated rule_set");
+                let domain = request.domain(self.domain_source);
+                self.rule_set.iter().fold(Match::No, |state, name| {
+                    state.or(|| sets.route(name, domain, request.address))
+                })
+            });
+        }
         result = result.and(|| {
             request.match_address(self.ip_version.as_slice(), |v, ip| {
                 (*v == 4) == ip.is_ipv4()
@@ -592,15 +601,9 @@ impl Matcher {
 
     fn matches_domain(&self, request: &Request<'_>) -> bool {
         let Some(domain) = request.domain(self.domain_source) else {
-            return self.domains.is_empty() && self.rule_set.is_empty();
+            return self.domains.is_empty();
         };
         self.domains.matches(domain)
-            && optional_match(&self.rule_set, |name| {
-                request
-                    .rule_sets
-                    .expect("validated rule provider")
-                    .matches(name, domain)
-            })
     }
 }
 

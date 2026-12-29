@@ -1,6 +1,6 @@
 # 规则提供者
 
-在代理配置文件的 `rule_providers` 中定义具名域名集合。DNS 规则用 `rule_set` 引用它，路由规则用 `match.rule_set` 引用同一个集合。
+在代理配置文件的 `rule_providers` 中定义具名规则集合。DNS 规则用 `rule_set` 引用它，路由规则用 `match.rule_set` 引用同一个集合。
 
 ```yaml
 rule_providers:
@@ -17,10 +17,35 @@ rule_providers:
 | --- | --- |
 | `file` | 本地文件路径，以声明它的代理配置文件为基准。每个提供者填写 `file` 或 `url`。 |
 | `url` | 远程 HTTPS 地址，也接受回环地址上的 HTTP。 |
-| `format` | 必填，填写 `native_yaml`。 |
+| `format` | 必填，填写 `native_yaml`、`mrs` 或 `srs`。 |
 | `refresh_interval` | URL 的刷新间隔，默认 `"1h"`，最短 `"1s"`。 |
 
-## 规则文件
+## 二进制规则集
+
+```yaml
+rule_providers:
+  cn_ip:  # “cn_ip”为自定义名称
+    file: "./cn.mrs"
+    format: mrs
+  google:  # “google”为自定义名称
+    file: "./geosite-google.srs"
+    format: srs
+routing:
+  default_outbound: proxy
+  rules:
+    - match: { rule_set: [google] }
+      outbound: proxy
+    - match: { rule_set: [cn_ip] }
+      resolve_destination: true
+      outbound: direct
+```
+
+- `mrs` 读取 Mihomo 的域名或 IP 地址集合。
+- `srs` 读取 sing-box 的域名、域名后缀、关键词、Rust 正则、目标 IP 范围及其逻辑组合。包含进程、端口、AdGuard 等未支持字段时整份加载失败。
+- 每个二进制文件最大 16 MiB，解压后最多 64 MiB。也可以把 `file` 换成 `url`。
+- 路由可以同时引用域名集和 IP 集，目标为域名时可按需解析。DNS 和 Fake-IP 排除只根据域名判断。
+
+## 原生规则文件
 
 ```yaml
 schema_version: 1

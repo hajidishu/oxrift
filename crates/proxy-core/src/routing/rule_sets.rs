@@ -1,3 +1,5 @@
+mod binary;
+use proxy_config::RuleProviderFormat;
 use std::{collections::BTreeMap, sync::Arc};
 
 use anyhow::{Context, Result, ensure};
@@ -9,20 +11,29 @@ use super::{
     matcher::{DomainMatcher, normalize_domain, wildcard_regex},
 };
 
-pub const MAX_RULE_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_RULE_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_COMBINED_RULES: usize = 64;
 
 pub struct DomainRuleSet {
+    binary: Option<binary::Rules>,
     domains: Domains,
     combined: Vec<DomainMatcher>,
 }
 
 impl DomainRuleSet {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
+    pub fn parse(bytes: &[u8], format: RuleProviderFormat) -> Result<Self> {
         ensure!(
             bytes.len() <= MAX_RULE_FILE_BYTES,
             "rule file exceeds size limit"
         );
+        if !matches!(format, RuleProviderFormat::NativeYaml) {
+            return Ok(Self {
+                binary: Some(binary::Rules::parse(bytes, format)?),
+                domains: Domains::compile(vec![], vec![], vec![], true)?,
+                combined: vec![],
+            });
+        }
+        ensure!(bytes.len() <= 2 * 1024 * 1024, "native_yaml exceeds 2 MiB");
         let file = DomainRuleFile::parse(bytes)?;
         let mut names = Vec::new();
         let mut keywords = Vec::new();
@@ -87,13 +98,16 @@ impl DomainRuleSet {
             }
         }
         Ok(Self {
+            binary: None,
             domains: Domains::compile(names, keywords, patterns, true)?,
             combined,
         })
     }
 
     fn contains(&self, domain: &str) -> bool {
-        self.domains.contains(domain) || self.combined.iter().any(|rule| rule.matches(domain))
+        self.binary.as_ref().is_some_and(|b| b.domain(domain))
+            || self.domains.contains(domain)
+            || self.combined.iter().any(|rule| rule.matches(domain))
     }
 }
 
@@ -131,6 +145,19 @@ impl RuleSets {
 }
 
 impl Snapshot {
+    pub(super) fn route(
+        &self,
+        name: &str,
+        domain: Option<&str>,
+        ip: super::matcher::Address,
+    ) -> super::matcher::Match {
+        let set = &self.0[name];
+        if let Some(binary) = &set.binary {
+            return binary.route(domain, ip);
+        }
+        domain.is_some_and(|d| set.contains(d)).into()
+    }
+
     pub(crate) fn matches(&self, name: &str, domain: &str) -> bool {
         self.0.get(name).is_some_and(|rules| rules.contains(domain))
     }

@@ -38,7 +38,7 @@ routing:
 | `domain_regexes` | Rust 正则表达式列表，默认忽略大小写。用 `^`、`$` 限定匹配范围。 |
 | `ip_cidrs` | 目标 IPv4 或 IPv6 地址及 CIDR 列表。可匹配请求提供的 IP，或开启解析后匹配 DNS 返回的 IP。 |
 | `source_ip_cidrs` | 连接到 Oxrift 的对端 IPv4 或 IPv6 地址及 CIDR 列表。 |
-| `rule_set` | [规则提供者](rule-providers.md)的名称列表，匹配目标域名。 |
+| `rule_set` | [规则提供者](rule-providers.md)的名称列表，匹配目标域名或 IP。 |
 | `geosite` | [GeoSite 分类](geodata.md)，匹配目标域名。 |
 | `geoip` | [GeoIP 分类](geodata.md)，按库中的分类匹配目标 IP，解析方式同 `ip_cidrs`。 |
 | `source_geoip` | [GeoIP 分类](geodata.md)，匹配连接到 Oxrift 的对端 IP。 |
