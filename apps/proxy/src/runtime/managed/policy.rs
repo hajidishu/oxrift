@@ -32,7 +32,11 @@ impl Geodata {
         cache: &Path,
         proxy: Option<reqwest::Proxy>,
     ) -> Result<(Arc<Router>, Option<Candidate>)> {
-        let settings = policy.as_mut().and_then(|policy| policy.geodata.take());
+        let settings = policy.as_mut().and_then(|policy| {
+            let mut settings = policy.geodata.take()?;
+            settings.retain_referenced(Some(&policy.routing), policy.dns.as_ref());
+            Some(settings)
+        });
         if settings == self.settings {
             return Ok((compile(policy, &self.data).await?, None));
         }
@@ -55,7 +59,7 @@ impl Geodata {
                     };
                     // A cached download may predate a category required by the new policy.
                     if !refresh
-                        .fetch_cached(missing.kind, &data)
+                        .fetch_cached(missing, &data)
                         .await
                         .context("refresh cached Geo data for assigned policy")?
                     {

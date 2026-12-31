@@ -364,6 +364,13 @@ routing:
 #   geoip:
 #     file: "./geoip.dat"  # 也可用 url 和可选的 sha256
 #   refresh_interval: "24h"
+#   # 多个域名库时，用下面的 geosite 替换上面的同名字段
+#   geosite:
+#     default:  # 默认来源，可直接引用 cn
+#       file: "./geosite.dat"
+#     extra:  # “extra”为自定义来源名，引用示例 extra:google
+#       url: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
+#       refresh_interval: "12h"
 
 # rule_providers:
 #   office:  # “office”为可自定义的规则集名，供 DNS 和路由引用
@@ -377,7 +384,7 @@ routing:
 | --- | --- |
 | `outbound_groups.<名称>` | 可选。见[出站组](outbound-groups.md)，支持手动选择、自动选优、故障转移或负载均衡。成员可引用同一配置内的出站或组。 |
 | `routing` | `rules` 按顺序匹配，`resolve_destination` 控制目标解析，`default_outbound` 指定兜底。各匹配条件见[路由](routing.md)，`sniff` 的用法见[流量嗅探](sniff.md)。 |
-| `geodata` | `geosite` 和 `geoip` 选择本地文件或远程数据，`refresh_interval` 控制更新周期。见 [GeoSite 和 GeoIP](geodata.md)。 |
+| `geodata` | `geosite` 和 `geoip` 分别支持多个本地或远程来源，`refresh_interval` 控制更新周期。见 [GeoSite 和 GeoIP](geodata.md)。 |
 | `rule_providers` | 具名的本地或远程规则集。`format` 填 `native_yaml`、`mrs` 或 `srs`，自定义规则文件字段见[规则提供者](rule-providers.md)。 |
 
 订阅由客户端解析，生成具名出站和出站组后交给内核加载。

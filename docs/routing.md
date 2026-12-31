@@ -41,8 +41,8 @@ routing:
 | `ip_cidrs` | 目标 IPv4 或 IPv6 地址及 CIDR 列表。可匹配请求提供的 IP，或开启解析后匹配 DNS 返回的 IP。 |
 | `source_ip_cidrs` | 连接到 Oxrift 的对端 IPv4 或 IPv6 地址及 CIDR 列表。 |
 | `rule_set` | [规则提供者](rule-providers.md)的名称列表，匹配目标域名或 IP。 |
-| `geosite` | [GeoSite 分类](geodata.md)，匹配目标域名。 |
-| `geoip` | [GeoIP 分类](geodata.md)，按库中的分类匹配目标 IP，解析方式同 `ip_cidrs`。 |
+| `geosite` | [GeoSite 分类](geodata.md)，匹配目标域名。多个库用 `来源名:分类名`，例如 `meta:cn`。 |
+| `geoip` | [GeoIP 分类](geodata.md)，按库中的分类匹配目标 IP，例如 `office:internal`，解析方式同 `ip_cidrs`。 |
 | `source_geoip` | [GeoIP 分类](geodata.md)，匹配连接到 Oxrift 的对端 IP。 |
 | `destination_ports` | 目标端口列表。支持单个端口和闭区间，例如 `[443, "5000-5010"]`。 |
 | `source_ports` | 对端连接使用的源端口，写法同 `destination_ports`。 |

@@ -124,7 +124,7 @@ dns:
       nameserver: os
 ```
 
-`geosite` 中填 [GeoSite 分类](geodata.md)，支持 `google@ads` 这类属性筛选。`rule_set` 中填 [规则提供者名称](rule-providers.md)，条件来自该配置实例加载的域名集合。每个列表只需命中一项，同一条规则的多个字段都要满足。域名字段的写法见[路由匹配条件](routing.md#匹配条件)。
+`geosite` 中填 [GeoSite 分类](geodata.md)，支持 `google@ads` 这类属性筛选。配置[多个数据库](geodata.md#多个数据库)时，DNS 规则和 Fake-IP 排除可写 `meta:google@ads`，应答过滤和备用解析的 `geoip` 可写 `office:internal`。`rule_set` 中填 [规则提供者名称](rule-providers.md)，条件来自该配置实例加载的域名集合。每个列表只需命中一项，同一条规则的多个字段都要满足。域名字段的写法见[路由匹配条件](routing.md#匹配条件)。
 
 ## 什么时候解析
 

@@ -27,7 +27,7 @@ pub use dns::{
     Dns, DnsCache, DnsFallbackFilter, DnsNameserver, DnsNameserverOptions, DnsRule, FakeIp,
     FakeIpExclude, NameserverSelection,
 };
-pub use geodata::{GeoData, GeoSource};
+pub use geodata::{GeoData, GeoSource, GeoSources, geo_selector};
 pub use http_upgrade::HttpUpgrade;
 pub use load::{
     load, load_proxy, parse_duration, parse_main, parse_proxy, validate_inbound_layers,

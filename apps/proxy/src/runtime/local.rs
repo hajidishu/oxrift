@@ -40,13 +40,16 @@ pub(super) async fn prepare(
         outbound_groups,
         user_sets,
         routing,
-        geodata,
+        mut geodata,
         rule_providers,
         mut dns,
     } = config;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let geo_cache = config_source::cache_directory(app_path, "geodata", "local", source);
     let rule_cache = config_source::cache_directory(app_path, "rule-providers", "local", source);
+    if let Some(settings) = &mut geodata {
+        settings.retain_referenced(routing.as_ref(), dns.as_ref());
+    }
     let (data, mut refresh) = geodata::prepare(geodata, base, &geo_cache, proxy.clone()).await?;
     let rules = rule_providers::prepare(rule_providers, base, &rule_cache, proxy).await?;
     let fake_ip = dns

@@ -64,7 +64,12 @@ fn ensure_native_policy(policy: NativeRouting) -> Result<RoutingPolicy> {
         "panel routing cannot read a local ASN database"
     );
     if let Some(geodata) = &policy.geodata {
-        for source in [&geodata.geosite, &geodata.geoip].into_iter().flatten() {
+        for source in geodata
+            .geosite
+            .entries
+            .values()
+            .chain(geodata.geoip.entries.values())
+        {
             ensure!(
                 matches!(source, GeoSource::Remote { .. }),
                 "oxrift_routing geodata requires URLs"

@@ -34,6 +34,7 @@ impl Kind {
 #[derive(Debug)]
 pub struct MissingCategory {
     pub kind: Kind,
+    pub source: String,
     code: String,
 }
 
@@ -41,8 +42,9 @@ impl fmt::Display for MissingCategory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}: unknown Geo category {}",
+            "{}: unknown Geo category {}:{}",
             self.kind.name(),
+            self.source,
             self.code
         )
     }
@@ -53,6 +55,7 @@ impl std::error::Error for MissingCategory {}
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Category {
     kind: Kind,
+    source: String,
     code: String,
     attributes: Vec<String>,
 }
@@ -89,17 +92,27 @@ impl Snapshot {
 
 #[derive(Default)]
 pub struct GeoData {
+    shorthand_site: bool,
+    shorthand_ip: bool,
     databases: Mutex<State>,
     current: ArcSwap<Snapshot>,
 }
 
 #[derive(Default)]
 struct State {
-    files: BTreeMap<Kind, Database>,
+    files: BTreeMap<(Kind, String), Database>,
     references: BTreeMap<Category, Weak<Category>>,
 }
 
 impl GeoData {
+    pub fn new(settings: &proxy_config::GeoData) -> Self {
+        Self {
+            shorthand_site: settings.geosite.shorthand,
+            shorthand_ip: settings.geoip.shorthand,
+            ..Self::default()
+        }
+    }
+
     pub fn configured(&self) -> bool {
         !self
             .databases
@@ -126,6 +139,29 @@ impl GeoData {
     }
 
     pub(super) fn resolve(&self, kind: Kind, selector: &str) -> Result<Arc<Category>> {
+        let mut state = self.databases.lock().expect("geodata lock poisoned");
+        // A single legacy file can contain literal colons in category names.
+        let shorthand = match kind {
+            Kind::Site => self.shorthand_site,
+            Kind::Ip => self.shorthand_ip,
+        };
+        let (source, selector) = if shorthand && selector.contains(':') {
+            let code = match kind {
+                Kind::Site => selector.split('@').next().unwrap_or_default(),
+                Kind::Ip => selector,
+            };
+            if state
+                .files
+                .get(&(kind, "default".into()))
+                .is_some_and(|file| file.has_category(&code.to_ascii_lowercase()))
+            {
+                ("default", selector)
+            } else {
+                proxy_config::geo_selector(selector)
+            }
+        } else {
+            proxy_config::geo_selector(selector)
+        };
         let (code, mut attributes) = match kind {
             Kind::Site => {
                 let mut parts = selector.split('@');
@@ -139,20 +175,21 @@ impl GeoData {
         attributes.dedup();
         ensure!(attributes.len() <= 64, "too many GeoSite attributes");
         let key = Category {
+            source: source.to_owned(),
             kind,
             code,
             attributes,
         };
-        let mut state = self.databases.lock().expect("geodata lock poisoned");
         if let Some(existing) = state.references.get(&key).and_then(Weak::upgrade) {
             return Ok(existing);
         }
         let file = state
             .files
-            .get_mut(&kind)
-            .with_context(|| format!("geodata.{} is required", kind.name()))?;
+            .get_mut(&(kind, source.to_owned()))
+            .with_context(|| format!("geodata.{}.{source} is required", kind.name()))?;
         if !file.has_category(&key.code) {
             return Err(MissingCategory {
+                source: key.source,
                 kind,
                 code: key.code,
             }
@@ -170,13 +207,14 @@ impl GeoData {
     pub fn install(
         &self,
         kind: Kind,
+        source: &str,
         mut database: Database,
         persist: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let mut state = self.databases.lock().expect("geodata lock poisoned");
         let mut next = self.live_matchers(&mut state);
         for (key, matcher) in &mut next {
-            if key.kind == kind {
+            if key.kind == kind && key.source == source {
                 *matcher = Arc::new(
                     load(&mut database, key)
                         .with_context(|| format!("refresh {} {}", kind.name(), key.code))?,
@@ -184,7 +222,7 @@ impl GeoData {
             }
         }
         persist()?;
-        state.files.insert(kind, database);
+        state.files.insert((kind, source.to_owned()), database);
         self.current.store(Arc::new(Snapshot(next)));
         Ok(())
     }

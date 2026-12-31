@@ -17,13 +17,20 @@ use super::{
 
 pub(super) struct Asset {
     pub kind: Kind,
+    pub source: String,
     pub path: PathBuf,
     url: Url,
     sha256: Option<[u8; 32]>,
 }
 
 impl Asset {
-    pub fn new(kind: Kind, directory: &Path, url: &str, sha256: Option<&str>) -> Result<Self> {
+    pub fn new(
+        kind: Kind,
+        source: String,
+        directory: &Path,
+        url: &str,
+        sha256: Option<&str>,
+    ) -> Result<Self> {
         let url = Url::parse(url).context("invalid Geo source URL")?;
         ensure!(
             config_source::supports_url(&url),
@@ -31,6 +38,11 @@ impl Asset {
         );
         let sha256 = sha256.map(parse_sha256).transpose()?;
         let mut key = blake3::Hasher::new();
+        // Preserve existing cache keys for the default source.
+        if source != "default" {
+            key.update(source.as_bytes());
+            key.update(&[0]);
+        }
         key.update(url.as_str().as_bytes());
         if let Some(hash) = sha256 {
             key.update(&[0]);
@@ -39,6 +51,7 @@ impl Asset {
         let path = directory.join(format!("{}-{}.cache", kind.name(), key.finalize().to_hex()));
         Ok(Self {
             kind,
+            source,
             path,
             url,
             sha256,
