@@ -24,7 +24,10 @@ use proxy_core::users::UserSpec;
 use uuid::Uuid;
 
 pub use v2node::V2Node;
-pub use xbnode::{MachineNodes, MachineStatus, Usage, Xboard, XboardEvent};
+pub use xbnode::{
+    MachineNodes, MachineStatus, NodeMetrics, NodeStatus, Usage, Xboard, XboardEvent,
+    XboardNodeOptions,
+};
 
 pub enum Update<T> {
     Unchanged,
@@ -159,4 +162,17 @@ pub trait Panel: Send + Sync {
     }
 
     fn online<'a>(&'a self, id: u64, data: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()>;
+
+    fn wants_node_status(&self) -> bool {
+        false
+    }
+
+    fn node_status<'a>(
+        &'a self,
+        _id: u64,
+        _status: &'a NodeStatus,
+        _metrics: &'a NodeMetrics,
+    ) -> PanelFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }

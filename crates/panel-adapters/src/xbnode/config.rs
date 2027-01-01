@@ -10,6 +10,112 @@ use crate::{
     node::{BaseConfig, NodeOptions, NodeSettings},
 };
 
+const KNOWN_FIELDS: &[&str] = &[
+    "protocol",
+    "listen_ip",
+    "server_port",
+    "network",
+    "networkSettings",
+    "network_settings",
+    "base_config",
+    "cipher",
+    "server_key",
+    "plugin",
+    "plugin_opts",
+    "tls",
+    "tls_settings",
+    "flow",
+    "decryption",
+    "multiplex",
+    "host",
+    "server_name",
+    "version",
+    "up_mbps",
+    "down_mbps",
+    "obfs",
+    "obfs-password",
+    "obfs_password",
+    "congestion_control",
+    "quic_congestion_control",
+    "zero_rtt_handshake",
+    "ignore_client_bandwidth",
+    "padding_scheme",
+    "transport",
+    "traffic_pattern",
+    "accept_proxy_protocol",
+    "acceptProxyProtocol",
+    "routes",
+    "custom_outbounds",
+    "custom_routes",
+    "custom_route_rules",
+    "cert_config",
+    "oxrift_routing",
+    "auth_timeout",
+    "heartbeat",
+    "node_id",
+    "user_hint_is_mandatory",
+    "mtu",
+    "auto_tls",
+    "domain",
+    "kernel_type",
+    "kernel_log_level",
+];
+
+/// Reject unknown or unsupported node configuration fields instead of silently
+/// ignoring them. Advanced Oxrift routing/DNS/Geo policy cannot be supplied by
+/// Xboard, so legacy Xboard fields and future unknown fields must fail loudly.
+pub(super) fn validate_node_fields(value: &Value) -> Result<()> {
+    let object = value
+        .as_object()
+        .context("Xboard node configuration must be an object")?;
+    for key in object.keys() {
+        ensure!(
+            KNOWN_FIELDS.contains(&key.as_str()),
+            "unsupported Xboard node config field {key:?}"
+        );
+    }
+    let reject = |field: &str, message: &str| -> Result<()> {
+        match object.get(field) {
+            None | Some(Value::Null) => Ok(()),
+            Some(Value::Bool(false)) => Ok(()),
+            Some(Value::String(text)) if text.is_empty() => Ok(()),
+            Some(_) => bail!("{message}"),
+        }
+    };
+    reject(
+        "auto_tls",
+        "Xboard auto_tls is not supported; configure cert_config instead",
+    )?;
+    reject(
+        "domain",
+        "Xboard deprecated domain field is not supported; configure cert_config instead",
+    )?;
+    if let Some(plugin_opts) = object.get("plugin_opts") {
+        ensure!(
+            plugin_opts.is_null()
+                || plugin_opts.as_str().is_some_and(str::is_empty)
+                || plugin_opts.as_array().is_some_and(Vec::is_empty)
+                || plugin_opts.as_object().is_some_and(|map| map.is_empty()),
+            "Xboard Shadowsocks plugin options are not supported"
+        );
+    }
+    if object
+        .get("kernel_type")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        bail!("Xboard kernel_type is not supported by Oxrift");
+    }
+    if object
+        .get("kernel_log_level")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        bail!("Xboard kernel_log_level is not supported by Oxrift");
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 pub(super) struct NodeResponse {
     #[serde(flatten)]
@@ -21,6 +127,12 @@ pub(super) struct NodeResponse {
     host: Option<String>,
     server_name: Option<String>,
     cert_config: Option<Certificate>,
+    #[serde(default)]
+    plugin_opts: Value,
+    auto_tls: Option<bool>,
+    domain: Option<String>,
+    kernel_type: Option<String>,
+    kernel_log_level: Option<String>,
     multiplex: Option<Multiplex>,
     #[serde(default)]
     accept_proxy_protocol: bool,
@@ -46,6 +158,9 @@ struct Certificate {
     #[serde(default)]
     dns_env: Value,
     email: Option<String>,
+    http_port: Option<u16>,
+    cert_file: Option<String>,
+    key_file: Option<String>,
     cert_content: Option<String>,
     key_content: Option<String>,
 }
@@ -67,6 +182,7 @@ struct Multiplex {
     #[serde(default)]
     padding: bool,
     max_streams: Option<usize>,
+    max_connections: Option<usize>,
     brutal: Option<Brutal>,
 }
 
@@ -78,6 +194,24 @@ struct Brutal {
 
 impl NodeResponse {
     pub(super) async fn decode(mut self, local: Option<&PanelCertificateFiles>) -> Result<Node> {
+        ensure!(
+            self.auto_tls != Some(true),
+            "Xboard auto_tls is not supported; configure cert_config instead"
+        );
+        ensure!(
+            self.domain.as_deref().is_none_or(str::is_empty),
+            "Xboard deprecated domain field is not supported; configure cert_config instead"
+        );
+        ensure!(
+            self.kernel_type.as_deref().is_none_or(|value| value.trim().is_empty()),
+            "Xboard kernel_type is not supported by Oxrift"
+        );
+        ensure!(
+            self.kernel_log_level
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty()),
+            "Xboard kernel_log_level is not supported by Oxrift"
+        );
         for (name, rules) in [
             ("routes", &self.routes),
             ("custom_routes", &self.custom_routes),
@@ -110,6 +244,13 @@ impl NodeResponse {
                 .as_deref()
                 .is_none_or(|name| matches!(name, "" | "none")),
             "Xboard Shadowsocks plugins are not supported"
+        );
+        ensure!(
+            self.plugin_opts.is_null()
+                || self.plugin_opts.as_str().is_some_and(str::is_empty)
+                || self.plugin_opts.as_array().is_some_and(Vec::is_empty)
+                || self.plugin_opts.as_object().is_some_and(|map| map.is_empty()),
+            "Xboard Shadowsocks plugin options are not supported"
         );
         match self.settings.protocol.as_str() {
             "hysteria" | "hysteria2" => {
@@ -156,6 +297,10 @@ impl NodeResponse {
             "Xboard ECH is not supported"
         );
         ensure!(
+            self.settings.tls_settings.get("ech") != Some(&Value::Bool(true)),
+            "Xboard ECH is not supported"
+        );
+        ensure!(
             !matches!(self.settings.network.as_deref(), Some("tcp" | "raw"))
                 || self
                     .settings
@@ -190,8 +335,15 @@ impl NodeResponse {
             .filter(|settings| settings.enabled)
             .map(Multiplex::decode)
             .transpose()?;
+        let mut base = self.base_config;
+        if base.pull_interval == 0 {
+            base.pull_interval = 60;
+        }
+        if base.push_interval == 0 {
+            base.push_interval = 60;
+        }
         self.settings.decode(NodeOptions {
-            base: self.base_config,
+            base,
             decryption,
             multiplex,
             routing: self.oxrift_routing,
@@ -282,6 +434,10 @@ impl NodeResponse {
                 })
             }
             mode @ ("http" | "dns") => {
+                ensure!(
+                    config.http_port.is_none_or(|port| port == 0),
+                    "Xboard per-node cert_config.http_port is not supported; configure acme.http_01 globally"
+                );
                 let domain = [
                     config.domain.as_deref(),
                     self.server_name.as_deref(),
@@ -303,6 +459,13 @@ impl NodeResponse {
                 )
             }
             "file" | "none" => {
+                if config.cert_file.as_deref().is_some_and(|path| !path.is_empty())
+                    || config.key_file.as_deref().is_some_and(|path| !path.is_empty())
+                {
+                    bail!(
+                        "Xboard cert_config file paths are not read for security; configure local tls_certificates instead"
+                    );
+                }
                 bail!(
                     "Xboard TLS cert mode {} requires a local tls_certificates entry",
                     config.mode()
@@ -319,6 +482,10 @@ impl Multiplex {
             !self.brutal.is_some_and(|settings| settings.enabled),
             "Xboard multiplex Brutal is not supported"
         );
+        ensure!(
+            self.max_connections.is_none(),
+            "Xboard multiplex.max_connections is not supported"
+        );
         let protocols = match self.protocol.as_deref() {
             None | Some("") => None,
             Some("h2mux") => Some(vec![MultiplexProtocol::H2mux]),
@@ -332,5 +499,388 @@ impl Multiplex {
             max_streams_per_connection: self.max_streams.filter(|&n| n > 0),
             require_padding: self.padding,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NodeProtocol, NodeSecurity, TlsIdentity};
+    use proxy_config::{Transport, VlessFlow};
+    use serde_json::json;
+
+    async fn decode(value: Value) -> Result<Node> {
+        validate_node_fields(&value)?;
+        let response: NodeResponse = serde_json::from_value(value)
+            .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
+        response.decode(None).await
+    }
+
+    async fn decode_error(value: Value) -> String {
+        match decode(value).await {
+            Ok(_) => panic!("expected configuration error"),
+            Err(error) => format!("{error:#}"),
+        }
+    }
+
+    fn base(protocol: &str, port: u16) -> Value {
+        json!({
+            "protocol": protocol,
+            "listen_ip": "0.0.0.0",
+            "server_port": port,
+            "network": null,
+            "networkSettings": null,
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        })
+    }
+
+    fn content_cert() -> Value {
+        json!({
+            "cert_mode": "content",
+            "cert_content": "CERT-PEM",
+            "key_content": "KEY-PEM"
+        })
+    }
+
+    #[tokio::test]
+    async fn decodes_vless_plain_tls_and_reality() {
+        let plain = base("vless", 443);
+        let node = decode(plain).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::Vless { decryption: None, flow: None }));
+        assert!(matches!(node.security, NodeSecurity::None));
+        assert!(matches!(node.transport, Transport::Raw));
+
+        let tls = json!({
+            "protocol": "vless",
+            "listen_ip": "0.0.0.0",
+            "server_port": 443,
+            "network": "ws",
+            "networkSettings": {"path": "/vless"},
+            "tls": 1,
+            "flow": "xtls-rprx-vision",
+            "tls_settings": {"server_name": "example.com", "allow_insecure": false, "ech": {"enabled": false}},
+            "cert_config": content_cert(),
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let node = decode(tls).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::Vless { decryption: None, flow: Some(VlessFlow::Vision) }));
+        assert!(matches!(node.security, NodeSecurity::Tls(TlsIdentity::Pem(_))));
+        assert!(matches!(node.transport, Transport::Ws { path, .. } if path == "/vless"));
+
+        let reality = json!({
+            "protocol": "vless",
+            "listen_ip": "0.0.0.0",
+            "server_port": 443,
+            "network": "tcp",
+            "networkSettings": {},
+            "tls": 2,
+            "flow": "",
+            "tls_settings": {
+                "server_name": "www.example.com",
+                "server_port": "443",
+                "private_key": "private-key-value",
+                "short_id": "abcd"
+            },
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let node = decode(reality).await.unwrap();
+        match node.security {
+            NodeSecurity::Reality { target, server_names, private_key, short_ids } => {
+                assert_eq!(target, "www.example.com:443");
+                assert_eq!(server_names, vec!["www.example.com"]);
+                assert_eq!(private_key, "private-key-value");
+                assert_eq!(short_ids, vec!["abcd"]);
+            }
+            _ => panic!("expected REALITY"),
+        }
+    }
+
+    #[tokio::test]
+    async fn decodes_vless_encryption_and_rejects_bad_profile() {
+        let config = json!({
+            "protocol": "vless",
+            "listen_ip": "0.0.0.0",
+            "server_port": 443,
+            "tls": 0,
+            "flow": "",
+            "decryption": "mlkem768x25519plus.native.0rtt.plain:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        // Validate that Oxrift's parser reports an explicit error or a profile.
+        match decode(config).await {
+            Ok(node) => assert!(matches!(node.protocol, NodeProtocol::Vless { decryption: Some(_), .. })),
+            Err(error) => assert!(format!("{error:#}").contains("VLESS decryption")),
+        }
+        let invalid = json!({
+            "protocol": "vless",
+            "listen_ip": "0.0.0.0",
+            "server_port": 443,
+            "tls": 0,
+            "flow": "",
+            "decryption": "unsupported",
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let error = decode_error(invalid).await;
+        assert!(error.contains("VLESS decryption"));
+    }
+
+    #[tokio::test]
+    async fn decodes_shadowsocks_aead_and_2022_and_rejects_unavailable_modes() {
+        let classic = json!({
+            "protocol": "shadowsocks",
+            "listen_ip": "0.0.0.0",
+            "server_port": 8388,
+            "cipher": "aes-256-gcm",
+            "plugin": "",
+            "plugin_opts": "",
+            "server_key": null,
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let node = decode(classic).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::ShadowsocksAead { ref cipher, .. } if cipher == "aes-256-gcm"));
+        assert!(matches!(node.security, NodeSecurity::None));
+
+        let modern = json!({
+            "protocol": "shadowsocks",
+            "listen_ip": "0.0.0.0",
+            "server_port": 8388,
+            "cipher": "2022-blake3-aes-128-gcm",
+            "plugin": "none",
+            "plugin_opts": null,
+            "server_key": "server-key-value",
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let node = decode(modern).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::Shadowsocks2022 { ref cipher, ref server_key, .. } if cipher == "2022-blake3-aes-128-gcm" && server_key == "server-key-value"));
+
+        let chacha = json!({
+            "protocol": "shadowsocks",
+            "listen_ip": "0.0.0.0",
+            "server_port": 8388,
+            "cipher": "2022-blake3-chacha20-poly1305",
+            "plugin": "",
+            "server_key": "server-key-value",
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        assert!(decode(chacha).await.is_err());
+
+        let mut plugin = base("shadowsocks", 8388);
+        plugin["cipher"] = json!("aes-128-gcm");
+        plugin["plugin"] = json!("v2ray-plugin");
+        assert!(decode_error(plugin).await.contains("plugin"));
+        let mut plugin_opts = base("shadowsocks", 8388);
+        plugin_opts["cipher"] = json!("aes-128-gcm");
+        plugin_opts["plugin_opts"] = json!("mode=websocket");
+        assert!(decode_error(plugin_opts).await.contains("plugin"));
+    }
+
+    #[tokio::test]
+    async fn decodes_hysteria2_obfs_password_and_requires_version_2() {
+        let mut config = base("hysteria", 443);
+        config["version"] = json!(2);
+        config["host"] = json!("example.com");
+        config["server_name"] = json!("example.com");
+        config["tls_settings"] = json!({"server_name": "example.com", "allow_insecure": false});
+        config["cert_config"] = content_cert();
+        config["up_mbps"] = json!(100);
+        config["down_mbps"] = json!(200);
+        config["obfs"] = json!("salamander");
+        config["obfs-password"] = json!("salamander-secret");
+        let node = decode(config.clone()).await.unwrap();
+        assert!(matches!(
+            node.protocol,
+            NodeProtocol::Hysteria2 { obfs: Some(ref pass), send, receive, .. }
+                if pass == "salamander-secret" && send > 0 && receive > 0
+        ));
+        assert!(matches!(node.security, NodeSecurity::Tls(TlsIdentity::Pem(_))));
+
+        // The underscore spelling used by Oxrift remains accepted.
+        config.as_object_mut().unwrap().remove("obfs-password");
+        config["obfs_password"] = json!("salamander-secret");
+        assert!(decode(config.clone()).await.is_ok());
+
+        config["version"] = json!(1);
+        assert!(decode(config).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn decodes_anytls_without_tls_scalar_and_padding_scheme() {
+        let config = json!({
+            "protocol": "anytls",
+            "listen_ip": "0.0.0.0",
+            "server_port": 443,
+            "server_name": "example.com",
+            "tls_settings": {"server_name": "example.com"},
+            "cert_config": content_cert(),
+            "padding_scheme": ["stop=8", "1=500-1000"],
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let node = decode(config).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::Anytls { padding_scheme: Some(ref scheme) } if scheme == "stop=8\n1=500-1000"));
+        assert!(matches!(node.security, NodeSecurity::Tls(TlsIdentity::Pem(_))));
+
+        let mut missing = base("anytls", 443);
+        missing["server_name"] = json!("example.com");
+        missing["tls_settings"] = json!({"server_name": "example.com"});
+        let error = decode_error(missing).await;
+        assert!(error.contains("cert_config"));
+    }
+
+    #[tokio::test]
+    async fn decodes_tuic_and_mieru() {
+        let tuic = json!({
+            "protocol": "tuic",
+            "listen_ip": "0.0.0.0",
+            "server_port": 443,
+            "version": 5,
+            "server_name": "example.com",
+            "congestion_control": "bbr",
+            "tls_settings": {"server_name": "example.com"},
+            "auth_timeout": "3s",
+            "zero_rtt_handshake": false,
+            "heartbeat": "3s",
+            "cert_config": content_cert(),
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let node = decode(tuic).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::Tuic(_)));
+        assert!(matches!(node.security, NodeSecurity::Tls(_)));
+
+        let mieru = json!({
+            "protocol": "mieru",
+            "listen_ip": "0.0.0.0",
+            "server_port": 8964,
+            "transport": "UDP",
+            "traffic_pattern": "",
+            "base_config": {"pull_interval": 60, "push_interval": 60}
+        });
+        let node = decode(mieru).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::Mieru(settings) if settings.network == proxy_config::MieruNetwork::Udp));
+
+        let mut patterned = base("mieru", 8964);
+        patterned["transport"] = json!("TCP");
+        patterned["traffic_pattern"] = json!("fixed=1");
+        assert!(decode(patterned).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn certificate_modes_and_interval_fallback() {
+        let mut self_signed = base("vless", 443);
+        self_signed["tls"] = json!(1);
+        self_signed["tls_settings"] = json!({"server_name": "example.com"});
+        self_signed["cert_config"] = json!({"cert_mode": "self", "domain": "example.com"});
+        self_signed["base_config"] = json!({"pull_interval": 0, "push_interval": 0});
+        let node = decode(self_signed).await.unwrap();
+        assert!(matches!(node.security, NodeSecurity::Tls(TlsIdentity::SelfSigned { ref server_names }) if server_names.contains(&"example.com".to_string())));
+        assert_eq!(node.pull_interval, std::time::Duration::from_secs(60));
+        assert_eq!(node.push_interval, std::time::Duration::from_secs(60));
+
+        let mut file_mode = base("vless", 443);
+        file_mode["tls"] = json!(1);
+        file_mode["tls_settings"] = json!({"server_name": "example.com"});
+        file_mode["cert_config"] = json!({"cert_mode": "file", "cert_file": "/etc/ssl/cert.pem", "key_file": "/etc/ssl/key.pem"});
+        let error = decode_error(file_mode).await;
+        assert!(error.contains("cert_config"));
+
+        let mut acme = base("vless", 443);
+        acme["tls"] = json!(1);
+        acme["tls_settings"] = json!({"server_name": "example.com"});
+        acme["cert_config"] = json!({"cert_mode": "http", "domain": "example.com", "http_port": 8080});
+        assert!(decode(acme).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn multiplex_decoding_and_unsupported_variants() {
+        let mut config = base("vless", 443);
+        config["tls"] = json!(0);
+        config["multiplex"] = json!({"enabled": true, "protocol": "yamux", "padding": true, "max_connections": null, "brutal": {"enabled": false}});
+        let node = decode(config.clone()).await.unwrap();
+        assert!(node.multiplex.is_some());
+        config["multiplex"] = json!({"enabled": true, "protocol": "yamux", "brutal": {"enabled": true}});
+        assert!(decode(config.clone()).await.is_err());
+        config["multiplex"] = json!({"enabled": true, "protocol": "yamux", "max_connections": 4});
+        assert!(decode(config.clone()).await.is_err());
+        config["multiplex"] = json!({"enabled": true, "protocol": "unknown"});
+        assert!(decode(config).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_unsupported_routing_ech_proxy_and_unknown_fields() {
+        let cases: Vec<(Value, &str)> = vec![
+            ({
+                let mut c = base("vless", 443);
+                c["routes"] = json!([{"id": 1}]);
+                c
+            }, "routes"),
+            ({
+                let mut c = base("vless", 443);
+                c["custom_outbounds"] = json!([{"tag": "x"}]);
+                c
+            }, "custom_outbounds"),
+            ({
+                let mut c = base("vless", 443);
+                c["custom_routes"] = json!([{"domain": ["example.com"]}]);
+                c
+            }, "custom_routes"),
+            ({
+                let mut c = base("vless", 443);
+                c["custom_route_rules"] = json!([{"name": "rule"}]);
+                c
+            }, "custom_route_rules"),
+            ({
+                let mut c = base("vless", 443);
+                c["tls"] = json!(1);
+                c["tls_settings"] = json!({"server_name": "example.com", "ech": {"enabled": true}});
+                c["cert_config"] = content_cert();
+                c
+            }, "ECH"),
+            ({
+                let mut c = base("vless", 443);
+                c["tls"] = json!(1);
+                c["tls_settings"] = json!({"server_name": "example.com"});
+                c["cert_config"] = content_cert();
+                c["accept_proxy_protocol"] = json!(true);
+                c
+            }, "PROXY protocol"),
+            ({
+                let mut c = base("vless", 443);
+                c["tls"] = json!(1);
+                c["tls_settings"] = json!({"server_name": "example.com"});
+                c["cert_config"] = content_cert();
+                c["network"] = json!("tcp");
+                c["networkSettings"] = json!({"acceptProxyProtocol": true});
+                c
+            }, "PROXY protocol"),
+            ({
+                let mut c = base("vless", 443);
+                c["auto_tls"] = json!(true);
+                c
+            }, "auto_tls"),
+            ({
+                let mut c = base("vless", 443);
+                c["domain"] = json!("example.com");
+                c
+            }, "domain"),
+            ({
+                let mut c = base("vless", 443);
+                c["kernel_type"] = json!("xray");
+                c
+            }, "kernel_type"),
+            ({
+                let mut c = base("vless", 443);
+                c["network"] = json!("tcp");
+                c["networkSettings"] = json!({"header": {"type": "http"}});
+                c
+            }, "header"),
+            ({
+                let mut c = base("vless", 443);
+                c["custom_policy"] = json!({"dns": []});
+                c
+            }, "unsupported Xboard node config field"),
+        ];
+        for (config, needle) in cases {
+            let text = decode_error(config).await;
+            assert!(text.contains(needle), "expected {needle:?} in {text:?}");
+        }
     }
 }

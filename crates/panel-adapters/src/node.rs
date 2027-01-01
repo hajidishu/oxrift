@@ -40,6 +40,7 @@ pub(crate) struct NodeSettings {
     down_mbps: Option<PanelBandwidth>,
     ignore_client_bandwidth: Option<bool>,
     obfs: Option<String>,
+    #[serde(alias = "obfs-password")]
     obfs_password: Option<String>,
     congestion_control: Option<String>,
     quic_congestion_control: Option<String>,

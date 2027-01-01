@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{StatusCode, Url, Version, header};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::time::timeout;
 use tokio_tungstenite::{
     WebSocketStream,
@@ -30,6 +31,8 @@ pub enum XboardEvent {
 #[derive(Deserialize)]
 struct Handshake {
     websocket: WebSocket,
+    #[serde(default)]
+    settings: Value,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +70,7 @@ impl Xboard {
             response.status()
         );
         let handshake: Handshake = decode(response).await?;
+        let _ = self.apply_handshake_settings(&handshake.settings)?;
         let Some(url) = handshake
             .websocket
             .ws_url
@@ -140,7 +144,7 @@ impl Xboard {
                     if !authorized {
                         ensure!(
                             frame.event == "auth.success"
-                                && frame.data.machine_id == Some(self.machine_id),
+                                && frame.data.machine_id == self.machine_id(),
                             "Xboard WebSocket did not authenticate this machine"
                         );
                         authorized = true;
@@ -173,6 +177,164 @@ impl Xboard {
         }
         ensure!(authorized, "Xboard WebSocket closed before authentication");
         Ok(true)
+    }
+
+    /// Xboard node-mode WebSocket: authenticate with the global server token
+    /// and this node's ID, then use sync events as wake-up signals for REST
+    /// synchronization. The connection is optional; the caller falls back to
+    /// polling whenever this returns `Ok(false)` or an error.
+    pub async fn watch_node(
+        &self,
+        node_id: u64,
+        mut notify: impl FnMut(XboardEvent) + Send,
+    ) -> Result<bool> {
+        ensure!(
+            self.is_node(),
+            "Xboard node WebSocket requires node mode"
+        );
+        let response = self
+            .client
+            .post(self.base.join(HANDSHAKE)?)
+            .header(header::ACCEPT, "application/json")
+            .json(&self.auth(Some(node_id)))
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        ensure!(
+            response.status() == StatusCode::OK,
+            "Xboard handshake HTTP {}",
+            response.status()
+        );
+        let handshake: Handshake = decode(response).await?;
+        if self.apply_handshake_settings(&handshake.settings)? {
+            notify(XboardEvent::Ready);
+        }
+        let Some(url) = handshake
+            .websocket
+            .ws_url
+            .filter(|_| handshake.websocket.enabled)
+        else {
+            return Ok(false);
+        };
+        let url = self.websocket_url(&url)?;
+        let key = generate_key();
+        let expected = derive_accept_key(key.as_bytes());
+        let response = timeout(
+            HANDSHAKE_TIMEOUT,
+            self.client
+                .get(url)
+                .version(Version::HTTP_11)
+                .query(&self.auth(Some(node_id)))
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "websocket")
+                .header("Sec-WebSocket-Key", key)
+                .header("Sec-WebSocket-Version", "13")
+                .send(),
+        )
+        .await
+        .context("Xboard WebSocket upgrade timed out")?
+        .map_err(reqwest::Error::without_url)?;
+        ensure!(
+            response.status() == StatusCode::SWITCHING_PROTOCOLS,
+            "Xboard WebSocket upgrade HTTP {}",
+            response.status()
+        );
+        let headers = response.headers();
+        ensure!(
+            headers
+                .get("Sec-WebSocket-Accept")
+                .and_then(|value| value.to_str().ok())
+                == Some(&expected)
+                && headers
+                    .get(header::UPGRADE)
+                    .and_then(|value| value.to_str().ok())
+                    .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
+                && headers
+                    .get_all(header::CONNECTION)
+                    .iter()
+                    .filter_map(|value| value.to_str().ok())
+                    .flat_map(|value| value.split(','))
+                    .any(|value| value.trim().eq_ignore_ascii_case("upgrade")),
+            "Xboard returned an invalid WebSocket upgrade"
+        );
+        let io = timeout(HANDSHAKE_TIMEOUT, response.upgrade())
+            .await
+            .context("Xboard WebSocket upgrade timed out")?
+            .map_err(reqwest::Error::without_url)?;
+        let config = WebSocketConfig::default().max_message_size(Some(16 * 1024 * 1024));
+        let mut stream = WebSocketStream::from_raw_socket(io, Role::Client, Some(config)).await;
+        let mut authorized = false;
+        while let Some(message) = timeout(
+            if authorized {
+                IDLE_TIMEOUT
+            } else {
+                HANDSHAKE_TIMEOUT
+            },
+            stream.next(),
+        )
+        .await
+        .context("Xboard WebSocket peer timed out")?
+        {
+            match message.context("read Xboard WebSocket frame")? {
+                Message::Text(text) => {
+                    let frame: Frame<'_> = serde_json::from_str(&text)
+                        .map_err(|_| anyhow::anyhow!("invalid Xboard WebSocket event"))?;
+                    if !authorized {
+                        ensure!(
+                            frame.event == "auth.success"
+                                && frame
+                                    .data
+                                    .node_id
+                                    .is_none_or(|id| id == node_id),
+                            "Xboard WebSocket did not authenticate this node"
+                        );
+                        authorized = true;
+                        notify(XboardEvent::Ready);
+                        continue;
+                    }
+                    match frame.event {
+                        "ping" => timeout(
+                            HANDSHAKE_TIMEOUT,
+                            stream.send(Message::Text(r#"{"event":"pong"}"#.into())),
+                        )
+                        .await
+                        .context("Xboard WebSocket pong timed out")??,
+                        "sync.config" | "sync.users" | "sync.user.delta" | "sync.nodes"
+                        | "sync.devices" => notify(XboardEvent::Node(node_id)),
+                        "error" => bail!("Xboard WebSocket reported an error"),
+                        _ => {}
+                    }
+                }
+                Message::Ping(_) => timeout(HANDSHAKE_TIMEOUT, stream.flush())
+                    .await
+                    .context("Xboard WebSocket pong timed out")??,
+                Message::Close(_) => break,
+                _ => {}
+            }
+        }
+        ensure!(authorized, "Xboard WebSocket closed before authentication");
+        Ok(true)
+    }
+
+    fn apply_handshake_settings(&self, settings: &Value) -> Result<bool> {
+        if settings.is_null() || settings.as_array().is_some_and(Vec::is_empty) {
+            return Ok(false);
+        }
+        let object = settings
+            .as_object()
+            .context("invalid Xboard handshake settings")?;
+        let interval = |name: &str| -> Result<Option<u64>> {
+            match object.get(name) {
+                None | Some(Value::Null) => Ok(None),
+                Some(value) => value
+                    .as_u64()
+                    .map(Some)
+                    .ok_or_else(|| anyhow::anyhow!("invalid Xboard handshake {name}")),
+            }
+        };
+        let pull = interval("pull_interval")?;
+        let push = interval("push_interval")?;
+        Ok(self.set_handshake_intervals(pull, push))
     }
 
     fn websocket_url(&self, url: &str) -> Result<Url> {

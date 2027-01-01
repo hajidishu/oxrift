@@ -4,15 +4,21 @@ mod websocket;
 pub use websocket::XboardEvent;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
-    time::Duration,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use proxy_config::PanelCertificateFiles;
+use proxy_core::users::DeviceCounts;
 use reqwest::{Client, Method, Proxy, StatusCode, Url, header};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use tokio::sync::Semaphore;
 
 use crate::{
@@ -27,14 +33,63 @@ const MACHINE_STATUS: &str = "api/v2/server/machine/status";
 const CONFIG: &str = "api/v2/server/config";
 const USERS: &str = "api/v2/server/user";
 const REPORT: &str = "api/v2/server/report";
+const ALIVELIST: &str = "api/v1/server/UniProxy/alivelist";
+
+#[derive(Clone, Copy, Debug)]
+pub struct XboardNodeOptions {
+    /// Try the Xboard node-mode WebSocket and fall back to polling.
+    pub websocket: bool,
+    /// Report node CPU, memory, disk and runtime metrics with the node token.
+    pub metrics: bool,
+    /// Pull global device counts from `/api/v1/server/UniProxy/alivelist`.
+    pub device_sync: bool,
+}
+
+impl Default for XboardNodeOptions {
+    fn default() -> Self {
+        Self {
+            websocket: true,
+            metrics: true,
+            device_sync: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum XboardAuth {
+    Machine(u64),
+    Node,
+}
+
+impl XboardAuth {
+    fn is_node(self) -> bool {
+        matches!(self, Self::Node)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct HandshakeIntervals {
+    pull: Option<u64>,
+    push: Option<u64>,
+}
+
+struct DeviceCache {
+    failed: Option<Instant>,
+    last: Option<(Instant, Arc<DeviceCounts>)>,
+}
 
 pub struct Xboard {
     base: Url,
-    machine_id: u64,
+    auth: XboardAuth,
     token: String,
     certificates: BTreeMap<String, PanelCertificateFiles>,
     client: Client,
     pulls: Semaphore,
+    options: XboardNodeOptions,
+    handshake: Mutex<HandshakeIntervals>,
+    handshake_epoch: AtomicU64,
+    applied_epochs: Mutex<HashMap<u64, u64>>,
+    devices: tokio::sync::Mutex<HashMap<u64, DeviceCache>>,
 }
 
 pub enum MachineNodes {
@@ -57,6 +112,11 @@ struct MachineNode {
     id: u64,
 }
 
+#[derive(Deserialize)]
+struct AliveList {
+    alive: HashMap<u64, usize>,
+}
+
 #[derive(Clone, Copy, Serialize)]
 pub struct MachineStatus {
     pub cpu: f64,
@@ -67,15 +127,32 @@ pub struct MachineStatus {
     pub disk: Option<Usage>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, Serialize, Default)]
 pub struct Usage {
     pub total: u64,
     pub used: u64,
 }
 
+#[derive(Clone, Copy, Serialize, Default)]
+pub struct NodeStatus {
+    pub cpu: f64,
+    pub mem: Usage,
+    pub swap: Usage,
+    pub disk: Usage,
+}
+
+#[derive(Clone, Serialize, Default)]
+pub struct NodeMetrics {
+    pub uptime: u64,
+    pub active_users: u64,
+    pub total_users: u64,
+    pub kernel_status: bool,
+}
+
 #[derive(Serialize)]
 struct Auth<'a> {
-    machine_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    machine_id: Option<u64>,
     token: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     node_id: Option<u64>,
@@ -100,6 +177,12 @@ struct Online<'a> {
     online: BTreeMap<u64, usize>,
 }
 
+#[derive(Serialize)]
+struct StatusReport<'a> {
+    status: &'a NodeStatus,
+    metrics: &'a NodeMetrics,
+}
+
 #[derive(Deserialize)]
 struct Acknowledgement {
     data: bool,
@@ -112,6 +195,42 @@ impl Xboard {
         token: String,
         certificates: BTreeMap<String, PanelCertificateFiles>,
         proxy: Option<Proxy>,
+    ) -> Result<Self> {
+        ensure!(machine_id > 0, "Xboard machine ID must be positive");
+        Self::build(
+            url,
+            XboardAuth::Machine(machine_id),
+            token,
+            certificates,
+            proxy,
+            XboardNodeOptions::default(),
+        )
+    }
+
+    pub fn node(
+        url: &str,
+        token: String,
+        certificates: BTreeMap<String, PanelCertificateFiles>,
+        proxy: Option<Proxy>,
+        options: XboardNodeOptions,
+    ) -> Result<Self> {
+        Self::build(
+            url,
+            XboardAuth::Node,
+            token,
+            certificates,
+            proxy,
+            options,
+        )
+    }
+
+    fn build(
+        url: &str,
+        auth: XboardAuth,
+        token: String,
+        certificates: BTreeMap<String, PanelCertificateFiles>,
+        proxy: Option<Proxy>,
+        options: XboardNodeOptions,
     ) -> Result<Self> {
         let base =
             Url::parse(&format!("{}/", url.trim_end_matches('/'))).context("invalid Xboard URL")?;
@@ -126,8 +245,7 @@ impl Xboard {
                 && base.fragment().is_none(),
             "Xboard URL contains authentication or extra components"
         );
-        ensure!(machine_id > 0, "Xboard machine ID must be positive");
-        ensure!(!token.is_empty(), "Xboard machine token is empty");
+        ensure!(!token.is_empty(), "Xboard token is empty");
         let mut builder = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -137,11 +255,16 @@ impl Xboard {
         }
         Ok(Self {
             base,
-            machine_id,
+            auth,
             token,
             certificates,
             client: builder.build()?,
             pulls: Semaphore::new(16),
+            options,
+            handshake: Mutex::new(HandshakeIntervals::default()),
+            handshake_epoch: AtomicU64::new(0),
+            applied_epochs: Mutex::new(HashMap::new()),
+            devices: tokio::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -151,13 +274,76 @@ impl Xboard {
 
     fn auth(&self, node_id: Option<u64>) -> Auth<'_> {
         Auth {
-            machine_id: self.machine_id,
+            machine_id: match self.auth {
+                XboardAuth::Machine(id) => Some(id),
+                XboardAuth::Node => None,
+            },
             token: &self.token,
             node_id,
         }
     }
 
+    pub(super) fn set_handshake_intervals(&self, pull: Option<u64>, push: Option<u64>) -> bool {
+        let pull = pull.filter(|value| *value > 0);
+        let push = push.filter(|value| *value > 0);
+        if pull.is_none() && push.is_none() {
+            return false;
+        }
+        let mut state = self
+            .handshake
+            .lock()
+            .expect("Xboard handshake settings lock poisoned");
+        let next = HandshakeIntervals {
+            pull: pull.or(state.pull),
+            push: push.or(state.push),
+        };
+        if state.pull != next.pull || state.push != next.push {
+            *state = next;
+            self.handshake_epoch.fetch_add(1, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    fn handshake_intervals(&self) -> HandshakeIntervals {
+        *self
+            .handshake
+            .lock()
+            .expect("Xboard handshake settings lock poisoned")
+    }
+
+    fn take_handshake_change(&self, node_id: u64) -> bool {
+        if self.handshake_epoch.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        let epoch = self.handshake_epoch.load(Ordering::Acquire);
+        let mut applied = self
+            .applied_epochs
+            .lock()
+            .expect("Xboard handshake epoch lock poisoned");
+        if applied.get(&node_id).copied() == Some(epoch) {
+            return false;
+        }
+        applied.insert(node_id, epoch);
+        true
+    }
+
+    pub(super) fn is_node(&self) -> bool {
+        self.auth.is_node()
+    }
+
+    pub(super) fn machine_id(&self) -> Option<u64> {
+        match self.auth {
+            XboardAuth::Machine(id) => Some(id),
+            XboardAuth::Node => None,
+        }
+    }
+
     pub async fn discover(&self) -> Result<MachineNodes> {
+        ensure!(
+            matches!(self.auth, XboardAuth::Machine(_)),
+            "Xboard machine discovery requires machine mode"
+        );
         let response = self
             .client
             .post(self.base.join(MACHINE_NODES)?)
@@ -204,9 +390,69 @@ impl Xboard {
     }
 
     pub async fn machine_status(&self, status: MachineStatus) -> Result<()> {
+        ensure!(
+            matches!(self.auth, XboardAuth::Machine(_)),
+            "Xboard machine status requires machine mode"
+        );
         self.post(None, MACHINE_STATUS, status)
             .await
             .map_err(report_error)
+    }
+
+    pub async fn node_status(
+        &self,
+        node_id: u64,
+        status: &NodeStatus,
+        metrics: &NodeMetrics,
+    ) -> Result<()> {
+        ensure!(
+            self.auth.is_node(),
+            "Xboard node status report requires node mode"
+        );
+        self.post(
+            Some(node_id),
+            REPORT,
+            StatusReport { status, metrics },
+        )
+        .await
+        .map_err(report_error)
+    }
+
+    pub(super) async fn refresh_devices(
+        &self,
+        id: u64,
+        interval: Duration,
+    ) -> Result<Arc<DeviceCounts>> {
+        let mut cache = self.devices.lock().await;
+        let entry = cache.entry(id).or_insert_with(|| DeviceCache {
+            failed: None,
+            last: None,
+        });
+        if let Some((at, counts)) = &entry.last
+            && at.elapsed() < interval
+        {
+            return Ok(counts.clone());
+        }
+        if entry
+            .failed
+            .is_some_and(|at| at.elapsed() < interval.min(Duration::from_secs(10)))
+        {
+            bail!("device list refresh temporarily unavailable");
+        }
+        let result = self.get::<AliveList>(id, ALIVELIST, None).await;
+        let value = match result {
+            Ok(Update::Changed { value, .. }) => value,
+            Ok(Update::Unchanged) => bail!("unexpected unchanged device list"),
+            Err(error) => {
+                entry.failed = Some(Instant::now());
+                return Err(error);
+            }
+        };
+        entry.failed = None;
+        let lifetime = interval.saturating_mul(3).max(Duration::from_secs(120));
+        let counts = Arc::new(DeviceCounts::new(value.alive, lifetime));
+        entry.last = Some((Instant::now(), counts.clone()));
+        Ok(counts)
     }
 
     async fn get<T: DeserializeOwned + Send + 'static>(
@@ -311,14 +557,24 @@ impl Xboard {
 impl Panel for Xboard {
     fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
         Box::pin(async move {
-            match self.get::<config::NodeResponse>(id, CONFIG, etag).await? {
+            let force_fresh = self.auth.is_node() && self.take_handshake_change(id);
+            let etag = if force_fresh { None } else { etag };
+            match self.get::<Value>(id, CONFIG, etag).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
                 Update::Changed { value, etag } => {
+                    config::validate_node_fields(&value)?;
+                    let response: config::NodeResponse = serde_json::from_value(value)
+                        .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
                     let certificate = self.certificates.get(&id.to_string());
-                    Ok(Update::Changed {
-                        value: value.decode(certificate).await?,
-                        etag,
-                    })
+                    let mut node = response.decode(certificate).await?;
+                    let intervals = self.handshake_intervals();
+                    if let Some(seconds) = intervals.pull {
+                        node.pull_interval = Duration::from_secs(seconds);
+                    }
+                    if let Some(seconds) = intervals.push {
+                        node.push_interval = Duration::from_secs(seconds);
+                    }
+                    Ok(Update::Changed { value: node, etag })
                 }
             }
         })
@@ -351,6 +607,30 @@ impl Panel for Xboard {
                 .await
                 .map_err(report_error)
         })
+    }
+
+    fn device_counts(
+        &self,
+        id: u64,
+        interval: Duration,
+    ) -> Option<PanelFuture<'_, Arc<DeviceCounts>>> {
+        if !self.auth.is_node() || !self.options.device_sync {
+            return None;
+        }
+        Some(Box::pin(self.refresh_devices(id, interval)))
+    }
+
+    fn wants_node_status(&self) -> bool {
+        self.auth.is_node() && self.options.metrics
+    }
+
+    fn node_status<'a>(
+        &'a self,
+        id: u64,
+        status: &'a NodeStatus,
+        metrics: &'a NodeMetrics,
+    ) -> PanelFuture<'a, ()> {
+        Box::pin(async move { Xboard::node_status(self, id, status, metrics).await })
     }
 }
 
