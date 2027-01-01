@@ -2,7 +2,16 @@ import { slug } from 'github-slugger'
 import { defineConfig } from 'vitepress'
 
 const repository = 'https://github.com/hajidishu/oxrift'
-const installGuide = `${repository}/blob/main/README.md#linux-一键安装`
+const misc = [
+  {
+    text: '杂项',
+    items: [
+      { text: '性能对比', link: '/performance' },
+      { text: 'GUI 内核接口', link: '/gui' },
+    ],
+  },
+]
+
 const protocols = [
   ['SOCKS5', 'socks5'],
   ['VLESS', 'vless'],
@@ -31,105 +40,123 @@ export default defineConfig({
   },
   themeConfig: {
     nav: [
-      { text: '安装', link: installGuide },
-      { text: '配置', link: '/configuration' },
-      { text: '性能对比', link: '/performance' },
+      { text: '安装', link: '/install/', activeMatch: '^/install/' },
+      { text: '配置', link: '/configuration', activeMatch: '^/(?!install/|performance|gui|index)[^/]' },
+      { text: '杂项', link: '/performance', activeMatch: '^/(performance|gui)' },
       { text: '版本发布', link: `${repository}/releases` },
     ],
-    sidebar: [
-      {
-        text: '开始使用',
-        items: [
-          { text: 'Linux 一键安装', link: installGuide },
-          { text: '配置参考', link: '/configuration' },
-          { text: '系统代理', link: '/system-proxy' },
-          { text: 'GUI 内核接口', link: '/gui' },
-          { text: '推荐配置示例', link: '/configuration-example' },
-          { text: '性能对比', link: '/performance' },
-          { text: 'V2Node 面板接入', link: '/panels/v2node' },
-          { text: 'Xboard 机器模式', link: '/panels/xbnode' },
-          { text: 'PPanel 接入', link: '/panels/ppanel' },
-        ],
-      },
-      {
-        text: '路由与 DNS',
-        items: [
-          { text: '路由', link: '/routing' },
-          { text: '出站组', link: '/outbound-groups' },
-          { text: '流量嗅探', link: '/sniff' },
-          { text: 'DNS', link: '/dns' },
-          { text: 'GeoSite 和 GeoIP', link: '/geodata' },
-        ],
-      },
-      {
-        text: '入站',
-        collapsed: true,
-        items: [
-          { text: '通用字段', link: '/inbounds/README' },
-          { text: 'Mixed', link: '/inbounds/mixed' },
-          { text: 'HTTP', link: '/inbounds/http' },
-          { text: 'TUN', link: '/inbounds/tun' },
-          { text: 'REDIRECT', link: '/inbounds/redirect' },
-          { text: 'TPROXY', link: '/inbounds/tproxy' },
-          ...protocols.map(([text, name]) => ({ text, link: `/inbounds/${name}` })),
-        ],
-      },
-      {
-        text: '出站',
-        collapsed: true,
-        items: [
-          { text: '通用字段', link: '/outbounds/README' },
-          { text: 'HTTP', link: '/outbounds/http' },
-          { text: 'SSH', link: '/outbounds/ssh' },
-          { text: '直连', link: '/outbounds/direct' },
-          { text: '拒绝', link: '/outbounds/reject' },
-          ...protocols.map(([text, name]) => ({ text, link: `/outbounds/${name}` })),
-        ],
-      },
-      {
-        text: '传输',
-        collapsed: true,
-        items: [
-          { text: '传输方式', link: '/transports/README' },
-          { text: 'RAW (TCP)', link: '/transports/raw' },
-          { text: 'WebSocket', link: '/transports/websocket' },
-          { text: 'HTTPUpgrade', link: '/transports/httpupgrade' },
-          { text: 'HTTP/2', link: '/transports/h2' },
-          { text: 'gRPC', link: '/transports/grpc' },
-          { text: 'QUIC', link: '/transports/quic' },
-          { text: 'XHTTP', link: '/transports/xhttp' },
-          { text: 'mKCP', link: '/transports/mkcp' },
-        ],
-      },
-      {
-        text: '安全',
-        collapsed: true,
-        items: [
-          { text: '安全设置', link: '/security/README' },
-          { text: 'TLS', link: '/security/tls' },
-          { text: 'ACME 自动证书', link: '/security/acme' },
-          { text: 'REALITY', link: '/security/reality' },
-        ],
-      },
-      {
-        text: '外层封装',
-        collapsed: true,
-        items: [
-          { text: '封装设置', link: '/wrappers/README' },
-          { text: 'simple-obfs', link: '/wrappers/obfs' },
-          { text: 'ShadowTLS', link: '/wrappers/shadowtls' },
-        ],
-      },
-      {
-        text: '规划',
-        collapsed: true,
-        items: [
-          { text: '规则提供者', link: '/rule-providers' },
-          { text: '代理提供者', link: '/proxy-providers' },
-          { text: '待办', link: '/TODO' },
-        ],
-      },
-    ],
+    sidebar: {
+      '/install/': [
+        {
+          text: '安装',
+          items: [
+            { text: '安装 Oxrift', link: '/install/' },
+            { text: 'GUI 客户端', link: '/install/gui' },
+          ],
+        },
+        {
+          text: '对接远程配置（机场）',
+          items: [
+            { text: 'V2Node', link: '/install/v2node' },
+            { text: 'PPanel', link: '/install/ppanel' },
+            { text: 'XBNode（Xboard）', link: '/install/xbnode' },
+          ],
+        },
+      ],
+      '/performance': misc,
+      '/gui': misc,
+      '/': [
+        {
+          text: '配置',
+          items: [
+            { text: '配置参考', link: '/configuration' },
+            { text: '系统代理', link: '/system-proxy' },
+            { text: '推荐配置示例', link: '/configuration-example' },
+            { text: 'V2Node 面板接入', link: '/panels/v2node' },
+            { text: 'Xboard 机器模式', link: '/panels/xbnode' },
+            { text: 'PPanel 接入', link: '/panels/ppanel' },
+          ],
+        },
+        {
+          text: '路由与 DNS',
+          items: [
+            { text: '路由', link: '/routing' },
+            { text: '出站组', link: '/outbound-groups' },
+            { text: '流量嗅探', link: '/sniff' },
+            { text: 'DNS', link: '/dns' },
+            { text: 'GeoSite 和 GeoIP', link: '/geodata' },
+          ],
+        },
+        {
+          text: '入站',
+          collapsed: true,
+          items: [
+            { text: '通用字段', link: '/inbounds/README' },
+            { text: 'Mixed', link: '/inbounds/mixed' },
+            { text: 'HTTP', link: '/inbounds/http' },
+            { text: 'TUN', link: '/inbounds/tun' },
+            { text: 'REDIRECT', link: '/inbounds/redirect' },
+            { text: 'TPROXY', link: '/inbounds/tproxy' },
+            ...protocols.map(([text, name]) => ({ text, link: `/inbounds/${name}` })),
+          ],
+        },
+        {
+          text: '出站',
+          collapsed: true,
+          items: [
+            { text: '通用字段', link: '/outbounds/README' },
+            { text: 'HTTP', link: '/outbounds/http' },
+            { text: 'SSH', link: '/outbounds/ssh' },
+            { text: '直连', link: '/outbounds/direct' },
+            { text: '拒绝', link: '/outbounds/reject' },
+            ...protocols.map(([text, name]) => ({ text, link: `/outbounds/${name}` })),
+          ],
+        },
+        {
+          text: '传输',
+          collapsed: true,
+          items: [
+            { text: '传输方式', link: '/transports/README' },
+            { text: 'RAW (TCP)', link: '/transports/raw' },
+            { text: 'WebSocket', link: '/transports/websocket' },
+            { text: 'HTTPUpgrade', link: '/transports/httpupgrade' },
+            { text: 'HTTP/2', link: '/transports/h2' },
+            { text: 'gRPC', link: '/transports/grpc' },
+            { text: 'QUIC', link: '/transports/quic' },
+            { text: 'XHTTP', link: '/transports/xhttp' },
+            { text: 'mKCP', link: '/transports/mkcp' },
+          ],
+        },
+        {
+          text: '安全',
+          collapsed: true,
+          items: [
+            { text: '安全设置', link: '/security/README' },
+            { text: 'TLS', link: '/security/tls' },
+            { text: 'ACME 自动证书', link: '/security/acme' },
+            { text: 'REALITY', link: '/security/reality' },
+          ],
+        },
+        {
+          text: '外层封装',
+          collapsed: true,
+          items: [
+            { text: '封装设置', link: '/wrappers/README' },
+            { text: 'simple-obfs', link: '/wrappers/obfs' },
+            { text: 'ShadowTLS', link: '/wrappers/shadowtls' },
+          ],
+        },
+        {
+          text: '规划',
+          collapsed: true,
+          items: [
+            { text: '规则提供者', link: '/rule-providers' },
+            { text: '代理提供者', link: '/proxy-providers' },
+            { text: '待办', link: '/TODO' },
+          ],
+        },
+      ],
+    },
     search: {
       provider: 'local',
       options: {
