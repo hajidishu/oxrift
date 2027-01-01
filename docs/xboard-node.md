@@ -34,8 +34,8 @@
 | --- | --- | --- | --- |
 | WebSocket 实时同步 | 开启 | `websocket: false` | 面板关闭 WS 或握手失败时自动走 HTTP 轮询；断线/重连后立即做一次 REST 全量补偿，配合 ETag/304 避免遗漏和重复应用 |
 | 握手周期设置 | 自动 | 面板不下发即忽略 | 解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；非 0 时覆盖节点配置周期 |
-| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享本地设备计数（同一 IP 跨节点只占一个名额）；同时从 `/api/v1/server/UniProxy/alivelist` 拉取面板全局设备数，二者共同限制。面板不支持时记录警告并保留本地限制 |
-| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；报告 CPU、内存、交换分区、磁盘（Linux/Windows 采样）、uptime、用户数与 `kernel_status` |
+| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享本地设备计数（同一 IP 跨节点只占一个名额）；同时从 `/api/v1/server/UniProxy/alivelist` 拉取面板全局设备数，二者共同限制。同一共享 IP 已活跃时即使面板全局计数已达上限仍放行；新 IP 在全局计数已满时仍被拒绝。收到 WS `sync.devices`、`auth.success` 或 WS 断线返回前会使该节点 `alivelist` 缓存失效，下一次刷新立即请求并绕过 TTL 与失败退避；面板不支持时记录警告并保留本地限制 |
+| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；报告 CPU、内存、交换分区、磁盘（Linux/Windows 采样）、uptime、`active_users`（本周期在线用户数，即 `online` 映射的用户数）、`total_users`（当前面板用户列表中的用户规格总数）与 `kernel_status` |
 
 增强版能力区分：**基础版**（配置/用户/流量/在线 IP/限速/多节点）为必选；WS、全局设备数同步、节点指标为可选，均支持面板或本地关闭后的轮询/本地限制降级。
 
@@ -43,7 +43,7 @@ WebSocket 协议按 Xboard-Node node 模式实现：
 
 - 握手：`POST /api/v2/server/handshake`，JSON body `{token, node_id}`；
 - 连接：`GET ws_url?token=...&node_id=...`（不带 `machine_id`）；
-- 鉴权确认：`auth.success` 的 `data.node_id` 必须匹配当前节点；
+- 鉴权确认：严格要求 `auth.success` 的 `data.node_id == 当前节点 ID`（缺失或不匹配均拒绝连接并回退轮询）；
 - 事件：`sync.config`、`sync.users`、`sync.user.delta`、`sync.nodes`、`sync.devices` 作为唤醒信号触发一次带鉴权的 REST 同步（复用 Oxrift 现有机器模式的安全模型：实际状态始终由严格解码的 REST 响应应用）；`ping` 回 `pong`；
 - 重连：失败指数退避（2s→60s），面板 WS 关闭时每 60 秒重新探测（`Ok(false)` 路径）。
 
@@ -119,7 +119,7 @@ bash scripts/install.sh --interface xbnode --api-host 'https://panel.example.com
 
 - 升级：重复执行安装命令并指定/发现新的 `vX.Y.Z-xb.N` 版本；或 `oxriftctl update [vX.Y.Z-xb.N]`。安装前若已存在配置/程序，会先自动备份到 `/etc/oxrift/backups/<UTC时间>-pre-install-XXXXXX/`。
 - 手动备份：`oxriftctl backup`，保存 `oxrift.yaml`（含所有面板绑定、节点列表、`disabled_node_ids`、`tls_certificates` 路径）、`oxrift` 二进制、`oxriftctl`、systemd unit 与版本信息；备份不包含私钥文件本体（配置中仅保留路径）。
-- 回滚：`oxriftctl rollback [备份目录名]`，默认选择最近一份备份，恢复配置、二进制、管理脚本与 unit，执行配置校验并重启服务。回滚前请确认目标备份。
+- 回滚：`oxriftctl rollback [备份目录名]`，默认选择最近一份备份，恢复配置、二进制、管理脚本与 unit。回滚会先把备份中的 `oxrift.yaml` 与 `oxrift` 暂存到临时文件，并用暂存的内核执行 `check --config` 预校验；预校验失败时报错并清理临时文件，不覆盖线上配置与二进制。回滚前请确认目标备份。
 - 卸载：`oxriftctl uninstall`（1 取消、2 卸载保留配置/备份和缓存、3 删除整个配置目录）；保留配置时挂载的 `/etc/oxrift` 与备份目录仍在，可用于恢复。
 
 ### 3.3 本地停用与解绑命令
@@ -162,7 +162,7 @@ oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|updat
 
 **不开发高级路由、DNS、Geo（geodata）策略**；以下不支持项遇到时明确报错，不静默忽略或降级：
 
-- 旧 Xboard `routes`、`custom_outbounds`、`custom_routes`、`custom_route_rules` 任一非空 → 报错（提示使用 Oxrift 原生的 `oxrift_routing`，而 Xboard `d826a3b` 不会下发它）；
+- 旧 Xboard `routes`、`custom_outbounds`、`custom_routes`、`custom_route_rules` 除 `null`、`[]` 外也兼容 PHP 空数组序列化为空对象 `{}`；任一非空 → 报错（提示使用 Oxrift 原生的 `oxrift_routing`，而 Xboard `d826a3b` 不会下发它）。`mode: machine` 保持上游兼容行为，不启用 node 模式的严格未知字段校验；
 - ECH（`tls_settings.ech.enabled=true` 或 `ech=true`）→ 报错；
 - PROXY protocol（顶层 `accept_proxy_protocol` 或 `networkSettings.acceptProxyProtocol`）→ 报错；
 - TCP 头部混淆（`networkSettings.header.type` 非空/非 none）→ 报错；
@@ -208,9 +208,9 @@ bash scripts/sync-upstream.sh --merge-only --version-out version.env
 2. 执行 `git merge --no-ff --no-commit` 合并上游 tag；发生冲突时立即 `git merge --abort`，列出冲突文件，以退出码 10 中止，**不生成任何定制包**，并提示人工处理。
 3. 合并后校验定制改动标记；缺失则回退合并、退出码 11。
 4. 读取工作区 `Cargo.toml` 版本，默认取该版本下一个未使用的 `-xb.N`（或 `--revision` 指定），输出版本信息。
-5. 运行回归测试（默认 `cargo test --locked --workspace`，可用 `OXRIFT_SYNC_TEST_CMD` 覆盖）；失败退出码 20，不打包。
-6. 调用 `scripts/build-release.sh` 构建当前主机目标（CI 中按 Linux AMD64/ARM64 分别构建）；失败退出码 21，不打包。
-7. 只有上述全部通过，才调用 `scripts/package-release.sh` 生成带 `-xb.N` 后缀的 tar.gz 包、`VERSION`、`SHA256SUMS.<platform>`、`release-manifest.json` 并放在 `dist/`（默认 `dist/`，可 `--out-dir` 覆盖）。
+5. 运行回归测试（默认 `cargo test --locked --workspace`，可用 `OXRIFT_SYNC_TEST_CMD` 覆盖）；失败退出码 20，不打包；若本次运行创建了上游合并提交，会在 stderr 提示可运行 `git reset --hard HEAD~1` 回退或修复后重试。
+6. 调用 `scripts/build-release.sh` 构建当前主机目标（CI 中按 Linux AMD64/ARM64 分别构建）；失败退出码 21，不打包；同样在创建过合并提交时提示 `git reset --hard HEAD~1` 回退或修复后重试。
+7. 只有上述全部通过，才调用 `scripts/package-release.sh` 生成带 `-xb.N` 后缀的 tar.gz 包、`VERSION`、分平台 `SHA256SUMS.<platform>`、汇总 `SHA256SUMS`（覆盖所有 `oxrift-<platform>` 二进制、`packages/oxrift-xboard-<version>-<platform>.tar.gz` 与 `install.sh`，可直接 `sha256sum -c SHA256SUMS`）、`release-manifest.json` 并放在 `dist/`（默认 `dist/`，可 `--out-dir` 覆盖）。
 8. 脚本**不执行 git push、不创建远程、不创建 GitHub Release、不上传制品、不部署**。
 
 ### 5.3 GitHub Actions 配置
@@ -218,10 +218,10 @@ bash scripts/sync-upstream.sh --merge-only --version-out version.env
 `.github/workflows/xboard-sync.yml`：
 
 - 触发：每周定时、`workflow_dispatch`（可填 `upstream_ref` / `revision`）、推送 `custom/xboard-node` 分支；
-- `linux-amd64`（`ubuntu-24.04`）与 `linux-arm64`（`ubuntu-24.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版，任一 job 冲突/失败都会使 release-gate 不执行；
+- `linux-amd64`（`ubuntu-24.04`）与 `linux-arm64`（`ubuntu-24.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版，任一 job 冲突/失败都会使 release-gate 不执行；workflow_dispatch 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，不在 `run:` 中内联 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`）复制到 `dist/version.env` 随平台 artifact 上传；
 - `linux-amd64` job 运行完整 `cargo test --locked --workspace`；
 - 两个 job 用 `scripts/build-release.sh` 以 `-xb.N` 版本环境变量 `OXRIFT_CUSTOM_VERSION` 构建 release 二进制，校验 `--version` 输出，产物名分别为 `oxrift-linux-amd64`、`oxrift-linux-arm64`；
-- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：校验两端 `VERSION` 一致且带 `-xb.N` 后缀，再运行 `package-release.sh --require-linux` 生成定制发布包并作为 workflow artifact 上传；
+- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：`checkout` 使用 `fetch-depth: 0`，校验两端 `VERSION` 与 `version.env` 中的 `UPSTREAM_TAG` 一致且格式正确，先在干净检出中运行 `sync-upstream.sh --merge-only --upstream-ref "$upstream_tag"` 重建同一上游合并提交，确保打包的 `install.sh`/`README.md`/`LICENSE`/`docs/xboard-node.md` 来自合并后的树，再运行 `package-release.sh --require-linux` 生成定制发布包，上传前校验 `release/SHA256SUMS` 存在并通过 `sha256sum -c`；
 - 工作流**不推送代码、不发布 Release、不部署**；需要在人工复核后手动发布。
 
 ## 6. 测试与验证方式
@@ -266,7 +266,7 @@ cargo test --locked --workspace
 bash scripts/drills/install_drill.sh
 ```
 
-脚本在临时根目录（`OXRIFT_ROOT`）中以本地 `file://` 发布目录演练：node 模式隐藏/环境密钥安装、保留已有配置的升级、备份、回滚恢复配置与程序；同时验证拒绝非 `-xb.N` 原版版本。演练产物和日志位于临时目录，不写系统目录。
+脚本在临时根目录（`OXRIFT_ROOT`）中以本地 `file://` 发布目录演练：发布目录由 `scripts/build-release.sh` + `scripts/package-release.sh` 实际生成（使用 packager 产出的汇总 `SHA256SUMS` 并先做 `sha256sum -c` 校验，不再手工生成摘要），覆盖 node 模式隐藏/环境密钥安装、保留已有配置的升级、备份、回滚恢复配置与程序、损坏备份的回滚预校验不覆盖线上文件、管理脚本停用/启用/解绑/更新以及拒绝非 `-xb.N` 原版版本。演练产物和日志位于临时目录，不写系统目录。
 
 上游同步成功/冲突演练：
 
@@ -274,7 +274,7 @@ bash scripts/drills/install_drill.sh
 bash scripts/drills/upstream_sync_drill.sh
 ```
 
-脚本在临时 git 仓库中模拟官方上游稳定 tag（`v0.0.8`）：非冲突改动 → 同步成功并打包 `0.0.8-xb.1`；冲突改动 → 退出码 10、列出冲突文件、不生成包；测试失败 → 退出码 20、不生成包。不访问真实远端，不 push。
+脚本在临时 git 仓库中模拟官方上游稳定 tag（`v0.0.8`）：非冲突改动 → 同步成功并打包 `0.0.8-xb.1`，断言 `dist/SHA256SUMS` 存在且 `sha256sum -c` 通过；冲突改动 → 退出码 10、列出冲突文件、不生成包；测试失败 → 退出码 20、不生成包并提示 `git reset --hard HEAD~1`；构建失败 → 退出码 21、不生成包并提示同样回退方式。不访问真实远端，不 push。
 
 ## 7. 未验证项与已知限制
 
