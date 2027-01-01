@@ -187,4 +187,21 @@ grep -q 'git reset --hard HEAD~1' "$work/build-fail.log" || fail 'missing merge 
 [[ ! -e "$work/build-fail/dist/packages" ]] || fail 'build failure generated a package'
 log "build-failure scenario PASSED (exit 21, no package)"
 
+# 5. Remote selection: when origin=fork (no v0.0.8, has decoy tag) and upstream=official (v0.0.8),
+# sync-upstream.sh with no explicit --upstream-repo/--upstream-url must pull from upstream, never origin.
+log "remote-selection scenario: origin=fork vs upstream=official"
+git clone --quiet --no-hardlinks --branch custom/xboard-node "$repo" "$work/fake-origin"
+git -C "$work/fake-origin" tag "v9.9.9-xb.1"
+clone_custom "$work/remote-select"
+git -C "$work/remote-select" remote set-url origin "$work/fake-origin"
+git -C "$work/remote-select" remote add upstream "$work/upstream-ok"
+(
+    cd "$work/remote-select"
+    bash scripts/sync-upstream.sh --merge-only --version-out version.env >"$work/remote-select.log" 2>&1
+) || { cat "$work/remote-select.log" >&2; fail 'remote-selection sync drill failed'; }
+grep -q 'from remote upstream' "$work/remote-select.log" || { cat "$work/remote-select.log" >&2; fail 'sync did not select git remote upstream'; }
+[[ "$(sed -n 's/^UPSTREAM_TAG=//p' "$work/remote-select/version.env")" == 'v0.0.8' ]] || fail 'remote-selection did not resolve v0.0.8 from upstream'
+[[ "$(sed -n 's/^UPSTREAM_COMMIT=//p' "$work/remote-select/version.env")" == "$(git -C "$work/upstream-ok" rev-parse 'v0.0.8^{commit}')" ]] || fail 'remote-selection UPSTREAM_COMMIT mismatch'
+log "remote-selection scenario PASSED (selected upstream over origin)"
+
 log "upstream sync success/conflict/error-gate drill PASSED"

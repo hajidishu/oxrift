@@ -32,7 +32,7 @@ else
     lock_file=${OXRIFT_LOCK:-/run/lock/oxrift-install.lock}
 fi
 backup_root="$config_dir/backups"
-repository=${OXRIFT_REPOSITORY:-https://github.com/hajidishu/oxrift}
+repository=${OXRIFT_REPOSITORY:-https://github.com/peter2186668355/YQnode}
 api_key_from_env=${OXRIFT_API_KEY+x}
 
 acquire_lock() {
@@ -89,6 +89,10 @@ current_version() {
 
 restart_service() {
     if ((local_mode)); then
+        if [[ -n ${OXRIFT_DRILL_ON_RESTART_WRITE_READY:-} ]]; then
+            mkdir -p "${OXRIFT_DRILL_ON_RESTART_WRITE_READY%/*}" || return 1
+            printf '{"7":[555,666]}\n' > "$OXRIFT_DRILL_ON_RESTART_WRITE_READY" || return 1
+        fi
         if [[ ${OXRIFT_DRILL_FAIL_RESTART:-0} == 1 ]]; then
             printf '本地演练模式：模拟重启失败（OXRIFT_DRILL_FAIL_RESTART=1）。\n' >&2
             return 1
@@ -107,14 +111,14 @@ restart_service() {
 
 backup_state() {
     local label=${1:-manual} stamp dir
-    stamp=$(date -u +%Y%m%dT%H%M%SZ)
-    mkdir -p "$backup_root"
-    dir=$(mktemp -d "$backup_root/${stamp}-${label}-XXXXXX")
-    if [[ -f $config ]]; then cp -p "$config" "$dir/oxrift.yaml"; fi
-    if [[ -f $binary ]]; then cp -p "$binary" "$dir/oxrift"; fi
-    if [[ -f $manager ]]; then cp -p "$manager" "$dir/oxriftctl"; fi
-    if [[ -f $unit ]]; then cp -p "$unit" "$dir/oxrift.service"; fi
-    current_version > "$dir/version"
+    stamp=$(date -u +%Y%m%dT%H%M%SZ) || return 1
+    mkdir -p "$backup_root" || return 1
+    dir=$(mktemp -d "$backup_root/${stamp}-${label}-XXXXXX") || return 1
+    if [[ -f $config ]]; then cp -p "$config" "$dir/oxrift.yaml" || return 1; fi
+    if [[ -f $binary ]]; then cp -p "$binary" "$dir/oxrift" || return 1; fi
+    if [[ -f $manager ]]; then cp -p "$manager" "$dir/oxriftctl" || return 1; fi
+    if [[ -f $unit ]]; then cp -p "$unit" "$dir/oxrift.service" || return 1; fi
+    current_version > "$dir/version" || return 1
     printf '%s\n' "$dir"
 }
 
@@ -122,26 +126,59 @@ restore_backup() {
     local source=$1
     local staged_config= staged_binary= staged_manager= staged_unit=
     local check_bin= check_cfg=
-    [[ -d $source ]] || fail "找不到备份目录：$source"
+    if [[ ! -d $source ]]; then
+        printf 'Oxrift 操作失败：找不到备份目录：%s\n' "$source" >&2
+        return 1
+    fi
     if [[ -f $source/oxrift.yaml ]]; then
-        install -d -m 0700 "$config_dir"
-        staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-        cp -p "$source/oxrift.yaml" "$staged_config"
+        install -d -m 0700 "$config_dir" || return 1
+        staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX") || return 1
+        cp -p "$source/oxrift.yaml" "$staged_config" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
     fi
     if [[ -f $source/oxrift ]]; then
-        install -d "${binary%/*}"
-        staged_binary=$(mktemp "${binary}.XXXXXXXX")
-        install -m 0755 "$source/oxrift" "$staged_binary"
+        install -d "${binary%/*}" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        staged_binary=$(mktemp "${binary}.XXXXXXXX") || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        install -m 0755 "$source/oxrift" "$staged_binary" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
     fi
     if [[ -f $source/oxriftctl ]]; then
-        install -d "${manager%/*}"
-        staged_manager=$(mktemp "${manager}.XXXXXXXX")
-        install -m 0755 "$source/oxriftctl" "$staged_manager"
+        install -d "${manager%/*}" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        staged_manager=$(mktemp "${manager}.XXXXXXXX") || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        install -m 0755 "$source/oxriftctl" "$staged_manager" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
     fi
     if [[ -f $source/oxrift.service ]]; then
-        install -d "${unit%/*}"
-        staged_unit=$(mktemp "${unit}.XXXXXXXX")
-        install -m 0644 "$source/oxrift.service" "$staged_unit"
+        install -d "${unit%/*}" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        staged_unit=$(mktemp "${unit}.XXXXXXXX") || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        install -m 0644 "$source/oxrift.service" "$staged_unit" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
     fi
     if [[ -n $staged_binary ]]; then
         check_bin=$staged_binary
@@ -154,28 +191,49 @@ restore_backup() {
         check_cfg=$config
     fi
     if [[ -n $check_cfg ]]; then
-        [[ -n $check_bin ]] || fail '回滚预校验失败：找不到可用于校验的二进制。'
+        if [[ -z $check_bin ]]; then
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            printf 'Oxrift 操作失败：回滚预校验失败：找不到可用于校验的二进制。\n' >&2
+            return 1
+        fi
         if ! "$check_bin" check --config "$check_cfg"; then
             rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
-            fail '回滚预校验失败：备份中的配置无法通过内核检查，未覆盖线上文件。'
+            printf 'Oxrift 操作失败：回滚预校验失败：备份中的配置无法通过内核检查，未覆盖线上文件。\n' >&2
+            return 1
         fi
     fi
     if [[ -n $staged_config ]]; then
-        mv -f "$staged_config" "$config"
+        mv -f "$staged_config" "$config" || {
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        staged_config=
     fi
     if [[ -n $staged_binary ]]; then
-        mv -f "$staged_binary" "$binary"
+        mv -f "$staged_binary" "$binary" || {
+            rm -f -- "$staged_binary" "$staged_manager" "$staged_unit"
+            return 1
+        }
+        staged_binary=
     fi
     if [[ -n $staged_manager ]]; then
-        mv -f "$staged_manager" "$manager"
+        mv -f "$staged_manager" "$manager" || {
+            rm -f -- "$staged_manager" "$staged_unit"
+            return 1
+        }
+        staged_manager=
     fi
     if [[ -n $staged_unit ]]; then
-        mv -f "$staged_unit" "$unit"
+        mv -f "$staged_unit" "$unit" || {
+            rm -f -- "$staged_unit"
+            return 1
+        }
+        staged_unit=
     fi
     if [[ -f $unit && ! -L $unit ]] && (( ! local_mode )); then
-        systemctl daemon-reload
+        systemctl daemon-reload || return 1
     fi
-    restart_service
+    restart_service || return 1
     printf '已回滚到备份：%s\n' "$source"
 }
 
@@ -265,35 +323,45 @@ manage() {
             acquire_lock
             local target
             target=$(resolve_backup "${1:-}")
-            restore_backup "$target"
+            restore_backup "$target" || fail '回滚失败，请人工检查服务状态。'
             exit 0 ;;
         disable-node|enable-node)
             [[ $# -eq 2 && -n $1 && -n $2 ]] || fail "用法：oxriftctl $action 绑定名 节点ID"
             [[ -f $config ]] || fail "配置文件不存在：$config"
             acquire_lock
-            if [[ $action == disable-node ]]; then
-                print_traffic_residue
-            fi
             local backup
-            backup=$(backup_state "$action") || true
+            backup=$(backup_state "$action") || fail '修改前备份失败，已中止操作，未修改配置。'
+            [[ -n $backup && -d $backup ]] || fail '修改前备份失败，已中止操作，未修改配置。'
             printf '修改前已备份到：%s\n' "$backup"
             if [[ $action == disable-node ]]; then
                 "$binary" config disable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地停用节点失败。'
             else
                 "$binary" config enable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地启用节点失败。'
             fi
-            restart_service || fail '重启服务失败。'
+            if ! restart_service; then
+                if [[ $action == disable-node ]]; then
+                    print_traffic_residue
+                fi
+                fail '重启服务失败。'
+            fi
+            if [[ $action == disable-node ]]; then
+                print_traffic_residue
+            fi
             exit 0 ;;
         unbind)
             [[ $# -eq 1 && -n $1 ]] || fail '用法：oxriftctl unbind 绑定名'
             [[ -f $config ]] || fail "配置文件不存在：$config"
             acquire_lock
-            print_traffic_residue
             local backup
-            backup=$(backup_state "unbind") || true
+            backup=$(backup_state "unbind") || fail '修改前备份失败，已中止操作，未修改配置。'
+            [[ -n $backup && -d $backup ]] || fail '修改前备份失败，已中止操作，未修改配置。'
             printf '修改前已备份到：%s\n' "$backup"
             "$binary" config unbind --config "$config" --name "$1" || fail '解绑面板失败。'
-            restart_service || fail '重启服务失败。'
+            if ! restart_service; then
+                print_traffic_residue
+                fail '重启服务失败。'
+            fi
+            print_traffic_residue
             exit 0 ;;
         update)
             [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z-xb.N]'
@@ -301,6 +369,7 @@ manage() {
             [[ -x $manager ]] || fail "找不到管理脚本：$manager"
             exec env OXRIFT_AS_INSTALLER=1 bash "$manager" ${target:+"$target"} ;;
         edit)
+            acquire_lock
             local editor
             editor=$(command -v vim || command -v vi) || fail '请安装 vim 或 vi。'
             "$editor" "$config"
@@ -349,13 +418,14 @@ fi
 
 while (($#)); do
     case $1 in
-        --interface|--api-host|--api-key|--name|--node-id|--machine-id|--server-id)
+        --interface|--api-host|--api-key|--name|--node-id|--machine-id|--server-id|--repository)
             [[ -n ${2:-} ]] || fail "$1 需要填写值。"
             case $1 in
                 --interface) panel_interface=$2 ;;
                 --api-host) api_host=$2 ;;
                 --api-key) api_key=$2 ;;
                 --name) panel_name=$2 ;;
+                --repository) repository=$2 ;;
                 *) [[ -z $id_option ]] || fail '请只填写一次 ID 参数。'
                    id_option=$1
                    ids=$2 ;;
@@ -363,8 +433,9 @@ while (($#)); do
             shift 2
             ;;
         -h|--help)
-            echo 'bash install.sh [vX.Y.Z-xb.N] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
+            echo 'bash install.sh [vX.Y.Z-xb.N] [--repository 发布源URL] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
             echo 'v2node --node-id 12,13 | xbnode --node-id 12,13（普通节点） | xbnode --machine-id 7（机器模式） | ppanel --server-id 3,4'
+            echo '默认发布源：https://github.com/peter2186668355/YQnode（可用 --repository 或 OXRIFT_REPOSITORY 覆盖，支持本地 file:// 目录）。'
             echo '未传 --api-key 时会在终端隐藏输入；也可用环境变量 OXRIFT_API_KEY。'
             exit 0 ;;
         -*) fail "未知选项：$1" ;;
@@ -480,14 +551,23 @@ acquire_lock
 
 [[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
 
+repository=${repository%/}
+if [[ ${OXRIFT_ALLOW_UPSTREAM:-0} != 1 ]]; then
+    case ${repository%.git} in
+        https://github.com/hajidishu/oxrift|http://github.com/hajidishu/oxrift)
+            fail '拒绝从官方上游仓库 hajidishu/oxrift 下载二进制，避免误装原版或覆盖定制版。请使用定制发布源（默认 https://github.com/peter2186668355/YQnode 或 --repository / OXRIFT_REPOSITORY）；如确需安装原版请显式设置 OXRIFT_ALLOW_UPSTREAM=1。'
+            ;;
+    esac
+fi
+
 if [[ -z $version ]]; then
     latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest") ||
-        fail '无法查询最新版本，请显式指定版本（如 v0.0.7-xb.1）或设置 OXRIFT_REPOSITORY。'
+        fail '无法查询最新版本，请显式指定版本（如 v0.0.7-xb.1）或通过 --repository / OXRIFT_REPOSITORY 指定发布源。'
     version=${latest##*/}
 fi
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-xb\.[0-9]+)?$ ]] || fail '版本格式应为 v0.0.1 或 v0.0.1-xb.1。'
 if ! is_custom_version "$version" && [[ ${OXRIFT_ALLOW_UPSTREAM:-0} != 1 ]]; then
-    fail "拒绝安装非定制版本 $version，避免误装原版或覆盖定制版。请设置 OXRIFT_REPOSITORY 指向带 -xb.N 定制版本的发布源，或显式指定定制版本；如确需安装原版请设置 OXRIFT_ALLOW_UPSTREAM=1。"
+    fail "拒绝安装非定制版本 $version，避免误装原版或覆盖定制版。请使用带 -xb.N 后缀的定制版本（默认发布源 https://github.com/peter2186668355/YQnode，可用 --repository / OXRIFT_REPOSITORY 覆盖）；如确需安装原版请设置 OXRIFT_ALLOW_UPSTREAM=1。"
 fi
 release_url="$repository/releases/download/$version"
 
@@ -616,10 +696,17 @@ fi
 if ! restart_service; then
     if [[ -n $backup_path && -d $backup_path ]]; then
         printf '服务重启或启动检查失败，正在自动回滚到升级前备份：%s\n' "$backup_path" >&2
-        if ( unset OXRIFT_DRILL_FAIL_RESTART; restore_backup "$backup_path" ); then
+        if (
+            if [[ ${OXRIFT_DRILL_FAIL_ROLLBACK_RESTART:-0} == 1 ]]; then
+                OXRIFT_DRILL_FAIL_RESTART=1
+            else
+                unset OXRIFT_DRILL_FAIL_RESTART
+            fi
+            restore_backup "$backup_path"
+        ); then
             printf '服务启动失败，已自动恢复备份：%s\n' "$backup_path" >&2
         else
-            printf '自动回滚失败，请人工执行：oxriftctl rollback %s\n' "$(basename "$backup_path")" >&2
+            printf '自动回滚失败，请人工检查服务状态并执行：oxriftctl rollback %s\n' "$(basename "$backup_path")" >&2
         fi
         exit 1
     fi

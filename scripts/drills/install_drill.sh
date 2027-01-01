@@ -66,15 +66,22 @@ installer_v2="$work/unpacked-$v2/install.sh"
 common=(OXRIFT_ROOT="$root" OXRIFT_REPOSITORY="file://$release")
 secret='drill-hidden-token-value'
 
-# 1. Reject non-custom upstream version to prevent overwriting custom installs.
-log "checking non-custom version rejection"
+# 1. Verify default custom fork source and reject official upstream/non-custom installs.
+log "checking default custom repository and upstream/non-custom rejection"
+grep -Fq 'https://github.com/peter2186668355/YQnode' "$installer_v1" || fail 'install.sh default repository is not aligned to peter2186668355/YQnode'
+if env OXRIFT_ROOT="$root" OXRIFT_REPOSITORY="https://github.com/hajidishu/oxrift" OXRIFT_ALLOW_UPSTREAM=0 \
+    bash "$installer_v1" "v$v1" --interface xbnode --api-host https://panel.example.com \
+    --node-id 12,13 --name xboard_local --api-key "$secret" >"$work/reject-upstream.log" 2>&1; then
+    fail 'upstream repository was not rejected'
+fi
+grep -q '拒绝从官方上游仓库' "$work/reject-upstream.log" || fail 'missing upstream repository rejection message'
 if env "${common[@]}" OXRIFT_ALLOW_UPSTREAM=0 \
     bash "$installer_v1" v0.0.7 --interface xbnode --api-host https://panel.example.com \
     --node-id 12,13 --name xboard_local --api-key "$secret" >"$work/reject.log" 2>&1; then
     fail 'non-custom version was not rejected'
 fi
 grep -q '拒绝安装非定制版本' "$work/reject.log" || fail 'missing non-custom rejection message'
-log "non-custom version rejected as expected"
+log "upstream repository and non-custom version rejected as expected"
 
 # 2. First install with hidden interactive key input via pty.
 log "installing v$v1 with hidden key input (pty)"
@@ -138,10 +145,36 @@ grep -Fx '    node_ids: [12, 13]' "$config" >/dev/null || fail 'failed upgrade l
 if grep -Fq 'failtest:' "$config"; then fail 'failed upgrade did not restore config snapshot'; fi
 log "failed restart auto-rollback verified"
 
-# 3. Upgrade to v2 while adding another panel binding.
-log "upgrading to v$v2 with an added binding"
+# 2d. Failed upgrade restart where rollback restart ALSO fails must report rollback failure (N2).
+log "testing failed restart + failed rollback restart (N2)"
+set +e
+env "${common[@]}" OXRIFT_API_KEY="$secret" OXRIFT_DRILL_FAIL_RESTART=1 OXRIFT_DRILL_FAIL_ROLLBACK_RESTART=1 \
+    bash "$installer_v2" "v$v2" --interface xbnode --api-host https://panel.example.com \
+    --node-id 16 --name failboth >"$work/fail-rollback-restart.log" 2>&1
+both_status=$?
+set -e
+[[ $both_status -ne 0 ]] || { cat "$work/fail-rollback-restart.log" >&2; fail 'failed-rollback-restart upgrade unexpectedly succeeded'; }
+if grep -q '已自动恢复备份' "$work/fail-rollback-restart.log"; then
+    cat "$work/fail-rollback-restart.log" >&2
+    fail 'failed rollback restart falsely claimed auto-rollback succeeded'
+fi
+if grep -q '已回滚到备份' "$work/fail-rollback-restart.log"; then
+    cat "$work/fail-rollback-restart.log" >&2
+    fail 'failed rollback restart falsely printed restore_backup success message'
+fi
+grep -q '自动回滚失败，请人工检查服务状态' "$work/fail-rollback-restart.log" || {
+    cat "$work/fail-rollback-restart.log" >&2
+    fail 'failed rollback restart missing explicit manual-check warning'
+}
+[[ "$("$binary" --version)" == "oxrift $v1" ]] || fail 'failed rollback restart did not restore v1 binary files'
+if grep -Fq 'failboth:' "$config"; then fail 'failed rollback restart left new config'; fi
+log "failed rollback restart reporting verified (N2)"
+
+# 3. Upgrade to v2 while adding another panel binding (exercising --repository CLI override).
+log "upgrading to v$v2 with an added binding via --repository"
 upgrade_log="$work/upgrade.log"
-env "${common[@]}" OXRIFT_API_KEY="$secret" bash "$installer_v2" "v$v2" \
+env OXRIFT_ROOT="$root" OXRIFT_API_KEY="$secret" bash "$installer_v2" "v$v2" \
+    --repository "file://$release" \
     --interface xbnode --api-host https://panel.example.com --node-id 14 --name extra \
     >"$upgrade_log" 2>&1 || { cat "$upgrade_log" >&2; fail 'upgrade failed'; }
 [[ "$($binary --version)" == "oxrift $v2" ]] || fail 'upgrade binary version mismatch'
@@ -153,11 +186,53 @@ backup_path=$(grep -oE "$root/etc/oxrift/backups/[^ ]+" "$upgrade_log" | tail -n
 [[ "$("$backup_path/oxrift" --version)" == "oxrift $v1" ]] || fail 'backup binary is not the previous version'
 log "upgrade verified, backup at $backup_path"
 
-# 4. Manager commands: hidden local disable/enable, backup, unbind.
+# 4. Manager commands: hidden local disable/enable, backup, unbind (incl. N3 shutdown-flushed .ready.json & N9 backup failure abort).
 log "testing manager disable-node/enable-node/backup/unbind"
-env "${common[@]}" "$manager" disable-node xboard_local 13 >"$work/disable.log" 2>&1 \
+# N9: if backup fails, disable-node and unbind must abort without modifying config or printing an empty backup path.
+backups_dir="$root/etc/oxrift/backups"
+backups_saved="$work/backups-saved"
+mv "$backups_dir" "$backups_saved"
+printf 'not-a-directory\n' > "$backups_dir"
+cfg_before_n9=$(sha256sum "$config" | awk '{print $1}')
+if env "${common[@]}" "$manager" disable-node xboard_local 13 >"$work/disable-backup-fail.log" 2>&1; then
+    mv "$backups_saved" "$backups_dir"
+    fail 'disable-node unexpectedly succeeded when backup failed (N9)'
+fi
+if grep -q '修改前已备份到：' "$work/disable-backup-fail.log"; then
+    cat "$work/disable-backup-fail.log" >&2
+    mv "$backups_saved" "$backups_dir"
+    fail 'disable-node printed backup path despite backup failure (N9)'
+fi
+[[ "$(sha256sum "$config" | awk '{print $1}')" == "$cfg_before_n9" ]] || {
+    mv "$backups_saved" "$backups_dir"
+    fail 'disable-node modified config despite backup failure (N9)'
+}
+if env "${common[@]}" "$manager" unbind extra >"$work/unbind-backup-fail.log" 2>&1; then
+    mv "$backups_saved" "$backups_dir"
+    fail 'unbind unexpectedly succeeded when backup failed (N9)'
+fi
+if grep -q '修改前已备份到：' "$work/unbind-backup-fail.log"; then
+    cat "$work/unbind-backup-fail.log" >&2
+    mv "$backups_saved" "$backups_dir"
+    fail 'unbind printed backup path despite backup failure (N9)'
+fi
+[[ "$(sha256sum "$config" | awk '{print $1}')" == "$cfg_before_n9" ]] || {
+    mv "$backups_saved" "$backups_dir"
+    fail 'unbind modified config despite backup failure (N9)'
+}
+rm -f "$backups_dir"
+mv "$backups_saved" "$backups_dir"
+log "backup-failure abort verified for disable-node and unbind (N9)"
+
+# N3: disable-node and unbind must warn about .ready.json newly written during service stop/restart.
+disable_flush="$traffic_dir/2001-disable-flush.ready.json"
+env "${common[@]}" OXRIFT_DRILL_ON_RESTART_WRITE_READY="$disable_flush" \
+    "$manager" disable-node xboard_local 13 >"$work/disable.log" 2>&1 \
     || { cat "$work/disable.log" >&2; fail 'disable-node failed'; }
 grep -Fq 'disabled_node_ids:' "$config" && grep -Fq -- '- 13' "$config" || fail 'disable-node did not update config'
+grep -q '流量批次提醒' "$work/disable.log" || { cat "$work/disable.log" >&2; fail 'disable-node missing traffic residue warning'; }
+grep -q '2001-disable-flush.ready.json' "$work/disable.log" || { cat "$work/disable.log" >&2; fail 'disable-node missed shutdown-flushed .ready.json (N3)'; }
+[[ -f $disable_flush ]] || fail 'disable-node deleted shutdown-flushed .ready.json'
 env "${common[@]}" "$manager" enable-node xboard_local 13 >"$work/enable.log" 2>&1 \
     || { cat "$work/enable.log" >&2; fail 'enable-node failed'; }
 if grep -Fq 'disabled_node_ids' "$config"; then fail 'enable-node did not clear disabled ids'; fi
@@ -168,10 +243,13 @@ grep -q '1001-drill.unconfirmed.json' "$work/manual-backup.log" || fail 'backup 
 manual_backup=$(grep -oE "$root/etc/oxrift/backups/[^ ]+" "$work/manual-backup.log" | tail -n 1)
 [[ -d $manual_backup ]] || fail 'manual backup directory missing'
 [[ "$(sha256sum "$config" | awk '{print $1}')" == "$cmp_before" ]] || fail 'backup modified live config'
-env "${common[@]}" "$manager" unbind extra >"$work/unbind.log" 2>&1 \
+unbind_flush="$traffic_dir/2002-unbind-flush.ready.json"
+env "${common[@]}" OXRIFT_DRILL_ON_RESTART_WRITE_READY="$unbind_flush" \
+    "$manager" unbind extra >"$work/unbind.log" 2>&1 \
     || { cat "$work/unbind.log" >&2; fail 'unbind failed'; }
 grep -q '1001-drill.unconfirmed.json' "$work/unbind.log" || fail 'unbind missing traffic residue warning'
-[[ -f $ready_file && -f $unconfirmed_file ]] || fail 'unbind deleted traffic residue files'
+grep -q '2002-unbind-flush.ready.json' "$work/unbind.log" || { cat "$work/unbind.log" >&2; fail 'unbind missed shutdown-flushed .ready.json (N3)'; }
+[[ -f $ready_file && -f $unconfirmed_file && -f $disable_flush && -f $unbind_flush ]] || fail 'unbind deleted traffic residue files'
 if grep -Fq 'extra:' "$config"; then fail 'unbind did not remove extra binding'; fi
 log "manager commands verified"
 

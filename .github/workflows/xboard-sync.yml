@@ -6,6 +6,16 @@ name: Xboard custom sync and release gate
 # It never pushes commits/tags, creates remotes, publishes releases, or deploys.
 
 on:
+  # Note: GitHub Actions only fires `schedule` workflows defined on the
+  # repository's default branch. This fork prioritizes keeping `main` cleanly
+  # aligned with official `hajidishu/oxrift` (do NOT merge custom files into
+  # `main` just to enable `schedule`). While `main` remains the default branch,
+  # trigger syncs via `push` to `custom/xboard-node` or manual `workflow_dispatch`
+  # on `custom/xboard-node`; changing the default branch or granting write
+  # permissions requires explicit maintainer approval. Scheduled checkouts below
+  # also pin `ref: custom/xboard-node` so they never sync the wrong branch.
+  # All triggers remain strictly read-only (`contents: read`): they NEVER push
+  # commits, create tags, publish GitHub Releases, or write upstream.
   schedule:
     - cron: '0 4 * * 1'
   workflow_dispatch:
@@ -39,6 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install build dependencies
@@ -79,6 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Install build dependencies
@@ -101,6 +113,8 @@ jobs:
           cat version.env >> "$GITHUB_ENV"
           mkdir -p dist
           cp version.env dist/version.env
+      - name: Regression tests
+        run: cargo +"$RUST_VERSION" test --locked --workspace
       - name: Build Linux ARM64 custom release
         run: |
           bash scripts/build-release.sh --version "$CUSTOM_VERSION" --target aarch64-unknown-linux-gnu --out-dir dist
@@ -117,6 +131,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7

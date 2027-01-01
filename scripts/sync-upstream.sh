@@ -12,7 +12,13 @@ repo_root=$(git rev-parse --show-toplevel 2>/dev/null) || fail 'not inside a git
 cd "$repo_root"
 
 upstream_repo=${OXRIFT_UPSTREAM_REPO:-}
-upstream_url=${OXRIFT_UPSTREAM_URL:-https://github.com/hajidishu/oxrift}
+upstream_remote=${OXRIFT_UPSTREAM_REMOTE:-}
+upstream_remote_explicit=0
+if [[ -n $upstream_remote ]]; then
+    upstream_remote_explicit=1
+fi
+upstream_url=${OXRIFT_UPSTREAM_URL:-}
+default_upstream_url='https://github.com/hajidishu/oxrift'
 upstream_ref=${OXRIFT_UPSTREAM_REF:-}
 revision=
 merge_only=0
@@ -24,6 +30,7 @@ tests_cmd=${OXRIFT_SYNC_TEST_CMD:-"cargo test --locked --workspace"}
 while (($#)); do
     case $1 in
         --upstream-repo) upstream_repo=${2:-}; shift 2 ;;
+        --upstream-remote) upstream_remote=${2:-}; upstream_remote_explicit=1; shift 2 ;;
         --upstream-url) upstream_url=${2:-}; shift 2 ;;
         --upstream-ref) upstream_ref=${2:-}; shift 2 ;;
         --revision) revision=${2:-}; shift 2 ;;
@@ -32,8 +39,9 @@ while (($#)); do
         --out-dir) out_dir=${2:-}; shift 2 ;;
         --profile) build_profile=${2:-}; shift 2 ;;
         -h|--help)
-            echo 'sync-upstream.sh [--upstream-repo PATH|URL] [--upstream-url URL] [--upstream-ref vX.Y.Z] [--revision N] [--merge-only] [--version-out FILE] [--out-dir dist] [--profile release|dev]'
-            echo 'env: OXRIFT_SYNC_TEST_CMD (default: cargo test --locked --workspace)'
+            echo 'sync-upstream.sh [--upstream-repo PATH|URL] [--upstream-remote NAME] [--upstream-url URL] [--upstream-ref vX.Y.Z] [--revision N] [--merge-only] [--version-out FILE] [--out-dir dist] [--profile release|dev]'
+            echo 'Default upstream source: git remote "upstream" when configured (never "origin"), else https://github.com/hajidishu/oxrift.'
+            echo 'env: OXRIFT_UPSTREAM_REMOTE, OXRIFT_UPSTREAM_URL, OXRIFT_UPSTREAM_REPO, OXRIFT_SYNC_TEST_CMD'
             exit 0 ;;
         *) fail "unknown option $1" ;;
     esac
@@ -71,16 +79,37 @@ latest_stable_remote() {
     printf '%s' "$best"
 }
 
+# Resolve the official upstream source:
+# 1. Explicit --upstream-repo / OXRIFT_UPSTREAM_REPO (local path or URL)
+# 2. Explicit --upstream-url / OXRIFT_UPSTREAM_URL
+# 3. Configured git remote (default "upstream", NEVER "origin")
+# 4. Canonical official upstream URL https://github.com/hajidishu/oxrift
+fetch_target=
+source_desc=
+if [[ -n $upstream_repo ]]; then
+    fetch_target=$upstream_repo
+    source_desc=$upstream_repo
+elif [[ -n $upstream_url ]]; then
+    fetch_target=$upstream_url
+    source_desc=$upstream_url
+else
+    remote_name=${upstream_remote:-upstream}
+    if remote_url=$(git remote get-url "$remote_name" 2>/dev/null); then
+        fetch_target=$remote_name
+        source_desc="remote $remote_name ($remote_url)"
+    elif (( upstream_remote_explicit )); then
+        fail "configured --upstream-remote '$remote_name' does not exist in git remotes"
+    else
+        fetch_target=$default_upstream_url
+        source_desc=$default_upstream_url
+    fi
+fi
+
 if [[ -z $upstream_ref ]]; then
     if [[ -n $upstream_repo && -d $upstream_repo ]]; then
         upstream_ref=$(latest_stable_local "$upstream_repo")
-        source_desc=$upstream_repo
-    elif [[ -n $upstream_repo ]]; then
-        upstream_ref=$(latest_stable_remote "$upstream_repo")
-        source_desc=$upstream_repo
     else
-        upstream_ref=$(latest_stable_remote "$upstream_url")
-        source_desc=$upstream_url
+        upstream_ref=$(latest_stable_remote "$fetch_target")
     fi
 fi
 [[ $upstream_ref =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "no official stable vX.Y.Z tag found (got '$upstream_ref')"
@@ -92,13 +121,8 @@ fi
 
 # Ensure the official tag commit is available locally without creating remotes.
 if ! git rev-parse -q --verify "refs/tags/$upstream_ref^{commit}" >/dev/null; then
-    if [[ -n $upstream_repo ]]; then
-        git fetch --no-tags "$upstream_repo" "refs/tags/$upstream_ref:refs/tags/$upstream_ref" \
-            || fail "cannot fetch upstream tag $upstream_ref from $upstream_repo"
-    else
-        git fetch --no-tags "$upstream_url" "refs/tags/$upstream_ref:refs/tags/$upstream_ref" \
-            || fail "cannot fetch upstream tag $upstream_ref from $upstream_url"
-    fi
+    git fetch --no-tags "$fetch_target" "refs/tags/$upstream_ref:refs/tags/$upstream_ref" \
+        || fail "cannot fetch upstream tag $upstream_ref from $source_desc"
 fi
 merge_target=$(git rev-parse "refs/tags/$upstream_ref^{commit}")
 base_commit=$(git rev-parse HEAD)
