@@ -13,7 +13,10 @@ use std::{
     borrow::Cow,
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -131,6 +134,7 @@ async fn run(
         ..Default::default()
     };
     let last_sync = Arc::new(Mutex::new(Instant::now()));
+    let listener_healthy = Arc::new(AtomicBool::new(false));
     let mut state = SyncState::default();
     let (schedule, schedule_rx) = watch::channel(None);
     let stop_reporter = CancellationToken::new();
@@ -139,12 +143,20 @@ async fn run(
         users.clone(),
         schedule_rx,
         stop_reporter.clone(),
+        listener_healthy.clone(),
     ));
     let mut pull_interval = Duration::from_secs(5);
     loop {
         let update = tokio::select! {
             _ = stop.cancelled() => break,
-            result = sync(&binding, &shared, &mut accounts, &last_sync, &mut state) => result
+            result = sync(
+                &binding,
+                &shared,
+                &mut accounts,
+                &last_sync,
+                &mut state,
+                &listener_healthy,
+            ) => result
         };
         state.geodata.release_unused();
         match update {
@@ -182,6 +194,7 @@ async fn run(
         }
     }
 
+    listener_healthy.store(false, Ordering::Release);
     state.geodata.stop().await;
     if let Some(running) = state.running {
         running.cancellation.cancel();
@@ -200,6 +213,7 @@ async fn sync(
     accounts: &mut Accounts,
     last_sync: &Arc<Mutex<Instant>>,
     state: &mut SyncState,
+    listener_healthy: &Arc<AtomicBool>,
 ) -> Result<Option<(Duration, Duration, u64)>> {
     let SyncState {
         limited,
@@ -318,6 +332,15 @@ async fn sync(
     }
     if let Err(error) = user_result {
         log::warn!("{}: user synchronization: {error:#}", binding.name);
+    }
+    match &node_result {
+        Ok(Some(_)) => listener_healthy.store(running.is_some(), Ordering::Release),
+        Ok(None) => {
+            if running.is_none() {
+                listener_healthy.store(false, Ordering::Release);
+            }
+        }
+        Err(_) => listener_healthy.store(false, Ordering::Release),
     }
     node_result
 }

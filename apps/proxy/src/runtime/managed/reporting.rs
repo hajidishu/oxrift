@@ -3,6 +3,10 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -26,6 +30,7 @@ pub(super) async fn run(
     users: std::sync::Arc<Users>,
     mut schedule: watch::Receiver<Option<(Duration, u64)>>,
     stop: CancellationToken,
+    listener_healthy: Arc<AtomicBool>,
 ) {
     let mut journal = None;
     let started = std::time::Instant::now();
@@ -47,35 +52,51 @@ pub(super) async fn run(
         if let Err(error) = report(&binding, &users, &mut journal, threshold).await {
             log::warn!("{}: traffic report: {error:#}", binding.name);
         }
-        let online = users.online().into_iter().collect::<BTreeMap<_, _>>();
+        let healthy = listener_healthy.load(Ordering::Acquire);
+        let online: BTreeMap<u64, Vec<std::net::IpAddr>> = if healthy {
+            users.online().into_iter().collect()
+        } else {
+            BTreeMap::new()
+        };
         if let Err(error) = binding.adapter.online(binding.id, &online).await {
             log::warn!("{}: online report: {error:#}", binding.name);
         }
         let active_users = online.len() as u64;
+        let active_connections = if healthy { users.active_connections() } else { 0 };
+        let total_connections = users.total_connections();
         if let Some(sampler) = &mut status_sampler {
-            match sampler.sample().await {
-                Ok(sample) => {
-                    let status = NodeStatus {
-                        cpu: sample.cpu,
-                        mem: sample.mem,
-                        swap: sample.swap.unwrap_or_default(),
-                        disk: sample.disk.unwrap_or_default(),
-                    };
-                    let total_users = users.active_specs().len() as u64;
-                    let metrics = node_metrics(
-                        active_users,
-                        total_users,
-                        started.elapsed().as_secs(),
-                    );
-                    if let Err(error) = binding.adapter.node_status(binding.id, &status, &metrics).await {
-                        log::warn!("{}: node status report: {error:#}", binding.name);
-                    }
-                }
+            let status = match sampler.sample().await {
+                Ok(sample) => Some(NodeStatus {
+                    cpu: sample.cpu,
+                    mem: sample.mem,
+                    swap: sample.swap.unwrap_or_default(),
+                    disk: sample.disk.unwrap_or_default(),
+                }),
                 Err(error) if !status_warned => {
                     status_warned = true;
                     log::warn!("{}: node status sample: {error:#}", binding.name);
+                    None
                 }
-                Err(error) => log::debug!("{}: node status sample: {error:#}", binding.name),
+                Err(error) => {
+                    log::debug!("{}: node status sample: {error:#}", binding.name);
+                    None
+                }
+            };
+            let total_users = users.active_specs().len() as u64;
+            let metrics = node_metrics(
+                active_users,
+                total_users,
+                active_connections,
+                total_connections,
+                healthy,
+                started.elapsed().as_secs(),
+            );
+            if let Err(error) = binding
+                .adapter
+                .node_status(binding.id, status.as_ref(), &metrics)
+                .await
+            {
+                log::warn!("{}: node status report: {error:#}", binding.name);
             }
         }
     }
@@ -91,12 +112,21 @@ pub(super) async fn run(
     }
 }
 
-fn node_metrics(active_users: u64, total_users: u64, uptime: u64) -> NodeMetrics {
+fn node_metrics(
+    active_users: u64,
+    total_users: u64,
+    active_connections: u64,
+    total_connections: u64,
+    kernel_status: bool,
+    uptime: u64,
+) -> NodeMetrics {
     NodeMetrics {
         uptime,
         active_users,
         total_users,
-        kernel_status: true,
+        active_connections,
+        total_connections,
+        kernel_status,
     }
 }
 
@@ -349,10 +379,14 @@ mod tests {
 
     #[test]
     fn node_metrics_distinguishes_active_and_total_users() {
-        let metrics = node_metrics(2, 5, 42);
+        let metrics = node_metrics(2, 5, 3, 9, true, 42);
         assert_eq!(metrics.uptime, 42);
         assert_eq!(metrics.active_users, 2);
         assert_eq!(metrics.total_users, 5);
+        assert_eq!(metrics.active_connections, 3);
+        assert_eq!(metrics.total_connections, 9);
         assert!(metrics.kernel_status);
+        let unhealthy = node_metrics(0, 5, 0, 9, false, 43);
+        assert!(!unhealthy.kernel_status);
     }
 }

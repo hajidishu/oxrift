@@ -16,9 +16,26 @@ use super::{super::connections::Shared, sources::NodeSource};
 
 pub(crate) use node::NodeWorker;
 
+const SHARED_DEVICE_RECENT: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+struct SharedDeviceState {
+    active: BTreeMap<u64, BTreeMap<std::net::IpAddr, usize>>,
+    recent: BTreeMap<u64, BTreeMap<std::net::IpAddr, std::time::Instant>>,
+}
+
+impl SharedDeviceState {
+    fn prune_recent(&mut self, now: std::time::Instant) {
+        self.recent.retain(|_, devices| {
+            devices.retain(|_, at| now.duration_since(*at) < SHARED_DEVICE_RECENT);
+            !devices.is_empty()
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SharedDeviceTracker {
-    users: std::sync::Mutex<BTreeMap<u64, BTreeMap<std::net::IpAddr, usize>>>,
+    state: std::sync::Mutex<SharedDeviceState>,
 }
 
 impl SharedDevices for SharedDeviceTracker {
@@ -27,42 +44,84 @@ impl SharedDevices for SharedDeviceTracker {
         uid: u64,
         ip: std::net::IpAddr,
         limit: usize,
-    ) -> anyhow::Result<bool> {
-        let mut users = self
-            .users
+    ) -> anyhow::Result<proxy_core::users::SharedDeviceOpen> {
+        let mut state = self
+            .state
             .lock()
             .expect("shared device tracker lock poisoned");
-        let devices = users.entry(uid).or_default();
-        if let Some(connections) = devices.get_mut(&ip) {
+        let now = std::time::Instant::now();
+        state.prune_recent(now);
+        let was_recent = state
+            .recent
+            .get(&uid)
+            .is_some_and(|devices| devices.contains_key(&ip));
+        let active = state.active.entry(uid).or_default();
+        if let Some(connections) = active.get_mut(&ip) {
             *connections = connections.saturating_add(1);
-            return Ok(true);
+            return Ok(proxy_core::users::SharedDeviceOpen {
+                existing: true,
+                recent: true,
+            });
         }
         anyhow::ensure!(
-            devices.len() < limit,
+            active.len() < limit,
             "global device limit reached across local nodes"
         );
-        devices.insert(ip, 1);
-        Ok(false)
+        active.insert(ip, 1);
+        Ok(proxy_core::users::SharedDeviceOpen {
+            existing: false,
+            recent: was_recent,
+        })
     }
 
     fn close(&self, uid: u64, ip: std::net::IpAddr) {
-        let mut users = self
-            .users
+        let mut state = self
+            .state
             .lock()
             .expect("shared device tracker lock poisoned");
-        let Some(devices) = users.get_mut(&uid) else {
-            return;
-        };
-        if let Some(connections) = devices.get_mut(&ip) {
-            if *connections <= 1 {
-                devices.remove(&ip);
-            } else {
-                *connections -= 1;
+        let now = std::time::Instant::now();
+        state.prune_recent(now);
+        let mut empty = false;
+        if let Some(active) = state.active.get_mut(&uid) {
+            if let Some(connections) = active.get_mut(&ip) {
+                if *connections <= 1 {
+                    active.remove(&ip);
+                } else {
+                    *connections -= 1;
+                }
             }
+            empty = active.is_empty();
         }
-        if devices.is_empty() {
-            users.remove(&uid);
+        if empty {
+            state.active.remove(&uid);
         }
+        state
+            .recent
+            .entry(uid)
+            .or_default()
+            .insert(ip, now);
+    }
+
+    fn cancel_open(&self, uid: u64, ip: std::net::IpAddr) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("shared device tracker lock poisoned");
+        let mut empty = false;
+        if let Some(active) = state.active.get_mut(&uid) {
+            if let Some(connections) = active.get_mut(&ip) {
+                if *connections <= 1 {
+                    active.remove(&ip);
+                } else {
+                    *connections -= 1;
+                }
+            }
+            empty = active.is_empty();
+        }
+        if empty {
+            state.active.remove(&uid);
+        }
+        // Do not add the rejected IP to recent.
     }
 }
 
