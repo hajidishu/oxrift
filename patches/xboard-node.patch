@@ -16,10 +16,10 @@ index 2d8b548..2ca063b 100644
            tag="v${version#oxrift }"
 diff --git a/.github/workflows/xboard-sync.yml b/.github/workflows/xboard-sync.yml
 new file mode 100644
-index 0000000..0c1a343
+index 0000000..7f537e2
 --- /dev/null
 +++ b/.github/workflows/xboard-sync.yml
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,158 @@
 +name: Xboard custom sync and release gate
 +
 +# Detects the latest official stable Oxrift release, merges it into the
@@ -52,6 +52,7 @@ index 0000000..0c1a343
 +
 +env:
 +  RUST_VERSION: '1.92.0'
++  RUSTUP_TOOLCHAIN: '1.92.0'
 +  AWS_LC_SYS_PREBUILT_NASM: '1'
 +
 +jobs:
@@ -844,10 +845,10 @@ index 0000000..f0b5601
 +}
 diff --git a/apps/proxy/tests/xboard_node_runtime.rs b/apps/proxy/tests/xboard_node_runtime.rs
 new file mode 100644
-index 0000000..73e2526
+index 0000000..1d9cb43
 --- /dev/null
 +++ b/apps/proxy/tests/xboard_node_runtime.rs
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,530 @@
 +use std::{
 +    collections::HashMap,
 +    sync::{Arc, Mutex},
@@ -871,6 +872,7 @@ index 0000000..73e2526
 +
 +struct MockState {
 +    ports: HashMap<u64, u16>,
++    configs: HashMap<u64, Value>,
 +    config_etag: String,
 +    users_etag: String,
 +    records: Vec<Recorded>,
@@ -944,7 +946,7 @@ index 0000000..73e2526
 +                    (304, Value::Null, vec![])
 +                } else {
 +                    let port = *state.ports.get(&node_id).unwrap_or(&0);
-+                    let config = json!({
++                    let config = state.configs.get(&node_id).cloned().unwrap_or_else(|| json!({
 +                        "protocol": "vless",
 +                        "listen_ip": "127.0.0.1",
 +                        "server_port": port,
@@ -953,7 +955,7 @@ index 0000000..73e2526
 +                        "tls": 0,
 +                        "flow": "",
 +                        "base_config": {"pull_interval": 1, "push_interval": 1}
-+                    });
++                    }));
 +                    (
 +                        200,
 +                        config,
@@ -1168,6 +1170,7 @@ index 0000000..73e2526
 +    let port13 = free_port();
 +    let state = Arc::new(Mutex::new(MockState {
 +        ports: HashMap::from([(12, port12), (13, port13)]),
++        configs: HashMap::new(),
 +        config_etag: "config-runtime-1".into(),
 +        users_etag: "users-runtime-1".into(),
 +        records: Vec::new(),
@@ -1222,6 +1225,7 @@ index 0000000..73e2526
 +    let port13 = free_port();
 +    let state = Arc::new(Mutex::new(MockState {
 +        ports: HashMap::from([(12, port12), (13, port13)]),
++        configs: HashMap::new(),
 +        config_etag: "config-runtime-2".into(),
 +        users_etag: "users-runtime-2".into(),
 +        records: Vec::new(),
@@ -1270,6 +1274,110 @@ index 0000000..73e2526
 +        }
 +    }
 +    assert!(locked.handshakes >= 2);
++}
++
++#[tokio::test]
++async fn runtime_node_mode_applies_vless_shadowsocks_hysteria2_and_anytls_configs() {
++    let vless_port = free_port();
++    let ss_port = free_port();
++    let hy2_port = free_port();
++    let anytls_port = free_port();
++    let mut configs = HashMap::new();
++    configs.insert(
++        12,
++        json!({
++            "protocol": "vless",
++            "listen_ip": "127.0.0.1",
++            "server_port": vless_port,
++            "network": "tcp",
++            "networkSettings": {},
++            "tls": 0,
++            "flow": "",
++            "base_config": {"pull_interval": 1, "push_interval": 1}
++        }),
++    );
++    configs.insert(
++        13,
++        json!({
++            "protocol": "shadowsocks",
++            "listen_ip": "127.0.0.1",
++            "server_port": ss_port,
++            "cipher": "aes-128-gcm",
++            "plugin": "",
++            "plugin_opts": "",
++            "server_key": null,
++            "base_config": {"pull_interval": 1, "push_interval": 1}
++        }),
++    );
++    configs.insert(
++        14,
++        json!({
++            "protocol": "hysteria",
++            "listen_ip": "127.0.0.1",
++            "server_port": hy2_port,
++            "version": 2,
++            "host": "example.com",
++            "server_name": "example.com",
++            "tls_settings": {"server_name": "example.com"},
++            "cert_config": {"cert_mode": "self", "domain": "example.com"},
++            "up_mbps": 50,
++            "down_mbps": 50,
++            "obfs": "salamander",
++            "obfs-password": "salamander-drill-password",
++            "base_config": {"pull_interval": 1, "push_interval": 1}
++        }),
++    );
++    configs.insert(
++        15,
++        json!({
++            "protocol": "anytls",
++            "listen_ip": "127.0.0.1",
++            "server_port": anytls_port,
++            "server_name": "example.com",
++            "tls_settings": {"server_name": "example.com"},
++            "cert_config": {"cert_mode": "self", "domain": "example.com"},
++            "padding_scheme": "stop=8",
++            "base_config": {"pull_interval": 1, "push_interval": 1}
++        }),
++    );
++    let state = Arc::new(Mutex::new(MockState {
++        ports: HashMap::from([
++            (12, vless_port),
++            (13, ss_port),
++            (14, hy2_port),
++            (15, anytls_port),
++        ]),
++        configs,
++        config_etag: "config-runtime-protocols".into(),
++        users_etag: "users-runtime-protocols".into(),
++        records: Vec::new(),
++        handshakes: 0,
++    }));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13, 14, 15]\n    websocket: false\n    metrics: false\n    device_sync: false\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(vless_port).await;
++    wait_tcp(ss_port).await;
++    wait_tcp(anytls_port).await;
++    // Hysteria2 is a native UDP listener; binding the same UDP port must fail.
++    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
++    loop {
++        if std::net::UdpSocket::bind(("127.0.0.1", hy2_port)).is_err() {
++            break;
++        }
++        if tokio::time::Instant::now() >= deadline {
++            panic!("hysteria2 UDP listener was not bound on {hy2_port}");
++        }
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++    instance.stop().await.expect("stop runtime");
++    let locked = state.lock().unwrap();
++    for id in [12u64, 13, 14, 15] {
++        assert!(locked.count("/api/v2/server/config", Some(id)) >= 1);
++        assert!(locked.count("/api/v2/server/user", Some(id)) >= 1);
++    }
 +}
 diff --git a/crates/panel-adapters/src/lib.rs b/crates/panel-adapters/src/lib.rs
 index 8418ebb..6bc9ffd 100644
@@ -2596,10 +2704,10 @@ index 6068b71..c29a4f8 100644
          let scheme = match url.scheme() {
 diff --git a/crates/panel-adapters/tests/xboard_node.rs b/crates/panel-adapters/tests/xboard_node.rs
 new file mode 100644
-index 0000000..898a150
+index 0000000..4fd9fb0
 --- /dev/null
 +++ b/crates/panel-adapters/tests/xboard_node.rs
-@@ -0,0 +1,738 @@
+@@ -0,0 +1,778 @@
 +use std::{
 +    collections::{BTreeMap, HashMap},
 +    net::IpAddr,
@@ -2646,7 +2754,7 @@ index 0000000..898a150
 +struct MockState {
 +    handshake: Value,
 +    configs: HashMap<u64, Value>,
-+    users: HashMap<u64, Value>,
++    users_override: Option<Value>,
 +    alive: HashMap<u64, usize>,
 +    config_etag: String,
 +    users_etag: String,
@@ -2662,7 +2770,7 @@ index 0000000..898a150
 +        Self {
 +            handshake: json!({"websocket": {"enabled": false}}),
 +            configs: HashMap::new(),
-+            users: HashMap::new(),
++            users_override: None,
 +            alive: HashMap::new(),
 +            config_etag: "etag-config-1".into(),
 +            users_etag: "etag-users-1".into(),
@@ -2795,7 +2903,11 @@ index 0000000..898a150
 +            {
 +                return (304, Value::Null, vec![("ETag".into(), format!("\"{}\"", state.users_etag))]);
 +            }
-+            (200, users_fixture(), vec![("ETag".into(), format!("\"{}\"", state.users_etag))])
++            (
++                200,
++                state.users_override.clone().unwrap_or_else(users_fixture),
++                vec![("ETag".into(), format!("\"{}\"", state.users_etag))],
++            )
 +        }
 +        ("POST", "/api/v2/server/report") => (200, json!({"data": true}), vec![]),
 +        ("GET", "/api/v1/server/UniProxy/alivelist") => {
@@ -3337,6 +3449,42 @@ index 0000000..898a150
 +        .unwrap();
 +    assert!(!xboard.wants_node_status());
 +    assert!(Panel::device_counts(&xboard, 12, Duration::from_secs(60)).is_none());
++}
++
++#[tokio::test]
++async fn node_mode_user_updates_drop_expired_or_banned_users() {
++    let (state, base) = start_with_node().await;
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let initial = match Panel::users(&xboard, 12, None).await.unwrap() {
++        Update::Changed { value, etag } => (value, etag),
++        Update::Unchanged => panic!("expected initial users"),
++    };
++    assert_eq!(initial.0.specs.len(), 2);
++    // Panel excludes expired/banned/over-quota users from the next snapshot
++    // and changes the ETag; the node-side replace then revokes them.
++    {
++        let mut locked = state.lock().unwrap();
++        locked.users_etag = "etag-users-2".into();
++        locked.users_override = Some(json!({"users": [
++            {"id": 8, "uuid": "11111111-2222-4333-8444-666666666666", "speed_limit": 0, "device_limit": 0}
++        ]}));
++    }
++    let updated = match Panel::users(&xboard, 12, initial.1.as_deref()).await.unwrap() {
++        Update::Changed { value, etag } => {
++            assert_eq!(etag.as_deref(), Some("\"etag-users-2\""));
++            value
++        }
++        Update::Unchanged => panic!("expected changed users"),
++    };
++    assert_eq!(updated.specs.len(), 1);
++    assert_eq!(updated.specs[0].uid, 8);
 +}
 diff --git a/crates/proxy-config/src/load.rs b/crates/proxy-config/src/load.rs
 index daec218..fd36703 100644
@@ -5315,10 +5463,10 @@ index ae7fb7d..dd58793
 +printf 'Oxrift %s 已安装%s。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$( ((local_mode)) && echo '（本地演练模式，未启动 systemd）' || echo '并启动' )" "$config"
 diff --git a/scripts/package-release.sh b/scripts/package-release.sh
 new file mode 100755
-index 0000000..18c9540
+index 0000000..f2787f1
 --- /dev/null
 +++ b/scripts/package-release.sh
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,121 @@
 +#!/usr/bin/env bash
 +# Package already-built release assets into versioned -xb.N artifacts.
 +# Gate: refuses to package if any requested platform asset is missing,
@@ -5410,13 +5558,16 @@ index 0000000..18c9540
 +    mkdir -p "$stage/docs"
 +    cp "$root/docs/xboard-node.md" "$stage/docs/xboard-node.md"
 +    printf 'version=%s\nplatform=%s\nasset=%s\n' "$version" "$platform" "$asset" > "$stage/RELEASE"
-+    cp "$input_dir/$asset" "$out_dir/$asset"
-+    archive="$out_dir/packages/oxrift-xboard-${version}-${platform}.tar.gz"
++    if [[ ! "$out_dir/$asset" -ef "$input_dir/$asset" ]]; then
++        cp "$input_dir/$asset" "$out_dir/$asset"
++    fi
++    archive_rel="packages/oxrift-xboard-${version}-${platform}.tar.gz"
++    archive="$out_dir/$archive_rel"
 +    tar -czf "$archive" -C "$stage" .
 +    rm -rf -- "$stage"
 +    {
 +        printf '%s\n' "$version" > "$out_dir/VERSION"
-+        (cd "$out_dir" && sha256sum "$asset" "$archive")
++        (cd "$out_dir" && sha256sum "$asset" "$archive_rel")
 +    } > "$out_dir/SHA256SUMS.$platform"
 +    packaged+=("$archive")
 +done
