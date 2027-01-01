@@ -49,6 +49,7 @@ struct MockState {
     config_etag: String,
     users_etag: String,
     config_status: u16,
+    alivelist_status: u16,
     alivelist_delays: HashMap<u64, Duration>,
     fail_next_reports: usize,
     ws_auth_node_id: Option<u64>,
@@ -68,6 +69,7 @@ impl Default for MockState {
             config_etag: "etag-config-1".into(),
             users_etag: "etag-users-1".into(),
             config_status: 200,
+            alivelist_status: 200,
             alivelist_delays: HashMap::new(),
             fail_next_reports: 0,
             ws_auth_node_id: None,
@@ -230,6 +232,9 @@ fn respond(state: &Arc<Mutex<MockState>>, request: &RequestRecord) -> (u16, Valu
             }
         }
         ("GET", "/api/v1/server/UniProxy/alivelist") => {
+            if state.alivelist_status != 200 {
+                return (state.alivelist_status, json!({"message": "alivelist error"}), vec![]);
+            }
             let alive: serde_json::Map<String, Value> = state
                 .alive
                 .iter()
@@ -1315,4 +1320,162 @@ async fn node_mode_decodes_null_or_missing_device_limit_as_unlimited() {
     };
     assert_eq!(users.specs.len(), 2);
     assert!(users.specs.iter().all(|spec| spec.device_limit == 0));
+}
+
+#[tokio::test]
+async fn handshake_change_flag_survives_failed_config_get() {
+    let (state, base) = start_with_node().await;
+    let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let etag = match Panel::node(&xboard, 12, None).await.unwrap() {
+        Update::Changed { etag, .. } => etag.expect("initial etag"),
+        Update::Unchanged => panic!("expected initial node config"),
+    };
+    // Handshake updates intervals for node 12.
+    {
+        let mut locked = state.lock().unwrap();
+        locked.handshake = json!({
+            "websocket": {"enabled": true, "ws_url": ws_url},
+            "settings": {"pull_interval": 9, "push_interval": 4}
+        });
+        locked.ws_steps = vec![WsStep::Close];
+    }
+    assert!(xboard.watch_node(12, |_| {}).await.unwrap());
+
+    // First config GET fails with 500; change flag must NOT be lost.
+    state.lock().unwrap().config_status = 500;
+    assert!(Panel::node(&xboard, 12, Some(&etag)).await.is_err());
+
+    // Second config GET succeeds and MUST still skip ETag to apply new intervals.
+    state.lock().unwrap().config_status = 200;
+    let node = match Panel::node(&xboard, 12, Some(&etag)).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("failed GET must preserve handshake change flag and skip ETag"),
+    };
+    assert_eq!(node.pull_interval, Duration::from_secs(9));
+    assert_eq!(node.push_interval, Duration::from_secs(4));
+
+    // After success, the flag is cleared so a subsequent call with the same ETag returns 304.
+    assert!(matches!(
+        Panel::node(&xboard, 12, Some(&etag)).await.unwrap(),
+        Update::Unchanged
+    ));
+}
+
+#[tokio::test]
+async fn machine_mode_accepts_lenient_multiplex_fields_while_node_mode_rejects() {
+    let (state, base) = start_with_node().await;
+    let machine = Xboard::new(
+        &base,
+        7,
+        "machine-token-value".into(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let node_panel = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+
+    for (label, multiplex) in [
+        (
+            "unknown multiplex field",
+            json!({"enabled": true, "protocol": "yamux", "unknown_nested": 123}),
+        ),
+        (
+            "unknown brutal field",
+            json!({"enabled": true, "protocol": "yamux", "brutal": {"enabled": false, "extra_brutal": true}}),
+        ),
+        (
+            "min_streams",
+            json!({"enabled": true, "protocol": "yamux", "min_streams": 2}),
+        ),
+    ] {
+        let mut cfg = vless_fixture();
+        cfg["multiplex"] = multiplex;
+        state.lock().unwrap().configs.insert(12, cfg);
+
+        let machine_node = match Panel::node(&machine, 12, None).await {
+            Ok(Update::Changed { value, .. }) => value,
+            Ok(Update::Unchanged) => panic!("machine mode unexpectedly returned Unchanged for {label}"),
+            Err(error) => panic!("machine mode must accept {label}, got {error:#}"),
+        };
+        assert!(machine_node.multiplex.is_some());
+
+        let err = match Panel::node(&node_panel, 12, None).await {
+            Ok(_) => panic!("node mode must reject {label}"),
+            Err(error) => format!("{error:#}"),
+        };
+        if label == "min_streams" {
+            assert!(
+                err.contains("Xboard multiplex.min_streams is not supported"),
+                "unexpected error for {label}: {err}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn alivelist_dirty_flag_survives_failed_refresh_and_bypasses_ttl_on_retry() {
+    let (state, base) = start_with_node().await;
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    // Initial fetch populates cache with {7: 2}.
+    let first = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(first.count(7), Some(2));
+    assert_eq!(alivelist_count(&state, 12), 1);
+
+    // Invalidate cache, then fail the first refresh with 500.
+    xboard.invalidate_devices(12);
+    state.lock().unwrap().alivelist_status = 500;
+    assert!(
+        Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+            .unwrap()
+            .await
+            .is_err()
+    );
+    assert_eq!(alivelist_count(&state, 12), 2);
+
+    // Update panel state to {7: 0} and restore 200. Second call within TTL MUST
+    // still bypass cache and fetch the new value instead of returning stale {7: 2}.
+    {
+        let mut locked = state.lock().unwrap();
+        locked.alivelist_status = 200;
+        locked.alive.insert(7, 0);
+    }
+    let refreshed = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .unwrap()
+        .await
+        .expect("retry after failed invalidated refresh must succeed");
+    assert_eq!(refreshed.count(7), Some(0));
+    assert_eq!(alivelist_count(&state, 12), 3);
+
+    // Subsequent call within TTL uses the newly cached {7: 0}.
+    let cached = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(cached.count(7), Some(0));
+    assert_eq!(alivelist_count(&state, 12), 3);
 }

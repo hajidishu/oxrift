@@ -137,12 +137,36 @@ pub(super) fn validate_node_fields(value: &Value) -> Result<()> {
         }
     }
     if let Some(multiplex) = object.get("multiplex").and_then(Value::as_object) {
+        const KNOWN_MULTIPLEX_FIELDS: &[&str] = &[
+            "enabled",
+            "protocol",
+            "padding",
+            "max_streams",
+            "min_streams",
+            "max_connections",
+            "brutal",
+        ];
+        for key in multiplex.keys() {
+            ensure!(
+                KNOWN_MULTIPLEX_FIELDS.contains(&key.as_str()),
+                "unsupported Xboard multiplex field {key:?}"
+            );
+        }
         ensure!(
             multiplex
                 .get("max_connections")
                 .is_none_or(Value::is_null),
             "Xboard multiplex.max_connections is not supported"
         );
+        if let Some(brutal) = multiplex.get("brutal").and_then(Value::as_object) {
+            const KNOWN_BRUTAL_FIELDS: &[&str] = &["enabled", "up_mbps", "down_mbps"];
+            for key in brutal.keys() {
+                ensure!(
+                    KNOWN_BRUTAL_FIELDS.contains(&key.as_str()),
+                    "unsupported Xboard multiplex.brutal field {key:?}"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -197,7 +221,6 @@ impl Certificate {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Multiplex {
     #[serde(default)]
     enabled: bool,
@@ -213,7 +236,6 @@ struct Multiplex {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Brutal {
     #[serde(default)]
     enabled: bool,
@@ -347,7 +369,7 @@ impl NodeResponse {
         let multiplex = self
             .multiplex
             .filter(|settings| settings.enabled)
-            .map(Multiplex::decode)
+            .map(|settings| settings.decode(strict_node))
             .transpose()?;
         let mut base = self.base_config;
         if strict_node {
@@ -482,11 +504,13 @@ impl NodeResponse {
 }
 
 impl Multiplex {
-    fn decode(self) -> Result<MultiplexInbound> {
-        ensure!(
-            self.min_streams.is_none(),
-            "Xboard multiplex.min_streams is not supported"
-        );
+    fn decode(self, strict_node: bool) -> Result<MultiplexInbound> {
+        if strict_node {
+            ensure!(
+                self.min_streams.is_none(),
+                "Xboard multiplex.min_streams is not supported"
+            );
+        }
         ensure!(
             !self.brutal.is_some_and(|settings| settings.enabled),
             "Xboard multiplex Brutal is not supported"

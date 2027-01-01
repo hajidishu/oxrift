@@ -74,6 +74,7 @@ pub(super) struct HandshakeIntervals {
 struct HandshakeEntry {
     intervals: HandshakeIntervals,
     changed: bool,
+    generation: u64,
 }
 
 struct DeviceCache {
@@ -298,26 +299,43 @@ impl Xboard {
         if entry.intervals != intervals {
             entry.intervals = intervals;
             entry.changed = true;
+            entry.generation = entry.generation.wrapping_add(1);
             return true;
         }
         false
     }
 
-    fn handshake_intervals(&self, node_id: u64) -> HandshakeIntervals {
+    pub(super) fn handshake_intervals(&self, node_id: u64) -> HandshakeIntervals {
+        self.handshake_intervals_with_gen(node_id).0
+    }
+
+    fn handshake_intervals_with_gen(&self, node_id: u64) -> (HandshakeIntervals, u64) {
         self.handshake
             .lock()
             .expect("Xboard handshake settings lock poisoned")
             .get(&node_id)
-            .map(|entry| entry.intervals)
+            .map(|entry| (entry.intervals, entry.generation))
             .unwrap_or_default()
     }
 
-    fn take_handshake_change(&self, node_id: u64) -> bool {
+    fn has_handshake_change(&self, node_id: u64) -> bool {
         self.handshake
             .lock()
             .expect("Xboard handshake settings lock poisoned")
-            .get_mut(&node_id)
-            .is_some_and(|entry| std::mem::take(&mut entry.changed))
+            .get(&node_id)
+            .is_some_and(|entry| entry.changed)
+    }
+
+    fn clear_handshake_change(&self, node_id: u64, generation: u64) {
+        let mut map = self
+            .handshake
+            .lock()
+            .expect("Xboard handshake settings lock poisoned");
+        if let Some(entry) = map.get_mut(&node_id)
+            && entry.generation == generation
+        {
+            entry.changed = false;
+        }
     }
 
     pub(super) fn is_node(&self) -> bool {
@@ -422,11 +440,6 @@ impl Xboard {
         id: u64,
         interval: Duration,
     ) -> Result<Arc<DeviceCounts>> {
-        let dirty = self
-            .device_dirty
-            .lock()
-            .expect("Xboard device dirty lock poisoned")
-            .remove(&id);
         let node_cache = {
             let mut map = self.devices.lock().expect("Xboard device cache lock poisoned");
             map.entry(id)
@@ -439,6 +452,11 @@ impl Xboard {
                 .clone()
         };
         let mut entry = node_cache.lock().await;
+        let dirty = self
+            .device_dirty
+            .lock()
+            .expect("Xboard device dirty lock poisoned")
+            .remove(&id);
         if !dirty {
             if let Some((at, counts)) = &entry.last
                 && at.elapsed() < interval
@@ -455,8 +473,16 @@ impl Xboard {
         let result = self.get::<AliveList>(id, ALIVELIST, None).await;
         let value = match result {
             Ok(Update::Changed { value, .. }) => value,
-            Ok(Update::Unchanged) => bail!("unexpected unchanged device list"),
+            Ok(Update::Unchanged) => {
+                if dirty {
+                    self.invalidate_devices(id);
+                }
+                bail!("unexpected unchanged device list");
+            }
             Err(error) => {
+                if dirty {
+                    self.invalidate_devices(id);
+                }
                 entry.failed = Some(Instant::now());
                 return Err(error);
             }
@@ -570,7 +596,7 @@ impl Xboard {
 impl Panel for Xboard {
     fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
         Box::pin(async move {
-            let force_fresh = self.auth.is_node() && self.take_handshake_change(id);
+            let force_fresh = self.auth.is_node() && self.has_handshake_change(id);
             let etag = if force_fresh { None } else { etag };
             match self.get::<Value>(id, CONFIG, etag).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
@@ -582,12 +608,15 @@ impl Panel for Xboard {
                         .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
                     let certificate = self.certificates.get(&id.to_string());
                     let mut node = response.decode(certificate, self.auth.is_node()).await?;
-                    let intervals = self.handshake_intervals(id);
+                    let (intervals, generation) = self.handshake_intervals_with_gen(id);
                     if let Some(seconds) = intervals.pull {
                         node.pull_interval = Duration::from_secs(seconds);
                     }
                     if let Some(seconds) = intervals.push {
                         node.push_interval = Duration::from_secs(seconds);
+                    }
+                    if force_fresh {
+                        self.clear_handshake_change(id, generation);
                     }
                     Ok(Update::Changed { value: node, etag })
                 }
