@@ -7,7 +7,6 @@
 - Oxrift `v0.0.7`：`hajidishu/oxrift` 提交 `48d3cb913d980d700c374b053059be52d61d7efe`
 - Xboard 参考：`cedar2025/Xboard` 提交 `d826a3b32f73bde24acce2a3ab033c6538ce121d`
 - Xboard-Node 参考：`cedar2025/Xboard-Node` 提交 `0a29338e1f102a462363ce3527417029f89bab28`（`v1.13`）
-- 只读分析报告：`/tmp/oxrift-xboard-report.md`（本地分析资料，不随仓库分发）
 
 ## 1. 功能概览
 
@@ -25,7 +24,7 @@
   - 原始在线 IP 上报（不带 v2node 的 `_nodeId` 后缀）。
 - 拉取节点配置与用户，支持用户过期/封禁/撤销（面板过滤后下一轮替换用户表，已连接会话被取消）；原始上传/下载流量上报（节点端不乘倍率，倍率由 Xboard 侧计算）；`speed_limit`（Mbps）限速生效；原始在线 IP 与连接数上报。
 - 单进程支持单机多节点：每个 `node_id` 独立配置、任务、监听、流量缓存和状态目录。
-- **不限设备与精确统计**：用户 `device_limit` 为 `0`、`null` 或缺省时视为不限设备，任何 IP/计数/`alivelist` 缓存或共享设备表异常都不得拒绝客户，同时完整统计活跃 IP、在线客户数、活跃连接数与累计连接数；`device_limit > 0` 仍按额度限制。`Xboard::report_short_connections()` 保持 `false`，同一 IP 最后一条连接断开时立即从用户设备表移除该 IP，切网不遗留旧 IP 虚高。不同来源 IP 计为不同设备（同 UID + 同 IP 多连接只算 1 台设备、1 位在线客户、N 条活跃连接）。
+- **不限设备与精确统计**：用户 `device_limit` 为 `0`、`null` 或缺省时视为不限设备，任何 IP/计数/`alivelist` 缓存或共享设备表异常都不得拒绝客户，同时完整统计活跃 IP、在线客户数、活跃连接数与累计连接数；`device_limit > 0` 仍按额度限制。**唯一例外为上游用户数据过期保护**：当 `/user` 连续同步失败超过 `max_user_staleness`（默认 30 分钟）后，上游机制（`sources.rs`、`connections.rs`）会拒绝所有用户的新连接（含不限设备用户）。`Xboard::report_short_connections()` 保持 `false`，同一 IP 最后一条连接断开时立即从用户设备表移除该 IP，切网不遗留旧 IP 虚高。不同来源 IP 计为不同设备（同 UID + 同 IP 多连接只算 1 台设备、1 位在线客户、N 条活跃连接）。
 - 节点指标 `metrics` 额外上报 `active_connections`（当前活跃会话的 `device.connections` 总和，不含已撤销用户）与 `total_connections`（成功打开会话的单调累计值）；`online[uid]` 为该用户在单节点的不同 IP 设备数。
 - 密钥通过 `--api-key-stdin` 或交互隐藏输入传入配置；日志与错误信息不包含 token（reqwest 错误统一去除 URL，响应 JSON 解码错误仅报告行列，不输出原始值）。
 - 本地停用/解绑能力：配置字段 `disabled_node_ids` 与 `oxriftctl disable-node` / `enable-node` / `unbind`，不依赖面板停用节点后自动停止的假定。
@@ -35,9 +34,9 @@
 | 能力 | 默认 | 关闭方式 | 降级/说明 |
 | --- | --- | --- | --- |
 | WebSocket 实时同步 | 开启 | `websocket: false` | 面板关闭 WS 或握手失败时自动走 HTTP 轮询；WS 返回 `Ok(false)`（面板禁用）时不触发额外刷新、不触发设备缓存失效，并按 300s 重新探测；仅当本次连接曾建立（`auth.success`，`ready == true`）后断线才触发一次 REST 补偿与设备缓存失效；WS 健康持续满 120s 才把重连退避重置为 2s，避免立即断开导致 2s 重连风暴 |
-| 握手周期设置 | 自动 | 面板不下发即忽略 | 按 `node_id` 隔离解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；合法范围 1..=86400 秒且做 `Instant::checked_add` 检查；`0`、省略 `settings`（`null`）或空数组清除该节点先前覆盖，异常类型/负数/超界/非空数组仅 `log::warn!` 并忽略，不中止 WS；机器模式完全忽略 `settings`；周期变化通过 `take_handshake_change` 强制跳过 ETag，避免 304 吞掉变更 |
-| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享设备表，分离 `active`（严格并发上限 `active.len() < limit`）与 `recent`（300s 最近活跃窗口）。`alivelist` 缓存恰好等于/低于上限（`total <= limit`，非严格超限）时，仅对 `recent` 中非活跃的同 IP 给予空闲重连豁免；新 IP 或 `total > limit` 仍拒绝。收到 WS `sync.devices`、`auth.success` 或 WS 断线补偿会使该节点 `alivelist` 缓存失效；`alivelist` 按节点粒度加锁，节点间互不阻塞；面板不支持时记录警告并保留本地限制 |
-| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；`status` 可省略，`metrics` 始终携带 `uptime`、`active_users`、`total_users`、`active_connections`、`total_connections`、`kernel_status`。即使系统采样失败（如 macOS）也上报 `metrics`（`status` 省略）；`kernel_status = listener_healthy`，仅 `apply()` 成功且存在活跃监听时为 `true`；监听不健康时上报空在线 map 以触发离线清除，不谎报在线 |
+| 握手周期设置 | 自动 | 面板不下发即忽略 | 按 `node_id` 隔离解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；合法范围 1..=86400 秒且做 `Instant::checked_add` 检查；`0`、省略 `settings`（`null`）或空数组清除该节点先前覆盖，异常类型/负数/超界/非空数组仅 `log::warn!` 并忽略，不中止 WS；机器模式完全忽略 `settings`；周期变化强制跳过 ETag 避免 304 吞掉变更，且仅在 `/config` GET 成功后才清除变更标记（失败时保留，下次重试仍跳过 ETag） |
+| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享生产 `SharedDeviceTracker`（位于 `proxy-core`），分离 `active`（严格并发上限 `active.len() < limit`）与 `recent`（300s 最近活跃窗口）。`alivelist` 缓存恰好等于/低于上限（`total <= limit`，非严格超限）时，仅对 `recent` 中非活跃的同 IP 给予空闲重连豁免；新 IP 或 `total > limit` 仍拒绝。收到 WS `sync.devices`、`auth.success`、离线清除成功或 WS 断线补偿会使该节点 `alivelist` 缓存失效，且失效标记仅在请求成功后清除（失败时恢复，下次重试仍绕过 TTL）；`alivelist` 按节点粒度加锁，节点间互不阻塞；面板不支持时记录警告并保留本地限制 |
+| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；`status` 可省略，`metrics` 始终携带 `uptime`、`active_users`、`total_users`、`active_connections`、`total_connections`、`kernel_status`。即使系统采样失败（如 macOS）也上报 `metrics`（`status` 省略）；`kernel_status` 严格由实际监听任务存活状态决定（运行中的监听任务仍在运行即为 `true`），`/config` 拉取失败（如 502/超时/解码错误）、304 或新配置应用失败但旧监听仍存活继续服务时不改变健康状态、不清空在线；首次绑定失败（拿到有效 `push_interval` 后仍启动上报循环）或监听任务真正退出/panic 时立即识别为不健康并上报 `kernel_status=false` 与空在线 |
 
 增强版能力区分：**基础版**（配置/用户/流量/在线 IP/限速/多节点）为必选；WS、全局设备数同步、节点指标为可选，均支持面板或本地关闭后的轮询/本地限制降级。
 
@@ -48,7 +47,7 @@ WebSocket 协议按 Xboard-Node node 模式实现：
 - 鉴权确认：严格要求 `auth.success` 的 `data.node_id == 当前节点 ID`（缺失或不匹配均拒绝连接并回退轮询）；
 - 事件：`sync.config`、`sync.users`、`sync.user.delta`、`sync.nodes`、`sync.devices` 作为唤醒信号触发一次带鉴权的 REST 同步（复用 Oxrift 现有机器模式的安全模型：实际状态始终由严格解码的 REST 响应应用）；`ping` 回 `pong`；
 - 重连：失败指数退避（2s→60s，仅在 `ready == true` 且持续健康 ≥120s 后重置为 2s），面板 WS 关闭（`Ok(false)`）时每 300 秒重新探测；`node_task`/`ws_task` 异常退出会记录 `log::error!`，WS 任务异常退出会触发一次 `refresh` 并继续 REST 轮询。
-- **WS 设备联动的边界**：本实现**未实现** WS `report.devices` 上报，也**未解析** `sync.devices` 中的 IP 集合；当前 `sync.devices` 仅触发 HTTP `/api/v1/server/UniProxy/alivelist` 立即刷新缓存。在线设备的增删与离线清除由 HTTP `/api/v2/server/report` 的 `alive: {uid: [...]}` / `alive: {uid: []}` 承担；真实 Xboard Redis/WS 设备联动仍未验证，不伪造 WS 设备事件。
+- **WS 设备联动的边界**：本实现**未实现** WS `report.devices` 上报，也**未解析** `sync.devices` 中的 IP 集合；当前 `sync.devices` 仅触发 HTTP `/api/v1/server/UniProxy/alivelist` 立即刷新缓存。在线设备的增删与离线清除由 HTTP `/api/v2/server/report` 的 `alive: {uid: [...]}` / `alive: {uid: []}` 承担；此外，Xboard 面板侧在节点 WS 认证 `authenticateNode` 时会调用 `clearAllNodeDevices` 清空该节点的设备缓存，因此在 WS 重连后到下一次 HTTP `alive` 上报前，面板显示的设备数会短暂偏低。真实 Xboard Redis/WS 设备联动仍未验证，不伪造 WS 设备事件。
 
 ## 2. 配置说明
 
@@ -114,7 +113,7 @@ bash scripts/install.sh --interface xbnode --api-host 'https://panel.example.com
 ```
 
 - `xbnode --node-id` 为普通节点模式（支持逗号分隔多 ID）；原有 `xbnode --machine-id 7` 仍为机器模式。
-- 未传版本时从 `OXRIFT_REPOSITORY` 指向的发布源查询最新版本；默认占位为上游地址，但脚本会**拒绝安装不带 `-xb.N` 后缀的非定制版本**，避免误装原版或覆盖定制版。请将 `OXRIFT_REPOSITORY` 指向你的定制发布仓库，或显式指定本地/远端定制版本，例如 `v0.0.7-xb.1`。
+- 默认定制发布源对齐个人 Fork `https://github.com/peter2186668355/YQnode`（可用 `--repository <URL>` 或环境变量 `OXRIFT_REPOSITORY` 覆盖，支持本地 `file://` 发布目录与本地 tarball 内的 `install.sh`）；未传版本时从该发布源查询最新定制版本。脚本会**拒绝安装不带 `-xb.N` 后缀的非定制版本**，并**拒绝从官方上游 `https://github.com/hajidishu/oxrift` 回落下载原版二进制**，避免误装原版或覆盖定制版。
 - 如确需临时安装原版，必须显式设置 `OXRIFT_ALLOW_UPSTREAM=1`；不建议在已安装定制版的机器上这样做。
 - 本地 `file://` 发布源与非 Linux systemd 环境可使用练习模式：设置 `OXRIFT_ROOT=/tmp/oxrift-root`，脚本会把安装路径映射到该根目录下并跳过 root/systemd 要求（用于本地演练，真实部署仍使用默认 `/etc/oxrift`、`/usr/local/bin` 与 systemd）。
 
@@ -123,8 +122,8 @@ bash scripts/install.sh --interface xbnode --api-host 'https://panel.example.com
 - 升级：重复执行安装命令并指定/发现新的 `vX.Y.Z-xb.N` 版本；或 `oxriftctl update [vX.Y.Z-xb.N]`。安装前若已存在配置/程序，会先自动备份到 `/etc/oxrift/backups/<UTC时间>-pre-install-XXXXXX/`。
 - 手动备份：`oxriftctl backup`，保存 `oxrift.yaml`（含所有面板绑定、节点列表、`disabled_node_ids`、`tls_certificates` 路径）、`oxrift` 二进制、`oxriftctl`、systemd unit 与版本信息；备份不包含私钥文件本体（配置中仅保留路径）。
 - 回滚：`oxriftctl rollback [备份目录名]`，默认选择最近一份备份，恢复配置、二进制、管理脚本与 unit。回滚会先把备份中的 `oxrift.yaml` 与 `oxrift` 暂存到临时文件，并用暂存的内核执行 `check --config` 预校验；预校验失败时报错并清理临时文件，不覆盖线上配置与二进制。回滚前请确认目标备份。
-- 重启健康检查与自动回滚：`restart_service()` 在非本地模式执行 `systemctl restart` 后先做一次 `is-active` 检查，等待 2 秒再复检一次，以捕获立即/短延迟启动崩溃。安装或升级后如重启/检查失败且存在 upgrade 前备份，脚本会自动调用 `restore_backup` 恢复旧配置/二进制/管理脚本/unit，并以非零退出码输出已恢复备份路径（恢复也失败时提示人工执行 `oxriftctl rollback <备份名>`）；本地演练模式可用 `OXRIFT_DRILL_FAIL_RESTART=1` 模拟重启失败，恢复期间会清除该环境变量避免递归失败。注意 systemd unit 使用 `Type=exec`，仍无法保证捕获更晚发生的异步运行时故障（如运行数分钟后崩溃，需依赖 systemd `Restart=on-failure` 与监控）。
-- 并发锁：`backup`、`rollback`、`disable-node`、`enable-node`、`unbind`、`uninstall`（非阻塞 `flock -n 9`）与主安装流程统一使用 `acquire_lock()`（`mkdir -p` 锁目录、`exec 9>`、存在 `flock` 时加锁），避免并发修改配置/备份。
+- 重启健康检查与自动回滚：`restart_service()` 在非本地模式执行 `systemctl restart` 后先做一次 `is-active` 检查，等待 2 秒再复检一次，以捕获立即/短延迟启动崩溃。`restore_backup()` 对所有关键步骤（暂存、`cp`/`install`/`mv` 覆盖、`systemctl daemon-reload` 与末尾 `restart_service`）均显式检查返回码（`|| return 1`），任意失败立即返回非 0 且绝不输出“已回滚到备份”或“已自动恢复备份”。安装或升级后如重启/检查失败且存在升级前备份，脚本会自动调用 `restore_backup` 恢复旧配置/二进制/管理脚本/unit，并以非零退出码输出已恢复备份路径；若自动回滚（含回滚后重启）也失败，则明确输出“自动回滚失败，请人工检查服务状态并执行：oxriftctl rollback <备份名>”并以非 0 退出。本地演练模式可用 `OXRIFT_DRILL_FAIL_RESTART=1` 模拟升级重启失败，叠加 `OXRIFT_DRILL_FAIL_ROLLBACK_RESTART=1` 模拟回滚重启也失败。注意 systemd unit 使用 `Type=exec`，仍无法保证捕获更晚发生的异步运行时故障（如运行数分钟后崩溃，需依赖 systemd `Restart=on-failure` 与监控）。
+- 并发锁：`edit`、`backup`、`rollback`、`disable-node`、`enable-node`、`unbind`、`uninstall`（非阻塞 `flock -n 9`）与主安装流程统一使用 `acquire_lock()`（`mkdir -p` 锁目录、`exec 9>`、存在 `flock` 时加锁），避免并发修改配置/备份。`disable-node`、`enable-node`、`unbind` 在修改配置前执行 `backup_state`，若备份失败立即中止操作（不修改配置、不打印空路径）。
 - 卸载：`oxriftctl uninstall`（1 取消、2 卸载保留配置/备份和缓存、3 删除整个配置目录）；保留配置时挂载的 `/etc/oxrift` 与备份目录仍在，可用于恢复。
 
 ### 3.3 本地停用与解绑命令
@@ -147,12 +146,12 @@ oxrift config unbind       --config /etc/oxrift/oxrift.yaml --name xboard_node
 
 `disable-node` / `enable-node` / `unbind` 使用 YAML 解析后规范化重写，会保留全部字段但不保证保留注释；执行前请先备份。
 
-**流量批次残留提醒（人工对账边界）**：只读命令 `oxriftctl traffic-status`，以及 `status`/`check`/`backup`，都会扫描 `$config_dir/.oxrift-cache/traffic/` 下所有 `.unconfirmed.json`（结果不明批次）与 `.ready.json`（待发批次），输出数量、完整路径与人工对账提示；`disable-node` 与 `unbind` 执行前也会输出同样提醒。脚本**绝不自动删除或重放**这些批次，尤其严禁盲目重放 `.unconfirmed.json`（可能重复计费）。停用/解绑前请人工核对文件内容与面板流量，再决定保留、迁移或人工处理；残留文件会一直在原路径，直到你人工处置。
+**流量批次残留提醒（人工对账边界）**：只读命令 `oxriftctl traffic-status`，以及 `status`/`check`/`backup`，都会扫描 `$config_dir/.oxrift-cache/traffic/` 下所有 `.unconfirmed.json`（结果不明批次）与 `.ready.json`（待发批次），输出数量、完整路径与人工对账提示；`disable-node` 与 `unbind` 在重启服务（使旧进程退出并将内存中的最后一周期流量落盘为 `.ready.json`）**之后**执行 `print_traffic_residue`（重启失败时退出前也会执行），确保停服/重启期间新落盘的批次不会被漏报。脚本**绝不自动删除或重放**这些批次，尤其严禁盲目重放 `.unconfirmed.json`（可能重复计费）。停用/解绑后请人工核对文件内容与面板流量，再决定保留、迁移或人工处理；残留文件会一直在原路径，直到你人工处置。
 
 ### 3.4 管理脚本帮助
 
 ```text
-oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]
+oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|traffic-status|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]
 ```
 
 ## 4. 协议配置与不支持项（明确报错）
@@ -177,7 +176,7 @@ oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|updat
 - 旧字段 `auto_tls`、`domain`、`kernel_type`、`kernel_log_level` 非空 → 报错；
 - 任意未知顶层字段（如未来新增的 Xboard 策略字段）→ 报错 `unsupported Xboard node config field ...`；
 - 证书：`cert_config.cert_mode=file/none` 而无本地 `tls_certificates` → 报错；`cert_config.cert_file/key_file` 不会被读取（安全边界，需用本地 `tls_certificates`）→ 报错；每节点 `cert_config.http_port` 非 0 → 报错（ACME HTTP-01 端口使用全局 `acme.http_01` 配置）；
-- `multiplex` 的 `brutal.enabled=true`、`max_connections` 非空、未知协议、未知嵌套字段（`Multiplex`/`Brutal` 启用 `deny_unknown_fields`）以及 `min_streams` → 报错；其中 `min_streams` 明确返回 `Xboard multiplex.min_streams is not supported`；支持的协议为 `h2mux`、`smux`、`yamux`（缺省沿用全部）；
+- `multiplex` 的 `brutal.enabled=true`、`max_connections` 非空、未知协议、未知嵌套字段（`multiplex`/`brutal`）以及 `min_streams` 在 `mode: node` 下严格报错（其中 `min_streams` 明确返回 `Xboard multiplex.min_streams is not supported`）；`mode: machine` 保持与上游 `v0.0.7` 一致的宽松兼容（忽略未知嵌套字段与 `min_streams`）；支持的协议为 `h2mux`、`smux`、`yamux`（缺省沿用全部）；
 - 不支持的 Shadowsocks cipher、Hysteria 非 v2、TUIC 非 v5、未知传输/安全组合等由核心解码器报错。
 
 ## 5. 上游同步、定制隔离与发布自动化
@@ -211,7 +210,7 @@ bash scripts/sync-upstream.sh --merge-only --version-out version.env
 
 行为与门禁：
 
-1. 只在工作区干净时执行；检测官方稳定 tag（`^v[0-9]+\.[0-9]+\.[0-9]+$`，排除 rc/beta/自定义后缀）；默认从 `https://github.com/hajidishu/oxrift` 的 tags 检测，可用 `--upstream-repo` / `--upstream-url` / `--upstream-ref` 覆盖。
+1. 只在工作区干净时执行；检测官方稳定 tag（`^v[0-9]+\.[0-9]+\.[0-9]+$`，排除 rc/beta/自定义后缀）；解析顺序为 `--upstream-repo` → `--upstream-url` → 本地 git remote（默认 `upstream`，可通过 `--upstream-remote` / `OXRIFT_UPSTREAM_REMOTE` 覆盖，**绝不回退到 `origin`**）→ 官方地址 `https://github.com/hajidishu/oxrift`。当本地仓库 `origin` 指向 `peter2186668355/YQnode`、`upstream` 指向 `hajidishu/oxrift` 时，脚本自动从 `upstream` 拉取官方稳定版。
 2. 执行 `git merge --no-ff --no-commit` 合并上游 tag；发生冲突时立即 `git merge --abort`，列出冲突文件，以退出码 10 中止，**不生成任何定制包**，并提示人工处理。
 3. 合并后校验定制改动标记；缺失则回退合并、退出码 11。
 4. 合并前记录 `BASE_COMMIT=$(git rev-parse HEAD)` 与 `UPSTREAM_COMMIT=<合并目标提交>`，读取工作区 `Cargo.toml` 版本，默认取该版本下一个未使用的 `-xb.N`（或 `--revision` 指定）；`--version-out` 输出 `BASE_VERSION`、`CUSTOM_VERSION`、`CUSTOM_TAG`、`UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`。
@@ -220,16 +219,22 @@ bash scripts/sync-upstream.sh --merge-only --version-out version.env
 7. 只有上述全部通过，才调用 `scripts/package-release.sh` 生成带 `-xb.N` 后缀的 tar.gz 包、`VERSION`、分平台 `SHA256SUMS.<platform>`、汇总 `SHA256SUMS`（覆盖所有 `oxrift-<platform>` 二进制、`packages/oxrift-xboard-<version>-<platform>.tar.gz` 与 `install.sh`，可直接 `sha256sum -c SHA256SUMS`）、`release-manifest.json` 并放在 `dist/`（默认 `dist/`，可 `--out-dir` 覆盖）。
 8. 脚本**不执行 git push、不创建远程、不创建 GitHub Release、不上传制品、不部署**。
 
-### 5.3 GitHub Actions 配置
+### 5.3 GitHub Actions 配置与全仓库工作流触发隔离
 
-`.github/workflows/xboard-sync.yml`：
+全仓库 `.github/workflows/` 触发矩阵（推送 `custom/xboard-node` 到公开 Fork `peter2186668355/YQnode` 时）：
 
-- 触发：每周定时、`workflow_dispatch`（可填 `upstream_ref` / `revision`）、推送 `custom/xboard-node` 分支；
-- `linux-amd64`（`ubuntu-22.04`）与 `linux-arm64`（`ubuntu-22.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版（与上游 `build.yml` 和 README 的 glibc 2.35 承诺一致），任一 job 冲突/失败都会使 release-gate 不执行；workflow_dispatch 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，不在 `run:` 中内联 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`）复制到 `dist/version.env` 随平台 artifact 上传；
-- `linux-amd64` job 运行完整 `cargo test --locked --workspace`；
-- 两个 job 用 `scripts/build-release.sh` 以 `-xb.N` 版本环境变量 `OXRIFT_CUSTOM_VERSION` 构建 release 二进制，校验 `--version` 输出，产物名分别为 `oxrift-linux-amd64`、`oxrift-linux-arm64`；
-- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：`checkout` 使用 `fetch-depth: 0`，校验两端 `VERSION`、`UPSTREAM_TAG`、`UPSTREAM_COMMIT`、`BASE_COMMIT` 四项一致且格式正确（`VERSION == version.env CUSTOM_VERSION`、SHA 为 40 位十六进制），合并前校验 `git rev-parse HEAD == BASE_COMMIT`，再在干净检出中运行 `sync-upstream.sh --merge-only --upstream-ref "$upstream_tag"` 重建同一上游合并提交，并校验 `git rev-parse "refs/tags/$upstream_tag^{commit}" == UPSTREAM_COMMIT`；确保打包的 `install.sh`/`README.md`/`LICENSE`/`docs/xboard-node.md` 来自合并后的树，再运行 `package-release.sh --require-linux` 生成定制发布包，上传前校验 `release/SHA256SUMS` 存在并通过 `sha256sum -c`；
-- 工作流**不推送代码、不发布 Release、不部署**；需要在人工复核后手动发布。
+| 工作流 | 推送 `custom/xboard-node` 是否触发 | 权限与行为 | 发布 Release / 打 Tag / 写上游风险 |
+| --- | --- | --- | --- |
+| `.github/workflows/build.yml`（上游继承） | **不触发**（仅监听 `branches: [main]` 与数字标签 `v[0-9]+.[0-9]+.[0-9]+`，不匹配 `custom/xboard-node` 或 `-xb.N` 标签） | 仅在 `main`、官方数字标签、PR 或手动触发运行 | 无（`release` job 仅在推送官方数字标签时执行，不写上游） |
+| `.github/workflows/docs.yml`（上游继承） | **不触发**（仅监听 `branches: [main]` 的文档变更） | `deploy` 仅在 `refs/heads/main` 且非 PR 时执行 | 无 |
+| `.github/workflows/xboard-sync.yml`（定制） | **触发**（只读校验） | 顶层 `permissions: contents: read`；执行上游 merge-only 同步、双架构 `cargo test --locked --workspace`、Linux AMD64/ARM64 release 构建并上传 workflow artifact | **无**（不 push、不打 tag、不发布 Release、不写上游；公开仓库 `ubuntu-22.04` / `ubuntu-22.04-arm` 均属 GitHub 免费标准 runner） |
+
+`.github/workflows/xboard-sync.yml` 设计与 `main` 纯净原则：
+
+- **`main` 保持纯净与 `schedule` 取舍**：Fork 优先保持 `main` 与官方 `hajidishu/oxrift` 纯净对齐，**严禁为了激活 `schedule` 定时触发而向 `main` 合入定制工作流**。GitHub Actions 仅在仓库默认分支上触发 `schedule`；在 `main` 仍为默认分支期间，通过 `push` 到 `custom/xboard-node` 或在 `custom/xboard-node` 上手动执行 `workflow_dispatch` 触发校验。如需更改默认分支以启用每周定时任务，或增加写权限，必须先上报并经维护者明确批准。三个 job 的 `actions/checkout` 均显式处理定时触发分支检出（`ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}`）。
+- **`linux-amd64`（`ubuntu-22.04`）与 `linux-arm64`（`ubuntu-22.04-arm`）**：分别运行 `sync-upstream.sh --merge-only`、完整 **`cargo test --locked --workspace`**（双架构均执行全量回归测试）及 `scripts/build-release.sh`（glibc 2.35 承诺与上游 `build.yml` 一致）；`workflow_dispatch` 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，所有 `run:` 脚本内均不含 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`）复制到 `dist/version.env` 随平台 artifact 上传。
+- **`release-gate`（`needs: [linux-amd64, linux-arm64]`）**：仅当双架构测试与构建全部成功时执行，校验两端 `VERSION`、`UPSTREAM_TAG`、`UPSTREAM_COMMIT`、`BASE_COMMIT` 四项一致且 `HEAD == BASE_COMMIT`，在干净检出中重建同一上游合并提交并校验 `refs/tags/$upstream_tag^{commit} == UPSTREAM_COMMIT`，再运行 `package-release.sh --require-linux` 生成定制发布包并在上传前执行 `sha256sum -c SHA256SUMS`。
+- **只读门禁**：`push` 与 `workflow_dispatch` 均默认**不发布 Release、不打 Tag、不 push、不部署**；维护者人工复核 workflow artifact 后再决定是否手动发布。
 
 ## 6. 测试与验证方式
 
@@ -285,13 +290,13 @@ bash scripts/drills/upstream_sync_drill.sh
 
 ### 6.1 本地真实代理连接与在线客户数/设备实测对照
 
-测试使用全回环 `127.0.0.1`：真实 VLESS TCP（`tls: 0`）监听 + 本地 TCP echo 后端 + 本地 mock Xboard 面板；断言来自 mock 记录的实际 `POST /api/v2/server/report` payload。完整矩阵另存于 `/tmp/oxrift-xboard-verification/online-count-matrix.md`（本地验证日志，不入库）。
+测试使用全回环 `127.0.0.1` / `::1`：真实 VLESS TCP（`tls: 0`）监听 + 本地 TCP echo 后端 + 本地 mock Xboard 面板；断言来自 mock 记录的实际 `POST /api/v2/server/report` payload。
 
 | 场景 | 预期 | 实测 payload（测试断言） | 面板字段与限制 |
 | --- | --- | --- | --- |
 | 已下发未连接（3 用户：`device_limit` 为 `null`、缺省、`1`） | `total_users=3`、`active_users=0`、`active_connections=0`、`total_connections=0`、`kernel_status=true`、无 `alive` 数据 | `metrics={total_users:3, active_users:0, active_connections:0, total_connections:0, kernel_status:true}`；online 上报 `alive={}`、`online={}`；无 `traffic` 上报 | `active_users`/`total_users` 写入 `SERVER_<TYPE>_METRICS`（TTL `max(300, push*3)`）；`SERVER_<TYPE>_ONLINE_USER` 只在收到非空 `traffic` 时更新 |
 | 同 UID 同 IP 2 条并发连接 | 1 台设备、1 位在线客户、2 条活跃连接 | `alive={"7":["127.0.0.1"]}`、`online={"7":1}`；`metrics={active_users:1, active_connections:2, total_connections:2}` | `alive` 原始 IP 写入 `DeviceStateService` `user_devices:<uid>`（`{nodeId}:{ip}`，TTL 300s）；`online[uid]` 写入 `USER_ONLINE_CONN_<type>_<nodeId>` 缓存 |
-| 同 UID 同时 2 个 IP（IPv4 + IPv6）共 3 条连接 | 2 台设备、1 位在线客户、3 条活跃连接 | 核心测试 `online()[uid]` 含 2 个 IP；`active_connections=3`；单 IP 最后连接断开后立即仅剩另一 IP | 不同来源 IP 算不同设备；同 IP 多连接不重复计设备 |
+| 同 UID 同时 2 个 IP（IPv4 + IPv6）共 3 条连接 | 2 台设备、1 位在线客户、3 条活跃连接 | 核心测试与端到端双栈回环测试（`listen_ip: "::"`，同时从 `127.0.0.1` 与 `::1` 建立真实 VLESS 会话）：`alive={"7":["127.0.0.1","::1"]}`、`online={"7":2}`、`active_users=1`、`active_connections=3`；关闭 `127.0.0.1` 最后连接后立即仅剩 `["::1"]` | 不同来源 IP 算不同设备；同 IP 多连接不重复计设备 |
 | 两 UID 共用同 1 个 IP | 2 位在线客户，各自 1 台设备 | `alive={"7":["127.0.0.1"],"8":["127.0.0.1"]}`、`online={"7":1,"8":1}`；`metrics={active_users:2, active_connections:3, total_connections:3}` | 按 `{nodeId}:{ip}` 存储但按 `uid` 独立统计；`DeviceStateService` 按 IP 全局去重 |
 | 建连但无应用流量（VLESS 握手完成、未发送数据） | 仍计为活跃在线；不伪造 `traffic` | `active_users/active_connections` 正常增长；测试断言报告中不存在 `traffic` 字段 | 面板 `Server->online`（`SERVER_<TYPE>_ONLINE_USER`）需真实 traffic 才更新，属面板侧限制 |
 | 单 IP 最后一条连接断开 | 立即移除该 IP；下一上报周期在线归零 | `alive={"7":[],"8":[]}`、`online={"7":0,"8":0}`；`metrics={active_users:0, active_connections:0}`（`total_connections` 保留累计值） | `Xboard::report_short_connections()==false` 使本地立即移除；`alive: []` 让面板清除该节点对应用户设备 |
@@ -314,11 +319,11 @@ bash scripts/drills/upstream_sync_drill.sh
 
 | 口径 | 面板展示字段/缓存 | 计算与 TTL | Xboard 源码（固定提交 `d826a3b`） | 限制 |
 | --- | --- | --- | --- | --- |
-| 1 | `metrics.active_users` | 单节点当前去重活跃 UID 数；`SERVER_<TYPE>_METRICS` 缓存 TTL `max(300, push*3)` | `app/Services/ServerService.php:218-249`（`updateMetrics`）；`app/Models/Server.php:524-533`（`metrics` accessor） | 仅单节点口径，不能把各节点 `active_users` 简单相加当全站唯一人数 |
-| 2 | `metrics.total_users` | 单节点已同步可用用户数；同上缓存 | `app/Services/ServerService.php:224-230` | 面板过期/封禁用户会被 `/user` 过滤，因此是可用用户数 |
-| 3 | `metrics.active_connections` 与 `online[uid]` | 前者为节点活跃连接总数，经 `Server->online_conn` 读取 `metrics['active_connections']`；后者为单节点每 UID 不同 IP 设备数，缓存 `USER_ONLINE_CONN_<type>_<nodeId>_<uid>`，TTL `max(300, push*3)` | `app/Models/Server.php:538-545`；`app/Services/ServerService.php:158-169` | 连接数≠设备数≠在线客户数 |
-| 4 | `alive[uid]` → `online_count` / `online_devices` | `DeviceStateService` Redis `user_devices:<uid>`，字段 `{nodeId}:{ip}`，TTL 300s；`getDeviceCount` 按 IP 全局去重；写入 `User.online_count`；`StatController::online_devices` 统计 `User::where('t','>=',time()-600)->sum('online_count')` | `app/Services/DeviceStateService.php:11-12,28-48,113-126,199-204`；`app/Http/Controllers/V2/Admin/StatController.php:31-34,86-87` | 面板展示受 300s TTL、异步 DB 更新和 `t` 10 分钟窗口影响 |
-| 5 | `Server->online` | 缓存 `SERVER_<TYPE>_ONLINE_USER`，TTL 3600s；Xboard **仅**在 `processTraffic` 收到非空 `traffic` 时写入 `count($data)`，不从 `alive`/`metrics` 更新 | `app/Services/ServerService.php:124-142`；`app/Models/Server.php:471-479` | 无流量期间会保留旧缓存最长 3600s；本实现不伪造流量心跳 |
+| 1 | `metrics.active_users` | 单节点当前去重活跃 UID 数；`SERVER_<TYPE>_METRICS` 缓存 TTL `max(300, push*3)`；读取端使用 `parent_id ?: id` | `app/Services/ServerService.php:218-249`（`updateMetrics`）；`app/Models/Server.php:524-533`（`metrics` accessor） | 仅单节点口径，子节点显示父节点缓存；不能把各节点 `active_users` 简单相加当全站唯一人数 |
+| 2 | `metrics.total_users` | 单节点已同步可用用户数；同上缓存；读取端使用 `parent_id ?: id` | `app/Services/ServerService.php:224-230` | 面板过期/封禁用户会被 `/user` 过滤；子节点显示父节点缓存 |
+| 3 | `metrics.active_connections` 与 `online[uid]` | 前者为节点活跃连接总数，经 `Server->online_conn` 读取 `metrics['active_connections']`（读取端使用 `parent_id ?: id`）；后者为单节点每 UID 不同 IP 设备数，缓存 `USER_ONLINE_CONN_<type>_<nodeId>_<uid>`，TTL `max(300, push*3)` | `app/Models/Server.php:538-545`；`app/Services/ServerService.php:158-169` | 连接数≠设备数≠在线客户数；子节点读取父节点指标缓存 |
+| 4 | `alive[uid]` → `online_count` / `online_devices` | `DeviceStateService` Redis `user_devices:<uid>`，字段 `{nodeId}:{ip}`，TTL 300s；`getDeviceCount` 按 IP 全局去重；写入 `User.online_count`；`StatController::online_devices` 统计 `User::where('t','>=',time()-600)->sum('online_count')` | `app/Services/DeviceStateService.php:11-12,28-48,113-126,199-204`；`app/Http/Controllers/V2/Admin/StatController.php:31-34,86-87` | 面板展示受 300s TTL、异步 DB 更新、`t` 10 分钟窗口以及 WS 认证 `authenticateNode` 调用 `clearAllNodeDevices` 清空设备缓存影响 |
+| 5 | `Server->online` | 缓存 `SERVER_<TYPE>_ONLINE_USER`，TTL 3600s（读取端使用 `parent_id ?: id`）；Xboard **仅**在 `processTraffic` 收到非空 `traffic` 时写入 `count($data)`，不从 `alive`/`metrics` 更新 | `app/Services/ServerService.php:124-142`；`app/Models/Server.php:471-479` | 无流量期间会保留旧缓存最长 3600s；子节点显示父节点缓存；本实现不伪造流量心跳 |
 | 6 | `StatController::online_users` | `User::where('t','>=',time()-600)->count()`，近 10 分钟内经异步 `TrafficFetchJob` 更新过 `t` 的全站唯一用户数 | `app/Http/Controllers/V2/Admin/StatController.php:33-34,87` | 受异步队列与无流量影响；不把节点 `active_users` 简单相加冒充全站唯一人数 |
 
 ## 7. 未验证项与已知限制
@@ -336,8 +341,8 @@ bash scripts/drills/upstream_sync_drill.sh
 - **证书与安全边界**：不读取面板下发的本机 `cert_file/key_file` 路径（避免任意文件读取）；`file` 模式必须通过本地 `tls_certificates` 配置；每节点 ACME `http_port` 不支持，使用全局 `acme.http_01`。
 - **高级策略未实现**：不开发/不支持路由、DNS、Geo/geodata 策略下发；遇到不支持字段明确报错。
 - **协议差异**：Shadowsocks 2022 chacha20、Mieru traffic_pattern、Shadowsocks 插件、ECH、PROXY protocol、TCP header obfuscation 不支持；TUIC 仅 v5、Hysteria 仅 v2。
-- **安装脚本演练模式**：`OXRIFT_ROOT` 本地模式用于无 systemd 环境演练，不等于真实 systemd 安装验证；真实 Linux systemd 安装需在 Linux 主机或 CI 执行。默认发布源为上游占位，必须配置 `OXRIFT_REPOSITORY` 指向实际定制发布源才能一键联网安装。
-- **本定制版未发布**：没有 git push、没有远程仓库、没有 GitHub Release、没有上传任何制品；`to install from release` 需先自行构建/发布定制版本（或使用本地 `file://` 发布目录）。
+- **安装脚本演练模式**：`OXRIFT_ROOT` 本地模式用于无 systemd 环境演练，不等于真实 systemd 安装验证；真实 Linux systemd 安装与 Linux `flock` 并发锁需在 Linux 主机或 CI 执行。默认发布源为 `https://github.com/peter2186668355/YQnode`（支持 `--repository` / `OXRIFT_REPOSITORY` 覆盖与本地 `file://` 发布目录）。
+- **本定制版未发布**：没有 git push、没有发布 GitHub Release、没有上传任何制品；需在维护者复核后由人工推进推送与发布（或使用本地 `file://` 发布目录）。
 
 ## 8. 回滚与故障处理
 
