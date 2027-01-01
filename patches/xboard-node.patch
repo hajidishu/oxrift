@@ -16,10 +16,10 @@ index 2d8b548..2ca063b 100644
            tag="v${version#oxrift }"
 diff --git a/.github/workflows/xboard-sync.yml b/.github/workflows/xboard-sync.yml
 new file mode 100644
-index 0000000..aea9d3d
+index 0000000..72242fb
 --- /dev/null
 +++ b/.github/workflows/xboard-sync.yml
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,224 @@
 +name: Xboard custom sync and release gate
 +
 +# Detects the latest official stable Oxrift release, merges it into the
@@ -57,7 +57,7 @@ index 0000000..aea9d3d
 +
 +jobs:
 +  linux-amd64:
-+    runs-on: ubuntu-24.04
++    runs-on: ubuntu-22.04
 +    steps:
 +      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 +        with:
@@ -97,7 +97,7 @@ index 0000000..aea9d3d
 +          if-no-files-found: error
 +
 +  linux-arm64:
-+    runs-on: ubuntu-24.04-arm
++    runs-on: ubuntu-22.04-arm
 +    steps:
 +      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 +        with:
@@ -135,7 +135,7 @@ index 0000000..aea9d3d
 +
 +  release-gate:
 +    needs: [linux-amd64, linux-arm64]
-+    runs-on: ubuntu-24.04
++    runs-on: ubuntu-22.04
 +    steps:
 +      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 +        with:
@@ -164,12 +164,29 @@ index 0000000..aea9d3d
 +          version_arm64=$(tr -d '\r\n' < "$arm64/VERSION")
 +          upstream_amd64=$(sed -n 's/^UPSTREAM_TAG=//p' "$amd64/version.env" | tr -d '\r\n')
 +          upstream_arm64=$(sed -n 's/^UPSTREAM_TAG=//p' "$arm64/version.env" | tr -d '\r\n')
++          upstream_commit_amd64=$(sed -n 's/^UPSTREAM_COMMIT=//p' "$amd64/version.env" | tr -d '\r\n')
++          upstream_commit_arm64=$(sed -n 's/^UPSTREAM_COMMIT=//p' "$arm64/version.env" | tr -d '\r\n')
++          base_commit_amd64=$(sed -n 's/^BASE_COMMIT=//p' "$amd64/version.env" | tr -d '\r\n')
++          base_commit_arm64=$(sed -n 's/^BASE_COMMIT=//p' "$arm64/version.env" | tr -d '\r\n')
++          custom_version_amd64=$(sed -n 's/^CUSTOM_VERSION=//p' "$amd64/version.env" | tr -d '\r\n')
 +          if [[ "$version_amd64" != "$version_arm64" ]]; then
 +            echo "VERSION mismatch between Linux AMD64 ($version_amd64) and ARM64 ($version_arm64)" >&2
 +            exit 1
 +          fi
++          if [[ "$version_amd64" != "$custom_version_amd64" ]]; then
++            echo "VERSION ($version_amd64) does not match version.env CUSTOM_VERSION ($custom_version_amd64)" >&2
++            exit 1
++          fi
 +          if [[ -z "$upstream_amd64" || "$upstream_amd64" != "$upstream_arm64" ]]; then
 +            echo "UPSTREAM_TAG mismatch between Linux AMD64 ($upstream_amd64) and ARM64 ($upstream_arm64)" >&2
++            exit 1
++          fi
++          if [[ -z "$upstream_commit_amd64" || "$upstream_commit_amd64" != "$upstream_commit_arm64" ]]; then
++            echo "UPSTREAM_COMMIT mismatch between Linux AMD64 ($upstream_commit_amd64) and ARM64 ($upstream_commit_arm64)" >&2
++            exit 1
++          fi
++          if [[ -z "$base_commit_amd64" || "$base_commit_amd64" != "$base_commit_arm64" ]]; then
++            echo "BASE_COMMIT mismatch between Linux AMD64 ($base_commit_amd64) and ARM64 ($base_commit_arm64)" >&2
 +            exit 1
 +          fi
 +          if [[ ! "$version_amd64" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]; then
@@ -180,11 +197,25 @@ index 0000000..aea9d3d
 +            echo "Invalid UPSTREAM_TAG: $upstream_amd64" >&2
 +            exit 1
 +          fi
++          if [[ ! "$upstream_commit_amd64" =~ ^[0-9a-f]{40}$ || ! "$base_commit_amd64" =~ ^[0-9a-f]{40}$ ]]; then
++            echo "Invalid commit SHA in version.env (BASE_COMMIT=$base_commit_amd64 UPSTREAM_COMMIT=$upstream_commit_amd64)" >&2
++            exit 1
++          fi
 +          git config user.name 'oxrift-xboard sync bot'
 +          git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
++          actual_base=$(git rev-parse HEAD)
++          if [[ "$actual_base" != "$base_commit_amd64" ]]; then
++            echo "release-gate checkout HEAD $actual_base does not match artifact BASE_COMMIT $base_commit_amd64" >&2
++            exit 1
++          fi
 +          # Re-create the same upstream merge in the clean release-gate
 +          # checkout so packaged scripts/docs come from the merged tree.
 +          bash scripts/sync-upstream.sh --merge-only --upstream-ref "$upstream_amd64"
++          actual_upstream=$(git rev-parse "refs/tags/$upstream_amd64^{commit}")
++          if [[ "$actual_upstream" != "$upstream_commit_amd64" ]]; then
++            echo "Merged upstream commit $actual_upstream does not match artifact UPSTREAM_COMMIT $upstream_commit_amd64" >&2
++            exit 1
++          fi
 +          mkdir -p bundle release
 +          for artifact in "$amd64" "$arm64"; do
 +            cp "$artifact"/oxrift-linux-* bundle/
@@ -213,6 +244,18 @@ index 0000000..aea9d3d
 +          name: oxrift-xboard-custom-release
 +          path: release/
 +          if-no-files-found: error
+diff --git a/Cargo.lock b/Cargo.lock
+index 456f5b9..8ce7c10 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2397,6 +2397,7 @@ dependencies = [
+  "anyhow",
+  "base64 0.22.1",
+  "futures-util",
++ "log",
+  "proxy-config",
+  "proxy-core",
+  "reqwest",
 diff --git a/README.md b/README.md
 index 8492e4d..8251dfc 100644
 --- a/README.md
@@ -435,10 +478,22 @@ index 210852e..2776163 100644
                  return Ok(self
                      .live()
 diff --git a/apps/proxy/src/runtime/managed.rs b/apps/proxy/src/runtime/managed.rs
-index 18ce4c0..3546291 100644
+index 18ce4c0..0c561ce 100644
 --- a/apps/proxy/src/runtime/managed.rs
 +++ b/apps/proxy/src/runtime/managed.rs
-@@ -25,7 +25,7 @@ use proxy_core::{
+@@ -13,7 +13,10 @@ use std::{
+     borrow::Cow,
+     collections::HashMap,
+     path::{Path, PathBuf},
+-    sync::{Arc, Mutex},
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::{Duration, Instant},
+ };
+ 
+@@ -25,7 +28,7 @@ use proxy_core::{
      protocol::shadowsocks::UdpServer,
      routing::Router,
      transport::Ingress,
@@ -447,7 +502,7 @@ index 18ce4c0..3546291 100644
  };
  use tokio::{sync::watch, task::JoinHandle, time::sleep};
  use tokio_util::sync::CancellationToken;
-@@ -42,6 +42,7 @@ use super::{
+@@ -42,6 +45,7 @@ use super::{
  #[derive(Clone)]
  pub struct Binding {
      pub name: String,
@@ -455,7 +510,7 @@ index 18ce4c0..3546291 100644
      pub geo_cache: PathBuf,
      pub proxy: Option<reqwest::Proxy>,
      pub traffic_cache: PathBuf,
-@@ -51,6 +52,7 @@ pub struct Binding {
+@@ -51,6 +55,7 @@ pub struct Binding {
      pub id: u64,
      pub max_staleness: Duration,
      pub admission: Option<Arc<dyn DeviceAdmission>>,
@@ -463,7 +518,7 @@ index 18ce4c0..3546291 100644
      pub applied: Option<Arc<Mutex<Applied>>>,
  }
  
-@@ -121,7 +123,8 @@ async fn run(
+@@ -121,13 +126,15 @@ async fn run(
  ) {
      let users = Arc::new(
          Users::managed(binding.adapter.report_short_connections())
@@ -473,11 +528,80 @@ index 18ce4c0..3546291 100644
      );
      let mut accounts = Accounts {
          users: users.clone(),
+         ..Default::default()
+     };
+     let last_sync = Arc::new(Mutex::new(Instant::now()));
++    let listener_healthy = Arc::new(AtomicBool::new(false));
+     let mut state = SyncState::default();
+     let (schedule, schedule_rx) = watch::channel(None);
+     let stop_reporter = CancellationToken::new();
+@@ -136,12 +143,20 @@ async fn run(
+         users.clone(),
+         schedule_rx,
+         stop_reporter.clone(),
++        listener_healthy.clone(),
+     ));
+     let mut pull_interval = Duration::from_secs(5);
+     loop {
+         let update = tokio::select! {
+             _ = stop.cancelled() => break,
+-            result = sync(&binding, &shared, &mut accounts, &last_sync, &mut state) => result
++            result = sync(
++                &binding,
++                &shared,
++                &mut accounts,
++                &last_sync,
++                &mut state,
++                &listener_healthy,
++            ) => result
+         };
+         state.geodata.release_unused();
+         match update {
+@@ -179,6 +194,7 @@ async fn run(
+         }
+     }
+ 
++    listener_healthy.store(false, Ordering::Release);
+     state.geodata.stop().await;
+     if let Some(running) = state.running {
+         running.cancellation.cancel();
+@@ -197,6 +213,7 @@ async fn sync(
+     accounts: &mut Accounts,
+     last_sync: &Arc<Mutex<Instant>>,
+     state: &mut SyncState,
++    listener_healthy: &Arc<AtomicBool>,
+ ) -> Result<Option<(Duration, Duration, u64)>> {
+     let SyncState {
+         limited,
+@@ -316,6 +333,15 @@ async fn sync(
+     if let Err(error) = user_result {
+         log::warn!("{}: user synchronization: {error:#}", binding.name);
+     }
++    match &node_result {
++        Ok(Some(_)) => listener_healthy.store(running.is_some(), Ordering::Release),
++        Ok(None) => {
++            if running.is_none() {
++                listener_healthy.store(false, Ordering::Release);
++            }
++        }
++        Err(_) => listener_healthy.store(false, Ordering::Release),
++    }
+     node_result
+ }
+ 
 diff --git a/apps/proxy/src/runtime/managed/reporting.rs b/apps/proxy/src/runtime/managed/reporting.rs
-index 3d91870..d0a253d 100644
+index 3d91870..39f4f64 100644
 --- a/apps/proxy/src/runtime/managed/reporting.rs
 +++ b/apps/proxy/src/runtime/managed/reporting.rs
-@@ -7,13 +7,13 @@ use std::{
+@@ -3,17 +3,21 @@ use std::{
+     fs::{self, File, OpenOptions},
+     io::Write,
+     path::{Path, PathBuf},
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering},
++    },
+     time::{Duration, SystemTime, UNIX_EPOCH},
  };
  
  use anyhow::{Context, Result};
@@ -493,8 +617,11 @@ index 3d91870..d0a253d 100644
  
  const READY_SUFFIX: &str = ".ready.json";
  const UNCONFIRMED_SUFFIX: &str = ".unconfirmed.json";
-@@ -28,6 +28,12 @@ pub(super) async fn run(
+@@ -26,8 +30,15 @@ pub(super) async fn run(
+     users: std::sync::Arc<Users>,
+     mut schedule: watch::Receiver<Option<(Duration, u64)>>,
      stop: CancellationToken,
++    listener_healthy: Arc<AtomicBool>,
  ) {
      let mut journal = None;
 +    let started = std::time::Instant::now();
@@ -506,57 +633,87 @@ index 3d91870..d0a253d 100644
      loop {
          let settings = *schedule.borrow_and_update();
          let threshold = tokio::select! {
-@@ -45,6 +51,33 @@ pub(super) async fn run(
+@@ -41,10 +52,53 @@ pub(super) async fn run(
+         if let Err(error) = report(&binding, &users, &mut journal, threshold).await {
+             log::warn!("{}: traffic report: {error:#}", binding.name);
+         }
+-        let online = users.online().into_iter().collect::<BTreeMap<_, _>>();
++        let healthy = listener_healthy.load(Ordering::Acquire);
++        let online: BTreeMap<u64, Vec<std::net::IpAddr>> = if healthy {
++            users.online().into_iter().collect()
++        } else {
++            BTreeMap::new()
++        };
          if let Err(error) = binding.adapter.online(binding.id, &online).await {
              log::warn!("{}: online report: {error:#}", binding.name);
          }
 +        let active_users = online.len() as u64;
++        let active_connections = if healthy { users.active_connections() } else { 0 };
++        let total_connections = users.total_connections();
 +        if let Some(sampler) = &mut status_sampler {
-+            match sampler.sample().await {
-+                Ok(sample) => {
-+                    let status = NodeStatus {
-+                        cpu: sample.cpu,
-+                        mem: sample.mem,
-+                        swap: sample.swap.unwrap_or_default(),
-+                        disk: sample.disk.unwrap_or_default(),
-+                    };
-+                    let total_users = users.active_specs().len() as u64;
-+                    let metrics = node_metrics(
-+                        active_users,
-+                        total_users,
-+                        started.elapsed().as_secs(),
-+                    );
-+                    if let Err(error) = binding.adapter.node_status(binding.id, &status, &metrics).await {
-+                        log::warn!("{}: node status report: {error:#}", binding.name);
-+                    }
-+                }
++            let status = match sampler.sample().await {
++                Ok(sample) => Some(NodeStatus {
++                    cpu: sample.cpu,
++                    mem: sample.mem,
++                    swap: sample.swap.unwrap_or_default(),
++                    disk: sample.disk.unwrap_or_default(),
++                }),
 +                Err(error) if !status_warned => {
 +                    status_warned = true;
 +                    log::warn!("{}: node status sample: {error:#}", binding.name);
++                    None
 +                }
-+                Err(error) => log::debug!("{}: node status sample: {error:#}", binding.name),
++                Err(error) => {
++                    log::debug!("{}: node status sample: {error:#}", binding.name);
++                    None
++                }
++            };
++            let total_users = users.active_specs().len() as u64;
++            let metrics = node_metrics(
++                active_users,
++                total_users,
++                active_connections,
++                total_connections,
++                healthy,
++                started.elapsed().as_secs(),
++            );
++            if let Err(error) = binding
++                .adapter
++                .node_status(binding.id, status.as_ref(), &metrics)
++                .await
++            {
++                log::warn!("{}: node status report: {error:#}", binding.name);
 +            }
 +        }
      }
  
      if schedule.borrow().is_some()
-@@ -58,6 +91,15 @@ pub(super) async fn run(
+@@ -58,6 +112,24 @@ pub(super) async fn run(
      }
  }
  
-+fn node_metrics(active_users: u64, total_users: u64, uptime: u64) -> NodeMetrics {
++fn node_metrics(
++    active_users: u64,
++    total_users: u64,
++    active_connections: u64,
++    total_connections: u64,
++    kernel_status: bool,
++    uptime: u64,
++) -> NodeMetrics {
 +    NodeMetrics {
 +        uptime,
 +        active_users,
 +        total_users,
-+        kernel_status: true,
++        active_connections,
++        total_connections,
++        kernel_status,
 +    }
 +}
 +
  async fn wait_for_report(settings: Option<(Duration, u64)>) -> u64 {
      if let Some((interval, threshold)) = settings {
          sleep(interval).await;
-@@ -300,3 +342,17 @@ pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
+@@ -300,3 +372,21 @@ pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
      let _ = path;
      Ok(())
  }
@@ -567,11 +724,15 @@ index 3d91870..d0a253d 100644
 +
 +    #[test]
 +    fn node_metrics_distinguishes_active_and_total_users() {
-+        let metrics = node_metrics(2, 5, 42);
++        let metrics = node_metrics(2, 5, 3, 9, true, 42);
 +        assert_eq!(metrics.uptime, 42);
 +        assert_eq!(metrics.active_users, 2);
 +        assert_eq!(metrics.total_users, 5);
++        assert_eq!(metrics.active_connections, 3);
++        assert_eq!(metrics.total_connections, 9);
 +        assert!(metrics.kernel_status);
++        let unhealthy = node_metrics(0, 5, 0, 9, false, 43);
++        assert!(!unhealthy.kernel_status);
 +    }
 +}
 diff --git a/apps/proxy/src/runtime/managed/sources.rs b/apps/proxy/src/runtime/managed/sources.rs
@@ -716,7 +877,7 @@ index 99c3ca2..6af67a3 100644
              tasks.push(tokio::spawn(server.run(shared.clone())));
          }
 diff --git a/apps/proxy/src/runtime/managed/xbnode.rs b/apps/proxy/src/runtime/managed/xbnode.rs
-index 9e414a8..480a07e 100644
+index 9e414a8..1325fae 100644
 --- a/apps/proxy/src/runtime/managed/xbnode.rs
 +++ b/apps/proxy/src/runtime/managed/xbnode.rs
 @@ -1,8 +1,10 @@
@@ -730,15 +891,32 @@ index 9e414a8..480a07e 100644
  use tokio::{
      sync::{Notify, mpsc, watch},
      task::JoinHandle,
-@@ -12,6 +14,58 @@ use tokio_util::sync::CancellationToken;
+@@ -12,6 +14,117 @@ use tokio_util::sync::CancellationToken;
  
  use super::{super::connections::Shared, sources::NodeSource};
  
 +pub(crate) use node::NodeWorker;
 +
++const SHARED_DEVICE_RECENT: Duration = Duration::from_secs(300);
++
++#[derive(Default)]
++struct SharedDeviceState {
++    active: BTreeMap<u64, BTreeMap<std::net::IpAddr, usize>>,
++    recent: BTreeMap<u64, BTreeMap<std::net::IpAddr, std::time::Instant>>,
++}
++
++impl SharedDeviceState {
++    fn prune_recent(&mut self, now: std::time::Instant) {
++        self.recent.retain(|_, devices| {
++            devices.retain(|_, at| now.duration_since(*at) < SHARED_DEVICE_RECENT);
++            !devices.is_empty()
++        });
++    }
++}
++
 +#[derive(Default)]
 +pub(super) struct SharedDeviceTracker {
-+    users: std::sync::Mutex<BTreeMap<u64, BTreeMap<std::net::IpAddr, usize>>>,
++    state: std::sync::Mutex<SharedDeviceState>,
 +}
 +
 +impl SharedDevices for SharedDeviceTracker {
@@ -747,42 +925,84 @@ index 9e414a8..480a07e 100644
 +        uid: u64,
 +        ip: std::net::IpAddr,
 +        limit: usize,
-+    ) -> anyhow::Result<bool> {
-+        let mut users = self
-+            .users
++    ) -> anyhow::Result<proxy_core::users::SharedDeviceOpen> {
++        let mut state = self
++            .state
 +            .lock()
 +            .expect("shared device tracker lock poisoned");
-+        let devices = users.entry(uid).or_default();
-+        if let Some(connections) = devices.get_mut(&ip) {
++        let now = std::time::Instant::now();
++        state.prune_recent(now);
++        let was_recent = state
++            .recent
++            .get(&uid)
++            .is_some_and(|devices| devices.contains_key(&ip));
++        let active = state.active.entry(uid).or_default();
++        if let Some(connections) = active.get_mut(&ip) {
 +            *connections = connections.saturating_add(1);
-+            return Ok(true);
++            return Ok(proxy_core::users::SharedDeviceOpen {
++                existing: true,
++                recent: true,
++            });
 +        }
 +        anyhow::ensure!(
-+            devices.len() < limit,
++            active.len() < limit,
 +            "global device limit reached across local nodes"
 +        );
-+        devices.insert(ip, 1);
-+        Ok(false)
++        active.insert(ip, 1);
++        Ok(proxy_core::users::SharedDeviceOpen {
++            existing: false,
++            recent: was_recent,
++        })
 +    }
 +
 +    fn close(&self, uid: u64, ip: std::net::IpAddr) {
-+        let mut users = self
-+            .users
++        let mut state = self
++            .state
 +            .lock()
 +            .expect("shared device tracker lock poisoned");
-+        let Some(devices) = users.get_mut(&uid) else {
-+            return;
-+        };
-+        if let Some(connections) = devices.get_mut(&ip) {
-+            if *connections <= 1 {
-+                devices.remove(&ip);
-+            } else {
-+                *connections -= 1;
++        let now = std::time::Instant::now();
++        state.prune_recent(now);
++        let mut empty = false;
++        if let Some(active) = state.active.get_mut(&uid) {
++            if let Some(connections) = active.get_mut(&ip) {
++                if *connections <= 1 {
++                    active.remove(&ip);
++                } else {
++                    *connections -= 1;
++                }
 +            }
++            empty = active.is_empty();
 +        }
-+        if devices.is_empty() {
-+            users.remove(&uid);
++        if empty {
++            state.active.remove(&uid);
 +        }
++        state
++            .recent
++            .entry(uid)
++            .or_default()
++            .insert(ip, now);
++    }
++
++    fn cancel_open(&self, uid: u64, ip: std::net::IpAddr) {
++        let mut state = self
++            .state
++            .lock()
++            .expect("shared device tracker lock poisoned");
++        let mut empty = false;
++        if let Some(active) = state.active.get_mut(&uid) {
++            if let Some(connections) = active.get_mut(&ip) {
++                if *connections <= 1 {
++                    active.remove(&ip);
++                } else {
++                    *connections -= 1;
++                }
++            }
++            empty = active.is_empty();
++        }
++        if empty {
++            state.active.remove(&uid);
++        }
++        // Do not add the rejected IP to recent.
 +    }
 +}
 +
@@ -791,22 +1011,27 @@ index 9e414a8..480a07e 100644
      source: NodeSource,
 diff --git a/apps/proxy/src/runtime/managed/xbnode/node.rs b/apps/proxy/src/runtime/managed/xbnode/node.rs
 new file mode 100644
-index 0000000..f0b5601
+index 0000000..05a1424
 --- /dev/null
 +++ b/apps/proxy/src/runtime/managed/xbnode/node.rs
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,192 @@
 +use std::{sync::Arc, time::Duration};
 +
 +use panel_adapters::{Xboard, XboardEvent, XboardNodeOptions};
 +use tokio::{
 +    sync::Notify,
 +    task::JoinHandle,
-+    time::sleep,
++    time::{Instant, sleep},
 +};
 +use tokio_util::sync::CancellationToken;
 +
 +use super::super::Binding;
 +use super::super::super::connections::Shared;
++
++const WS_REDETECT_INTERVAL: Duration = Duration::from_secs(300);
++const WS_HEALTHY_RESET: Duration = Duration::from_secs(120);
++const WS_BACKOFF_INITIAL: Duration = Duration::from_secs(2);
++const WS_BACKOFF_MAX: Duration = Duration::from_secs(60);
 +
 +pub(crate) struct NodeWorker {
 +    panel: Arc<Xboard>,
@@ -844,7 +1069,7 @@ index 0000000..f0b5601
 +            Some(refresh.clone()),
 +        ));
 +        let ws_stop = stop.child_token();
-+        let ws_task: Option<JoinHandle<()>> = self.options.websocket.then(|| {
++        let mut ws_task: Option<JoinHandle<()>> = self.options.websocket.then(|| {
 +            tokio::spawn(watch_node(
 +                self.panel.clone(),
 +                self.node_id,
@@ -853,18 +1078,78 @@ index 0000000..f0b5601
 +                ws_stop.clone(),
 +            ))
 +        });
-+        tokio::select! {
-+            _ = stop.cancelled() => {}
-+            _ = &mut node_task => {}
++        let name = self.name.clone();
++        let mut node_done = false;
++        loop {
++            if let Some(mut ws) = ws_task.take() {
++                tokio::select! {
++                    _ = stop.cancelled() => {
++                        ws_task = Some(ws);
++                        break;
++                    }
++                    result = &mut node_task => {
++                        node_done = true;
++                        inspect_task(&name, "Xboard node task", result, stop.is_cancelled());
++                        ws_stop.cancel();
++                        match ws.await {
++                            Ok(()) => {}
++                            Err(error) => log::error!("{name}: Xboard node WebSocket task failed: {error}"),
++                        }
++                        break;
++                    }
++                    result = &mut ws => {
++                        inspect_task(
++                            &name,
++                            "Xboard node WebSocket task",
++                            result,
++                            stop.is_cancelled(),
++                        );
++                        if !stop.is_cancelled() {
++                            refresh.notify_one();
++                        }
++                        // Keep the node task running on REST polling until stop
++                        // is cancelled or the node task itself exits.
++                    }
++                }
++            } else {
++                tokio::select! {
++                    _ = stop.cancelled() => break,
++                    result = &mut node_task => {
++                        node_done = true;
++                        inspect_task(&name, "Xboard node task", result, stop.is_cancelled());
++                        break;
++                    }
++                }
++            }
 +        }
 +        node_stop.cancel();
 +        ws_stop.cancel();
-+        if !node_task.is_finished() {
-+            let _ = node_task.await;
++        if let Some(ws) = ws_task {
++            ws_stop.cancel();
++            match ws.await {
++                Ok(()) => {}
++                Err(error) => log::error!("{name}: Xboard node WebSocket task failed: {error}"),
++            }
 +        }
-+        if let Some(task) = ws_task {
-+            let _ = task.await;
++        if !node_done {
++            match node_task.await {
++                Ok(()) => {}
++                Err(error) => log::error!("{name}: Xboard node task failed: {error}"),
++            }
 +        }
++    }
++}
++
++fn inspect_task(
++    name: &str,
++    label: &str,
++    result: Result<(), tokio::task::JoinError>,
++    shutdown: bool,
++) {
++    match result {
++        Ok(()) if shutdown => {}
++        Ok(()) => log::error!("{name}: {label} exited unexpectedly"),
++        Err(error) => log::error!("{name}: {label} failed: {error}"),
 +    }
 +}
 +
@@ -875,37 +1160,47 @@ index 0000000..f0b5601
 +    refresh: Arc<Notify>,
 +    stop: CancellationToken,
 +) {
-+    let mut backoff = Duration::from_secs(2);
++    let mut backoff = WS_BACKOFF_INITIAL;
 +    loop {
 +        let mut ready = false;
++        let mut connected_at: Option<Instant> = None;
 +        let result = tokio::select! {
 +            _ = stop.cancelled() => return,
 +            result = panel.watch_node(node_id, |event| {
 +                match event {
 +                    XboardEvent::Ready => {
 +                        ready = true;
++                        if connected_at.is_none() {
++                            connected_at = Some(Instant::now());
++                        }
 +                        refresh.notify_one();
 +                    }
 +                    XboardEvent::Node(_) | XboardEvent::Nodes => refresh.notify_one(),
 +                }
 +            }) => result,
 +        };
-+        // Polling continues while the WebSocket is down. Trigger one immediate
-+        // REST synchronization after a disconnect/reconnect so changes missed
-+        // between events cannot be lost.
-+        refresh.notify_one();
 +        if ready {
-+            backoff = Duration::from_secs(2);
++            // A previously established WebSocket dropped: compensate once via
++            // REST and refresh device counts. A disabled WebSocket (`Ok(false)`)
++            // stays silent and waits for the slower re-detection interval.
++            refresh.notify_one();
++            panel.invalidate_devices(node_id);
++            if connected_at.is_some_and(|at| at.elapsed() >= WS_HEALTHY_RESET) {
++                backoff = WS_BACKOFF_INITIAL;
++            }
 +        }
 +        if let Err(error) = &result {
 +            log::debug!("{name}: Xboard node WebSocket: {error:#}");
 +        }
-+        let delay = if matches!(result, Ok(false)) {
-+            Duration::from_secs(60)
++        let disabled = matches!(result, Ok(false));
++        let delay = if disabled {
++            WS_REDETECT_INTERVAL
 +        } else {
 +            backoff
 +        };
-+        backoff = (backoff * 2).min(Duration::from_secs(60));
++        if !disabled {
++            backoff = (backoff * 2).min(WS_BACKOFF_MAX);
++        }
 +        tokio::select! {
 +            _ = stop.cancelled() => return,
 +            _ = sleep(delay) => {}
@@ -914,10 +1209,10 @@ index 0000000..f0b5601
 +}
 diff --git a/apps/proxy/tests/xboard_node_runtime.rs b/apps/proxy/tests/xboard_node_runtime.rs
 new file mode 100644
-index 0000000..1d9cb43
+index 0000000..8ed8c7c
 --- /dev/null
 +++ b/apps/proxy/tests/xboard_node_runtime.rs
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,998 @@
 +use std::{
 +    collections::HashMap,
 +    sync::{Arc, Mutex},
@@ -929,6 +1224,7 @@ index 0000000..1d9cb43
 +    io::{AsyncReadExt, AsyncWriteExt},
 +    net::{TcpListener, TcpStream},
 +};
++use uuid::Uuid;
 +
 +#[derive(Clone, Debug)]
 +struct Recorded {
@@ -942,6 +1238,9 @@ index 0000000..1d9cb43
 +struct MockState {
 +    ports: HashMap<u64, u16>,
 +    configs: HashMap<u64, Value>,
++    users: Option<Value>,
++    alivelist_status: u16,
++    alivelist_alive: Option<Value>,
 +    config_etag: String,
 +    users_etag: String,
 +    records: Vec<Recorded>,
@@ -1040,12 +1339,14 @@ index 0000000..1d9cb43
 +                {
 +                    (304, Value::Null, vec![])
 +                } else {
-+                    let users = json!({"users": [{
-+                        "id": 7,
-+                        "uuid": "11111111-2222-4333-8444-555555555555",
-+                        "speed_limit": 10,
-+                        "device_limit": 2
-+                    }]});
++                    let users = state.users.clone().unwrap_or_else(|| {
++                        json!({"users": [{
++                            "id": 7,
++                            "uuid": "11111111-2222-4333-8444-555555555555",
++                            "speed_limit": 10,
++                            "device_limit": 2
++                        }]})
++                    });
 +                    (
 +                        200,
 +                        users,
@@ -1055,7 +1356,15 @@ index 0000000..1d9cb43
 +            }
 +            ("POST", "/api/v2/server/report") => (200, json!({"data": true}), vec![]),
 +            ("GET", "/api/v1/server/UniProxy/alivelist") => {
-+                (200, json!({"alive": {"7": 1}}), vec![])
++                if state.alivelist_status != 200 {
++                    (state.alivelist_status, json!({"message": "alivelist failed"}), vec![])
++                } else {
++                    let alive = state
++                        .alivelist_alive
++                        .clone()
++                        .unwrap_or_else(|| json!({"7": 1}));
++                    (200, json!({"alive": alive}), vec![])
++                }
 +            }
 +            _ => (404, json!({"message": "not found"}), vec![]),
 +        }
@@ -1240,6 +1549,9 @@ index 0000000..1d9cb43
 +    let state = Arc::new(Mutex::new(MockState {
 +        ports: HashMap::from([(12, port12), (13, port13)]),
 +        configs: HashMap::new(),
++        users: None,
++        alivelist_status: 200,
++        alivelist_alive: None,
 +        config_etag: "config-runtime-1".into(),
 +        users_etag: "users-runtime-1".into(),
 +        records: Vec::new(),
@@ -1295,6 +1607,9 @@ index 0000000..1d9cb43
 +    let state = Arc::new(Mutex::new(MockState {
 +        ports: HashMap::from([(12, port12), (13, port13)]),
 +        configs: HashMap::new(),
++        users: None,
++        alivelist_status: 200,
++        alivelist_alive: None,
 +        config_etag: "config-runtime-2".into(),
 +        users_etag: "users-runtime-2".into(),
 +        records: Vec::new(),
@@ -1417,6 +1732,9 @@ index 0000000..1d9cb43
 +            (15, anytls_port),
 +        ]),
 +        configs,
++        users: None,
++        alivelist_status: 200,
++        alivelist_alive: None,
 +        config_etag: "config-runtime-protocols".into(),
 +        users_etag: "users-runtime-protocols".into(),
 +        records: Vec::new(),
@@ -1448,8 +1766,465 @@ index 0000000..1d9cb43
 +        assert!(locked.count("/api/v2/server/user", Some(id)) >= 1);
 +    }
 +}
++
++const UID7_UUID: &str = "11111111-2222-4333-8444-555555555555";
++const UID8_UUID: &str = "11111111-2222-4333-8444-666666666666";
++const UID9_UUID: &str = "11111111-2222-4333-8444-777777777777";
++
++async fn start_echo() -> u16 {
++    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let port = listener.local_addr().unwrap().port();
++    tokio::spawn(async move {
++        loop {
++            let Ok((mut stream, _)) = listener.accept().await else {
++                break;
++            };
++            tokio::spawn(async move {
++                let mut buffer = [0u8; 4096];
++                loop {
++                    match stream.read(&mut buffer).await {
++                        Ok(0) | Err(_) => break,
++                        Ok(read) => {
++                            if stream.write_all(&buffer[..read]).await.is_err() {
++                                break;
++                            }
++                        }
++                    }
++                }
++            });
++        }
++    });
++    port
++}
++
++// Establish a real VLESS TCP session through Oxrift's listener without sending
++// application payload (so traffic counters stay zero while the session exists).
++async fn establish_vless(proxy_port: u16, uuid: Uuid, target_port: u16) -> TcpStream {
++    let mut stream = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
++    let mut request = Vec::new();
++    request.push(0); // VLESS version
++    request.extend_from_slice(uuid.as_bytes());
++    request.push(0); // addons length
++    request.push(1); // TCP command
++    request.extend_from_slice(&target_port.to_be_bytes());
++    request.push(1); // IPv4 destination
++    request.extend_from_slice(&[127, 0, 0, 1]);
++    stream.write_all(&request).await.unwrap();
++    let mut response = [0u8; 2];
++    tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut response))
++        .await
++        .expect("VLESS response header timed out")
++        .expect("VLESS response header missing");
++    assert_eq!(response, [0, 0]);
++    stream
++}
++
++fn reports_for_node(state: &MockState, node_id: u64) -> Vec<Value> {
++    state
++        .records
++        .iter()
++        .filter(|record| record.method == "POST" && record.path == "/api/v2/server/report")
++        .filter(|record| state.node_id(record) == node_id)
++        .map(|record| record.body.clone())
++        .collect()
++}
++
++fn latest_metrics(state: &MockState, node_id: u64) -> Option<Value> {
++    reports_for_node(state, node_id)
++        .into_iter()
++        .rev()
++        .find_map(|body| body.get("metrics").cloned())
++}
++
++fn latest_online(state: &MockState, node_id: u64) -> Option<Value> {
++    reports_for_node(state, node_id)
++        .into_iter()
++        .rev()
++        .find(|body| body.get("alive").is_some() || body.get("online").is_some())
++}
++
++fn has_traffic_report(state: &MockState, node_id: u64) -> bool {
++    reports_for_node(state, node_id)
++        .iter()
++        .any(|body| body.get("traffic").is_some())
++}
++
++async fn wait_metrics<F>(state: &Arc<Mutex<MockState>>, node_id: u64, mut predicate: F)
++where
++    F: FnMut(&Value) -> bool,
++{
++    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
++    loop {
++        {
++            let locked = state.lock().unwrap();
++            if latest_metrics(&locked, node_id).is_some_and(|metrics| predicate(&metrics)) {
++                return;
++            }
++        }
++        if tokio::time::Instant::now() >= deadline {
++            let locked = state.lock().unwrap();
++            panic!(
++                "metrics condition not met for node {node_id}; latest metrics: {:?}",
++                latest_metrics(&locked, node_id)
++            );
++        }
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++}
++
++async fn wait_online<F>(state: &Arc<Mutex<MockState>>, node_id: u64, mut predicate: F)
++where
++    F: FnMut(&Value) -> bool,
++{
++    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
++    loop {
++        {
++            let locked = state.lock().unwrap();
++            if latest_online(&locked, node_id).is_some_and(|report| predicate(&report)) {
++                return;
++            }
++        }
++        if tokio::time::Instant::now() >= deadline {
++            let locked = state.lock().unwrap();
++            panic!(
++                "online condition not met for node {node_id}; latest online: {:?}",
++                latest_online(&locked, node_id)
++            );
++        }
++        tokio::time::sleep(Duration::from_millis(50)).await;
++    }
++}
++
++#[tokio::test]
++async fn runtime_unlimited_users_real_connections_report_exact_counts() {
++    let _ = proxy_core::security::init_crypto();
++    let echo_port = start_echo().await;
++    let vless_port = free_port();
++    let state = Arc::new(Mutex::new(MockState {
++        ports: HashMap::from([(12, vless_port)]),
++        configs: HashMap::new(),
++        users: Some(json!({"users": [
++            {"id": 7, "uuid": UID7_UUID, "speed_limit": 0, "device_limit": null},
++            {"id": 8, "uuid": UID8_UUID, "speed_limit": 0},
++            {"id": 9, "uuid": UID9_UUID, "speed_limit": 0, "device_limit": 1}
++        ]})),
++        // Any limited user triggers the alivelist path; 500 must not block
++        // unlimited users from connecting or being counted.
++        alivelist_status: 500,
++        alivelist_alive: None,
++        config_etag: "config-unlimited-1".into(),
++        users_etag: "users-unlimited-1".into(),
++        records: Vec::new(),
++        handshakes: 0,
++    }));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: true\n    metrics: true\n    device_sync: true\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(vless_port).await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(0))
++            && metrics.get("total_users") == Some(&json!(3))
++            && metrics.get("active_connections") == Some(&json!(0))
++            && metrics.get("total_connections") == Some(&json!(0))
++            && metrics.get("kernel_status") == Some(&json!(true))
++    })
++    .await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({})) && report.get("online") == Some(&json!({}))
++    })
++    .await;
++    assert!(!has_traffic_report(&state.lock().unwrap(), 12), "no traffic should be forged before data");
++
++    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
++    let uuid8 = Uuid::parse_str(UID8_UUID).unwrap();
++    // Same UID + same IP + 2 connections -> 1 device, 1 online user, 2 active
++    // connections; device_limit null and omitted are unlimited and alivelist
++    // failure does not reject them.
++    let c1 = establish_vless(vless_port, uuid7, echo_port).await;
++    let c2 = establish_vless(vless_port, uuid7, echo_port).await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(1))
++            && metrics.get("active_connections") == Some(&json!(2))
++            && metrics.get("total_connections") == Some(&json!(2))
++    })
++    .await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
++            && report.get("online") == Some(&json!({"7": 1}))
++    })
++    .await;
++    assert!(!has_traffic_report(&state.lock().unwrap(), 12), "connections without data must not forge traffic");
++
++    // Two UIDs sharing the same IP -> 2 online users, each with one device.
++    let c3 = establish_vless(vless_port, uuid8, echo_port).await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(2))
++            && metrics.get("active_connections") == Some(&json!(3))
++            && metrics.get("total_connections") == Some(&json!(3))
++    })
++    .await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": ["127.0.0.1"], "8": ["127.0.0.1"]}))
++            && report.get("online") == Some(&json!({"7": 1, "8": 1}))
++    })
++    .await;
++
++    // Disconnect all -> next report cycle clears users and metrics.
++    drop(c1);
++    drop(c2);
++    drop(c3);
++    wait_online(&state, 12, |report| {
++        report.get("online") == Some(&json!({"7": 0, "8": 0}))
++            && report.get("alive") == Some(&json!({"7": [], "8": []}))
++    })
++    .await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(0))
++            && metrics.get("active_connections") == Some(&json!(0))
++            && metrics.get("total_connections") == Some(&json!(3))
++    })
++    .await;
++
++    // Reconnect counts as active again.
++    let c4 = establish_vless(vless_port, uuid7, echo_port).await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(1))
++            && metrics.get("active_connections") == Some(&json!(1))
++            && metrics.get("total_connections") == Some(&json!(4))
++    })
++    .await;
++    drop(c4);
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(0))
++            && metrics.get("active_connections") == Some(&json!(0))
++    })
++    .await;
++
++    // Revoking a user from /user closes the session and clears online state.
++    let c5 = establish_vless(vless_port, uuid7, echo_port).await;
++    wait_metrics(&state, 12, |metrics| metrics.get("active_users") == Some(&json!(1))).await;
++    {
++        let mut locked = state.lock().unwrap();
++        locked.users = Some(json!({"users": [
++            {"id": 8, "uuid": UID8_UUID, "speed_limit": 0}
++        ]}));
++        locked.users_etag = "users-unlimited-2".into();
++    }
++    wait_online(&state, 12, |report| {
++        report.get("online") == Some(&json!({"7": 0}))
++            && report.get("alive") == Some(&json!({"7": []}))
++    })
++    .await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(0))
++            && metrics.get("active_connections") == Some(&json!(0))
++            && metrics.get("total_users") == Some(&json!(1))
++    })
++    .await;
++    drop(c5);
++    instance.stop().await.expect("stop runtime");
++    let locked = state.lock().unwrap();
++    assert!(locked.count("/api/v1/server/UniProxy/alivelist", Some(12)) >= 1);
++    assert!(locked.handshakes >= 1, "WS-disabled fallback still polls REST");
++}
++
++#[tokio::test]
++async fn runtime_listener_failure_reports_unhealthy_and_clears_online() {
++    let _ = proxy_core::security::init_crypto();
++    let echo_port = start_echo().await;
++    let vless_port = free_port();
++    let state = Arc::new(Mutex::new(MockState {
++        ports: HashMap::from([(12, vless_port)]),
++        configs: HashMap::new(),
++        users: None,
++        alivelist_status: 200,
++        alivelist_alive: None,
++        config_etag: "config-health-1".into(),
++        users_etag: "users-health-1".into(),
++        records: Vec::new(),
++        handshakes: 0,
++    }));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(vless_port).await;
++    wait_metrics(&state, 12, |metrics| metrics.get("kernel_status") == Some(&json!(true))).await;
++    let connection = establish_vless(vless_port, Uuid::parse_str(UID7_UUID).unwrap(), echo_port).await;
++    wait_metrics(&state, 12, |metrics| metrics.get("active_connections") == Some(&json!(1))).await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
++    })
++    .await;
++
++    // Force a valid-config apply failure by moving the node to an occupied port.
++    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    let occupied_port = occupied.local_addr().unwrap().port();
++    {
++        let mut locked = state.lock().unwrap();
++        locked.configs.insert(
++            12,
++            json!({
++                "protocol": "vless",
++                "listen_ip": "127.0.0.1",
++                "server_port": occupied_port,
++                "network": "tcp",
++                "networkSettings": {},
++                "tls": 0,
++                "flow": "",
++                "base_config": {"pull_interval": 1, "push_interval": 1}
++            }),
++        );
++        locked.config_etag = "config-health-failed".into();
++    }
++    wait_metrics(&state, 12, |metrics| metrics.get("kernel_status") == Some(&json!(false))).await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": []}))
++            && report.get("online") == Some(&json!({"7": 0}))
++    })
++    .await;
++    let after_failure = {
++        let locked = state.lock().unwrap();
++        let reports = reports_for_node(&locked, 12);
++        let false_index = reports
++            .iter()
++            .rposition(|body| {
++                body.pointer("/metrics/kernel_status").and_then(Value::as_bool) == Some(false)
++            })
++            .expect("unhealthy metrics report");
++        reports[false_index..].to_vec()
++    };
++    for report in &after_failure {
++        if let Some(metrics) = report.get("metrics") {
++            assert_eq!(
++                metrics.get("kernel_status"),
++                Some(&json!(false)),
++                "listener unhealthy must not report kernel_status true: {metrics:?}"
++            );
++        }
++        if let Some(alive) = report.get("alive").and_then(Value::as_object) {
++            for ips in alive.values() {
++                assert!(
++                    ips.as_array().is_none_or(Vec::is_empty),
++                    "listener unhealthy must not report online IPs: {report:?}"
++                );
++            }
++        }
++    }
++    drop(connection);
++    drop(occupied);
++    instance.stop().await.expect("stop runtime");
++}
++
++#[tokio::test]
++async fn runtime_initial_listener_failure_never_reports_healthy() {
++    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
++    let occupied_port = occupied.local_addr().unwrap().port();
++    let state = Arc::new(Mutex::new(MockState {
++        ports: HashMap::from([(12, occupied_port)]),
++        configs: HashMap::new(),
++        users: None,
++        alivelist_status: 200,
++        alivelist_alive: None,
++        config_etag: "config-bind-fail".into(),
++        users_etag: "users-bind-fail".into(),
++        records: Vec::new(),
++        handshakes: 0,
++    }));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    let state_check = state.clone();
++    wait_until(|| state_check.lock().unwrap().count("/api/v2/server/config", Some(12)) >= 1).await;
++    tokio::time::sleep(Duration::from_millis(1500)).await;
++    instance.stop().await.expect("stop runtime");
++    let locked = state.lock().unwrap();
++    for report in reports_for_node(&locked, 12) {
++        if let Some(metrics) = report.get("metrics") {
++            assert_ne!(
++                metrics.get("kernel_status"),
++                Some(&json!(true)),
++                "bind failure must not report kernel_status true"
++            );
++        }
++        if let Some(alive) = report.get("alive").and_then(Value::as_object) {
++            for ips in alive.values() {
++                assert!(
++                    ips.as_array().is_none_or(Vec::is_empty),
++                    "bind failure must not report online users"
++                );
++            }
++        }
++    }
++    drop(occupied);
++}
++
++#[tokio::test]
++async fn runtime_two_nodes_report_raw_ip_without_node_suffix() {
++    let echo_port = start_echo().await;
++    let port12 = free_port();
++    let port13 = free_port();
++    let state = Arc::new(Mutex::new(MockState {
++        ports: HashMap::from([(12, port12), (13, port13)]),
++        configs: HashMap::new(),
++        users: None,
++        alivelist_status: 200,
++        alivelist_alive: None,
++        config_etag: "config-raw-ip".into(),
++        users_etag: "users-raw-ip".into(),
++        records: Vec::new(),
++        handshakes: 0,
++    }));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13]\n    websocket: false\n    metrics: false\n    device_sync: true\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(port12).await;
++    wait_tcp(port13).await;
++    let uuid = Uuid::parse_str(UID7_UUID).unwrap();
++    let c12 = establish_vless(port12, uuid, echo_port).await;
++    let c13 = establish_vless(port13, uuid, echo_port).await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
++            && report.get("online") == Some(&json!({"7": 1}))
++    })
++    .await;
++    wait_online(&state, 13, |report| {
++        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
++            && report.get("online") == Some(&json!({"7": 1}))
++    })
++    .await;
++    for node_id in [12u64, 13] {
++        let locked = state.lock().unwrap();
++        let report = latest_online(&locked, node_id).unwrap();
++        let ip = report.pointer("/alive/7/0").and_then(Value::as_str).unwrap();
++        assert_eq!(ip, "127.0.0.1");
++        assert!(!ip.ends_with("_12") && !ip.ends_with("_13"));
++    }
++    drop(c12);
++    drop(c13);
++    instance.stop().await.expect("stop runtime");
++}
+diff --git a/crates/panel-adapters/Cargo.toml b/crates/panel-adapters/Cargo.toml
+index 2b434d8..12ad674 100644
+--- a/crates/panel-adapters/Cargo.toml
++++ b/crates/panel-adapters/Cargo.toml
+@@ -8,6 +8,7 @@ rust-version.workspace = true
+ anyhow.workspace = true
+ base64.workspace = true
+ futures-util.workspace = true
++log.workspace = true
+ proxy-config = { path = "../proxy-config" }
+ proxy-core = { path = "../proxy-core" }
+ reqwest.workspace = true
 diff --git a/crates/panel-adapters/src/lib.rs b/crates/panel-adapters/src/lib.rs
-index 8418ebb..6bc9ffd 100644
+index 8418ebb..310a20b 100644
 --- a/crates/panel-adapters/src/lib.rs
 +++ b/crates/panel-adapters/src/lib.rs
 @@ -24,7 +24,10 @@ use proxy_core::users::UserSpec;
@@ -1476,7 +2251,7 @@ index 8418ebb..6bc9ffd 100644
 +    fn node_status<'a>(
 +        &'a self,
 +        _id: u64,
-+        _status: &'a NodeStatus,
++        _status: Option<&'a NodeStatus>,
 +        _metrics: &'a NodeMetrics,
 +    ) -> PanelFuture<'a, ()> {
 +        Box::pin(async { Ok(()) })
@@ -1495,10 +2270,10 @@ index 99bee7d..93c7ecb 100644
      congestion_control: Option<String>,
      quic_congestion_control: Option<String>,
 diff --git a/crates/panel-adapters/src/xbnode.rs b/crates/panel-adapters/src/xbnode.rs
-index f5de70b..2fa31c8 100644
+index f5de70b..2ab6a27 100644
 --- a/crates/panel-adapters/src/xbnode.rs
 +++ b/crates/panel-adapters/src/xbnode.rs
-@@ -4,15 +4,21 @@ mod websocket;
+@@ -4,15 +4,18 @@ mod websocket;
  pub use websocket::XboardEvent;
  
  use std::{
@@ -1506,10 +2281,7 @@ index f5de70b..2fa31c8 100644
 +    collections::{BTreeMap, HashMap, HashSet},
      net::IpAddr,
 -    time::Duration,
-+    sync::{
-+        Arc, Mutex,
-+        atomic::{AtomicU64, Ordering},
-+    },
++    sync::{Arc, Mutex},
 +    time::{Duration, Instant},
  };
  
@@ -1523,7 +2295,7 @@ index f5de70b..2fa31c8 100644
  use tokio::sync::Semaphore;
  
  use crate::{
-@@ -27,14 +33,64 @@ const MACHINE_STATUS: &str = "api/v2/server/machine/status";
+@@ -27,14 +30,69 @@ const MACHINE_STATUS: &str = "api/v2/server/machine/status";
  const CONFIG: &str = "api/v2/server/config";
  const USERS: &str = "api/v2/server/user";
  const REPORT: &str = "api/v2/server/report";
@@ -1561,10 +2333,16 @@ index f5de70b..2fa31c8 100644
 +    }
 +}
 +
-+#[derive(Clone, Copy, Default)]
-+struct HandshakeIntervals {
++#[derive(Clone, Copy, Default, Eq, PartialEq)]
++pub(super) struct HandshakeIntervals {
 +    pull: Option<u64>,
 +    push: Option<u64>,
++}
++
++#[derive(Default)]
++struct HandshakeEntry {
++    intervals: HandshakeIntervals,
++    changed: bool,
 +}
 +
 +struct DeviceCache {
@@ -1581,15 +2359,14 @@ index f5de70b..2fa31c8 100644
      client: Client,
      pulls: Semaphore,
 +    options: XboardNodeOptions,
-+    handshake: Mutex<HandshakeIntervals>,
-+    handshake_epoch: AtomicU64,
-+    applied_epochs: Mutex<HashMap<u64, u64>>,
-+    devices: tokio::sync::Mutex<HashMap<u64, DeviceCache>>,
++    handshake: Mutex<HashMap<u64, HandshakeEntry>>,
++    devices: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<DeviceCache>>>>,
 +    device_dirty: Mutex<HashSet<u64>>,
++    reported_online: Mutex<HashMap<u64, Vec<u64>>>,
  }
  
  pub enum MachineNodes {
-@@ -57,6 +113,11 @@ struct MachineNode {
+@@ -57,6 +115,11 @@ struct MachineNode {
      id: u64,
  }
  
@@ -1601,7 +2378,7 @@ index f5de70b..2fa31c8 100644
  #[derive(Clone, Copy, Serialize)]
  pub struct MachineStatus {
      pub cpu: f64,
-@@ -67,15 +128,32 @@ pub struct MachineStatus {
+@@ -67,15 +130,34 @@ pub struct MachineStatus {
      pub disk: Option<Usage>,
  }
  
@@ -1625,6 +2402,8 @@ index f5de70b..2fa31c8 100644
 +    pub uptime: u64,
 +    pub active_users: u64,
 +    pub total_users: u64,
++    pub active_connections: u64,
++    pub total_connections: u64,
 +    pub kernel_status: bool,
 +}
 +
@@ -1636,20 +2415,21 @@ index f5de70b..2fa31c8 100644
      token: &'a str,
      #[serde(skip_serializing_if = "Option::is_none")]
      node_id: Option<u64>,
-@@ -100,6 +178,12 @@ struct Online<'a> {
+@@ -100,6 +182,13 @@ struct Online<'a> {
      online: BTreeMap<u64, usize>,
  }
  
 +#[derive(Serialize)]
 +struct StatusReport<'a> {
-+    status: &'a NodeStatus,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    status: Option<&'a NodeStatus>,
 +    metrics: &'a NodeMetrics,
 +}
 +
  #[derive(Deserialize)]
  struct Acknowledgement {
      data: bool,
-@@ -112,6 +196,42 @@ impl Xboard {
+@@ -112,6 +201,42 @@ impl Xboard {
          token: String,
          certificates: BTreeMap<String, PanelCertificateFiles>,
          proxy: Option<Proxy>,
@@ -1692,7 +2472,7 @@ index f5de70b..2fa31c8 100644
      ) -> Result<Self> {
          let base =
              Url::parse(&format!("{}/", url.trim_end_matches('/'))).context("invalid Xboard URL")?;
-@@ -126,8 +246,7 @@ impl Xboard {
+@@ -126,8 +251,7 @@ impl Xboard {
                  && base.fragment().is_none(),
              "Xboard URL contains authentication or extra components"
          );
@@ -1702,7 +2482,7 @@ index f5de70b..2fa31c8 100644
          let mut builder = Client::builder()
              .redirect(reqwest::redirect::Policy::none())
              .retry(reqwest::retry::never())
-@@ -137,11 +256,17 @@ impl Xboard {
+@@ -137,11 +261,16 @@ impl Xboard {
          }
          Ok(Self {
              base,
@@ -1713,15 +2493,14 @@ index f5de70b..2fa31c8 100644
              client: builder.build()?,
              pulls: Semaphore::new(16),
 +            options,
-+            handshake: Mutex::new(HandshakeIntervals::default()),
-+            handshake_epoch: AtomicU64::new(0),
-+            applied_epochs: Mutex::new(HashMap::new()),
-+            devices: tokio::sync::Mutex::new(HashMap::new()),
++            handshake: Mutex::new(HashMap::new()),
++            devices: Mutex::new(HashMap::new()),
 +            device_dirty: Mutex::default(),
++            reported_online: Mutex::default(),
          })
      }
  
-@@ -151,13 +276,83 @@ impl Xboard {
+@@ -151,13 +280,69 @@ impl Xboard {
  
      fn auth(&self, node_id: Option<u64>) -> Auth<'_> {
          Auth {
@@ -1735,56 +2514,42 @@ index f5de70b..2fa31c8 100644
          }
      }
  
-+    pub(super) fn set_handshake_intervals(&self, pull: Option<u64>, push: Option<u64>) -> bool {
-+        let pull = pull.filter(|value| *value > 0);
-+        let push = push.filter(|value| *value > 0);
-+        if pull.is_none() && push.is_none() {
-+            return false;
-+        }
-+        let mut state = self
++    pub(super) fn set_handshake_intervals(&self, node_id: u64, intervals: HandshakeIntervals) -> bool {
++        let mut map = self
 +            .handshake
 +            .lock()
 +            .expect("Xboard handshake settings lock poisoned");
-+        let next = HandshakeIntervals {
-+            pull: pull.or(state.pull),
-+            push: push.or(state.push),
-+        };
-+        if state.pull != next.pull || state.push != next.push {
-+            *state = next;
-+            self.handshake_epoch.fetch_add(1, Ordering::Release);
++        let entry = map.entry(node_id).or_default();
++        if entry.intervals != intervals {
++            entry.intervals = intervals;
++            entry.changed = true;
 +            return true;
 +        }
 +        false
 +    }
 +
-+    fn handshake_intervals(&self) -> HandshakeIntervals {
-+        *self
-+            .handshake
++    fn handshake_intervals(&self, node_id: u64) -> HandshakeIntervals {
++        self.handshake
 +            .lock()
 +            .expect("Xboard handshake settings lock poisoned")
++            .get(&node_id)
++            .map(|entry| entry.intervals)
++            .unwrap_or_default()
 +    }
 +
 +    fn take_handshake_change(&self, node_id: u64) -> bool {
-+        if self.handshake_epoch.load(Ordering::Acquire) == 0 {
-+            return false;
-+        }
-+        let epoch = self.handshake_epoch.load(Ordering::Acquire);
-+        let mut applied = self
-+            .applied_epochs
++        self.handshake
 +            .lock()
-+            .expect("Xboard handshake epoch lock poisoned");
-+        if applied.get(&node_id).copied() == Some(epoch) {
-+            return false;
-+        }
-+        applied.insert(node_id, epoch);
-+        true
++            .expect("Xboard handshake settings lock poisoned")
++            .get_mut(&node_id)
++            .is_some_and(|entry| std::mem::take(&mut entry.changed))
 +    }
 +
 +    pub(super) fn is_node(&self) -> bool {
 +        self.auth.is_node()
 +    }
 +
-+    pub(super) fn invalidate_devices(&self, node_id: u64) {
++    pub fn invalidate_devices(&self, node_id: u64) {
 +        self.device_dirty
 +            .lock()
 +            .expect("Xboard device dirty lock poisoned")
@@ -1806,7 +2571,7 @@ index f5de70b..2fa31c8 100644
          let response = self
              .client
              .post(self.base.join(MACHINE_NODES)?)
-@@ -204,11 +399,78 @@ impl Xboard {
+@@ -204,11 +389,85 @@ impl Xboard {
      }
  
      pub async fn machine_status(&self, status: MachineStatus) -> Result<()> {
@@ -1822,7 +2587,7 @@ index f5de70b..2fa31c8 100644
 +    pub async fn node_status(
 +        &self,
 +        node_id: u64,
-+        status: &NodeStatus,
++        status: Option<&NodeStatus>,
 +        metrics: &NodeMetrics,
 +    ) -> Result<()> {
 +        ensure!(
@@ -1848,11 +2613,18 @@ index f5de70b..2fa31c8 100644
 +            .lock()
 +            .expect("Xboard device dirty lock poisoned")
 +            .remove(&id);
-+        let mut cache = self.devices.lock().await;
-+        let entry = cache.entry(id).or_insert_with(|| DeviceCache {
-+            failed: None,
-+            last: None,
-+        });
++        let node_cache = {
++            let mut map = self.devices.lock().expect("Xboard device cache lock poisoned");
++            map.entry(id)
++                .or_insert_with(|| {
++                    Arc::new(tokio::sync::Mutex::new(DeviceCache {
++                        failed: None,
++                        last: None,
++                    }))
++                })
++                .clone()
++        };
++        let mut entry = node_cache.lock().await;
 +        if !dirty {
 +            if let Some((at, counts)) = &entry.last
 +                && at.elapsed() < interval
@@ -1885,7 +2657,7 @@ index f5de70b..2fa31c8 100644
      async fn get<T: DeserializeOwned + Send + 'static>(
          &self,
          node: u64,
-@@ -311,14 +573,26 @@ impl Xboard {
+@@ -311,14 +570,26 @@ impl Xboard {
  impl Panel for Xboard {
      fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
          Box::pin(async move {
@@ -1906,7 +2678,7 @@ index f5de70b..2fa31c8 100644
 -                        etag,
 -                    })
 +                    let mut node = response.decode(certificate, self.auth.is_node()).await?;
-+                    let intervals = self.handshake_intervals();
++                    let intervals = self.handshake_intervals(id);
 +                    if let Some(seconds) = intervals.pull {
 +                        node.pull_interval = Duration::from_secs(seconds);
 +                    }
@@ -1917,8 +2689,70 @@ index f5de70b..2fa31c8 100644
                  }
              }
          })
-@@ -352,6 +626,30 @@ impl Panel for Xboard {
-                 .map_err(report_error)
+@@ -346,12 +617,89 @@ impl Panel for Xboard {
+ 
+     fn online<'a>(&'a self, id: u64, alive: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()> {
+         Box::pin(async move {
+-            let online = alive.iter().map(|(&id, ips)| (id, ips.len())).collect();
+-            self.post(Some(id), REPORT, Online { alive, online })
++            if !self.auth.is_node() {
++                let online = alive.iter().map(|(&uid, ips)| (uid, ips.len())).collect();
++                return self
++                    .post(Some(id), REPORT, Online { alive, online })
++                    .await
++                    .map_err(report_error);
++            }
++            let mut report_alive = alive.clone();
++            let mut report_online: BTreeMap<u64, usize> = alive
++                .iter()
++                .map(|(&uid, ips)| (uid, ips.len()))
++                .collect();
++            let current: Vec<u64> = alive.keys().copied().collect();
++            let mut cleared = false;
++            {
++                let mut history = self
++                    .reported_online
++                    .lock()
++                    .expect("Xboard online history lock poisoned");
++                let previous = history.entry(id).or_default();
++                for &uid in previous.iter() {
++                    if !report_alive.contains_key(&uid) {
++                        report_alive.insert(uid, Vec::new());
++                        report_online.insert(uid, 0);
++                        cleared = true;
++                    }
++                }
++                // Include current users in the ambiguous-delivery history
++                // before POST so a failed/unconfirmed report still retries the
++                // offline clear when they disappear later.
++                let mut pending = previous.clone();
++                pending.extend(current.iter().copied());
++                pending.sort_unstable();
++                pending.dedup();
++                *previous = pending;
++            }
++            let result = self
++                .post(
++                    Some(id),
++                    REPORT,
++                    Online {
++                        alive: &report_alive,
++                        online: report_online,
++                    },
++                )
+                 .await
+-                .map_err(report_error)
++                .map_err(report_error);
++            if result.is_ok() {
++                self.reported_online
++                    .lock()
++                    .expect("Xboard online history lock poisoned")
++                    .insert(id, current);
++                if cleared {
++                    self.invalidate_devices(id);
++                }
++            }
++            result
          })
      }
 +
@@ -1940,7 +2774,7 @@ index f5de70b..2fa31c8 100644
 +    fn node_status<'a>(
 +        &'a self,
 +        id: u64,
-+        status: &'a NodeStatus,
++        status: Option<&'a NodeStatus>,
 +        metrics: &'a NodeMetrics,
 +    ) -> PanelFuture<'a, ()> {
 +        Box::pin(async move { Xboard::node_status(self, id, status, metrics).await })
@@ -1949,7 +2783,7 @@ index f5de70b..2fa31c8 100644
  
  fn report_error(error: TrafficError) -> anyhow::Error {
 diff --git a/crates/panel-adapters/src/xbnode/config.rs b/crates/panel-adapters/src/xbnode/config.rs
-index a3b3b26..a1f67d1 100644
+index a3b3b26..3a4fb77 100644
 --- a/crates/panel-adapters/src/xbnode/config.rs
 +++ b/crates/panel-adapters/src/xbnode/config.rs
 @@ -10,6 +10,143 @@ use crate::{
@@ -2096,7 +2930,36 @@ index a3b3b26..a1f67d1 100644
  #[derive(Deserialize)]
  pub(super) struct NodeResponse {
      #[serde(flatten)]
-@@ -77,7 +214,11 @@ struct Brutal {
+@@ -60,6 +197,7 @@ impl Certificate {
+ }
+ 
+ #[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
+ struct Multiplex {
+     #[serde(default)]
+     enabled: bool,
+@@ -67,17 +205,32 @@ struct Multiplex {
+     #[serde(default)]
+     padding: bool,
+     max_streams: Option<usize>,
++    min_streams: Option<usize>,
++    #[serde(default)]
++    #[allow(dead_code)]
++    max_connections: Option<Value>,
+     brutal: Option<Brutal>,
+ }
+ 
+ #[derive(Deserialize)]
++#[serde(deny_unknown_fields)]
+ struct Brutal {
+     #[serde(default)]
+     enabled: bool,
++    #[serde(default)]
++    #[allow(dead_code)]
++    up_mbps: Option<Value>,
++    #[serde(default)]
++    #[allow(dead_code)]
++    down_mbps: Option<Value>,
  }
  
  impl NodeResponse {
@@ -2109,7 +2972,7 @@ index a3b3b26..a1f67d1 100644
          for (name, rules) in [
              ("routes", &self.routes),
              ("custom_routes", &self.custom_routes),
-@@ -85,7 +226,9 @@ impl NodeResponse {
+@@ -85,7 +238,9 @@ impl NodeResponse {
              ("custom_outbounds", &self.custom_outbounds),
          ] {
              ensure!(
@@ -2120,7 +2983,7 @@ index a3b3b26..a1f67d1 100644
                  "Xboard {name} is not supported; use oxrift_routing"
              );
          }
-@@ -155,6 +298,10 @@ impl NodeResponse {
+@@ -155,6 +310,10 @@ impl NodeResponse {
                  != Some(true),
              "Xboard ECH is not supported"
          );
@@ -2131,7 +2994,7 @@ index a3b3b26..a1f67d1 100644
          ensure!(
              !matches!(self.settings.network.as_deref(), Some("tcp" | "raw"))
                  || self
-@@ -190,8 +337,17 @@ impl NodeResponse {
+@@ -190,8 +349,17 @@ impl NodeResponse {
              .filter(|settings| settings.enabled)
              .map(Multiplex::decode)
              .transpose()?;
@@ -2150,7 +3013,18 @@ index a3b3b26..a1f67d1 100644
              decryption,
              multiplex,
              routing: self.oxrift_routing,
-@@ -334,3 +490,397 @@ impl Multiplex {
+@@ -315,6 +483,10 @@ impl NodeResponse {
+ 
+ impl Multiplex {
+     fn decode(self) -> Result<MultiplexInbound> {
++        ensure!(
++            self.min_streams.is_none(),
++            "Xboard multiplex.min_streams is not supported"
++        );
+         ensure!(
+             !self.brutal.is_some_and(|settings| settings.enabled),
+             "Xboard multiplex Brutal is not supported"
+@@ -334,3 +506,416 @@ impl Multiplex {
          })
      }
  }
@@ -2453,7 +3327,26 @@ index a3b3b26..a1f67d1 100644
 +        assert!(decode(config.clone()).await.is_err());
 +        config["multiplex"] = json!({"enabled": true, "protocol": "yamux", "max_connections": 4});
 +        assert!(decode(config.clone()).await.is_err());
-+        config["multiplex"] = json!({"enabled": true, "protocol": "unknown"});
++        config["multiplex"] = json!({
++            "enabled": true,
++            "protocol": "yamux",
++            "max_connections": null,
++            "min_streams": 2,
++            "padding": false,
++            "brutal": {"enabled": false, "up_mbps": 0, "down_mbps": 0}
++        });
++        let error = decode_error(config.clone()).await;
++        assert!(error.contains("Xboard multiplex.min_streams is not supported"), "{error}");
++        config["multiplex"] = json!({
++            "enabled": true,
++            "protocol": "yamux",
++            "max_connections": null,
++            "min_streams": null,
++            "padding": false,
++            "brutal": {"enabled": false, "up_mbps": 10, "down_mbps": 10}
++        });
++        assert!(decode(config.clone()).await.is_ok());
++        config["multiplex"] = json!({"enabled": true, "protocol": "yamux", "unknown_field": true});
 +        assert!(decode(config).await.is_err());
 +    }
 +
@@ -2549,7 +3442,7 @@ index a3b3b26..a1f67d1 100644
 +    }
 +}
 diff --git a/crates/panel-adapters/src/xbnode/websocket.rs b/crates/panel-adapters/src/xbnode/websocket.rs
-index 6068b71..a796abe 100644
+index 6068b71..b6ad68b 100644
 --- a/crates/panel-adapters/src/xbnode/websocket.rs
 +++ b/crates/panel-adapters/src/xbnode/websocket.rs
 @@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
@@ -2560,25 +3453,16 @@ index 6068b71..a796abe 100644
  use tokio::time::timeout;
  use tokio_tungstenite::{
      WebSocketStream,
-@@ -20,6 +21,17 @@ const HANDSHAKE: &str = "api/v2/server/handshake";
- const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
- const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+@@ -14,7 +15,7 @@ use tokio_tungstenite::{
+     },
+ };
  
-+struct InvalidateDevicesOnDrop<'a> {
-+    panel: &'a Xboard,
-+    node_id: u64,
-+}
-+
-+impl Drop for InvalidateDevicesOnDrop<'_> {
-+    fn drop(&mut self) {
-+        self.panel.invalidate_devices(self.node_id);
-+    }
-+}
-+
- #[derive(Clone, Copy)]
- pub enum XboardEvent {
-     Ready,
-@@ -30,6 +42,8 @@ pub enum XboardEvent {
+-use super::{Xboard, decode};
++use super::{HandshakeIntervals, Xboard, decode};
+ 
+ const HANDSHAKE: &str = "api/v2/server/handshake";
+ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+@@ -30,6 +31,8 @@ pub enum XboardEvent {
  #[derive(Deserialize)]
  struct Handshake {
      websocket: WebSocket,
@@ -2587,15 +3471,16 @@ index 6068b71..a796abe 100644
  }
  
  #[derive(Deserialize)]
-@@ -67,6 +81,7 @@ impl Xboard {
+@@ -67,6 +70,8 @@ impl Xboard {
              response.status()
          );
          let handshake: Handshake = decode(response).await?;
-+        let _ = self.apply_handshake_settings(&handshake.settings)?;
++        // Machine mode keeps the upstream v0.0.7 behavior: handshake settings
++        // are ignored entirely and malformed values never abort the watch.
          let Some(url) = handshake
              .websocket
              .ws_url
-@@ -140,7 +155,7 @@ impl Xboard {
+@@ -140,7 +145,7 @@ impl Xboard {
                      if !authorized {
                          ensure!(
                              frame.event == "auth.success"
@@ -2604,7 +3489,7 @@ index 6068b71..a796abe 100644
                              "Xboard WebSocket did not authenticate this machine"
                          );
                          authorized = true;
-@@ -175,6 +190,171 @@ impl Xboard {
+@@ -175,6 +180,187 @@ impl Xboard {
          Ok(true)
      }
  
@@ -2621,10 +3506,6 @@ index 6068b71..a796abe 100644
 +            self.is_node(),
 +            "Xboard node WebSocket requires node mode"
 +        );
-+        let _invalidate_on_return = InvalidateDevicesOnDrop {
-+            panel: self,
-+            node_id,
-+        };
 +        let response = self
 +            .client
 +            .post(self.base.join(HANDSHAKE)?)
@@ -2639,9 +3520,7 @@ index 6068b71..a796abe 100644
 +            response.status()
 +        );
 +        let handshake: Handshake = decode(response).await?;
-+        if self.apply_handshake_settings(&handshake.settings)? {
-+            notify(XboardEvent::Ready);
-+        }
++        let _ = self.apply_node_handshake_settings(node_id, &handshake.settings);
 +        let Some(url) = handshake
 +            .websocket
 +            .ws_url
@@ -2752,25 +3631,47 @@ index 6068b71..a796abe 100644
 +        Ok(true)
 +    }
 +
-+    fn apply_handshake_settings(&self, settings: &Value) -> Result<bool> {
-+        if settings.is_null() || settings.as_array().is_some_and(Vec::is_empty) {
-+            return Ok(false);
-+        }
-+        let object = settings
-+            .as_object()
-+            .context("invalid Xboard handshake settings")?;
-+        let interval = |name: &str| -> Result<Option<u64>> {
-+            match object.get(name) {
-+                None | Some(Value::Null) => Ok(None),
-+                Some(value) => value
-+                    .as_u64()
-+                    .map(Some)
-+                    .ok_or_else(|| anyhow::anyhow!("invalid Xboard handshake {name}")),
++    fn apply_node_handshake_settings(&self, node_id: u64, settings: &Value) -> bool {
++        let current = self.handshake_intervals(node_id);
++        let next = match settings {
++            Value::Null => HandshakeIntervals::default(),
++            Value::Array(values) if values.is_empty() => HandshakeIntervals::default(),
++            Value::Object(object) => {
++                let mut next = current;
++                let parse = |name: &str, field: &mut Option<u64>| match object.get(name) {
++                    None | Some(Value::Null) => {}
++                    Some(value) => match value.as_u64() {
++                        Some(0) => *field = None,
++                        Some(seconds) if (1..=86400).contains(&seconds) => {
++                            if std::time::Instant::now()
++                                .checked_add(Duration::from_secs(seconds))
++                                .is_some()
++                            {
++                                *field = Some(seconds);
++                            } else {
++                                log::warn!(
++                                    "Xboard handshake {name}={seconds} cannot be represented on this platform; ignoring"
++                                );
++                            }
++                        }
++                        Some(seconds) => log::warn!(
++                            "Xboard handshake {name}={seconds} is outside 1..=86400 seconds; ignoring"
++                        ),
++                        None => log::warn!(
++                            "Xboard handshake {name} has an invalid value/type; ignoring"
++                        ),
++                    },
++                };
++                parse("pull_interval", &mut next.pull);
++                parse("push_interval", &mut next.push);
++                next
++            }
++            _ => {
++                log::warn!("Xboard handshake settings is not an object; ignoring");
++                return false;
 +            }
 +        };
-+        let pull = interval("pull_interval")?;
-+        let push = interval("push_interval")?;
-+        Ok(self.set_handshake_intervals(pull, push))
++        self.set_handshake_intervals(node_id, next)
 +    }
 +
      fn websocket_url(&self, url: &str) -> Result<Url> {
@@ -2778,10 +3679,10 @@ index 6068b71..a796abe 100644
          let scheme = match url.scheme() {
 diff --git a/crates/panel-adapters/tests/xboard_node.rs b/crates/panel-adapters/tests/xboard_node.rs
 new file mode 100644
-index 0000000..160283f
+index 0000000..e29c1e6
 --- /dev/null
 +++ b/crates/panel-adapters/tests/xboard_node.rs
-@@ -0,0 +1,929 @@
+@@ -0,0 +1,1318 @@
 +use std::{
 +    collections::{BTreeMap, HashMap},
 +    net::IpAddr,
@@ -2833,6 +3734,8 @@ index 0000000..160283f
 +    config_etag: String,
 +    users_etag: String,
 +    config_status: u16,
++    alivelist_delays: HashMap<u64, Duration>,
++    fail_next_reports: usize,
 +    ws_auth_node_id: Option<u64>,
 +    ws_auth_success_data: Option<Value>,
 +    ws_steps: Vec<WsStep>,
@@ -2850,6 +3753,8 @@ index 0000000..160283f
 +            config_etag: "etag-config-1".into(),
 +            users_etag: "etag-users-1".into(),
 +            config_status: 200,
++            alivelist_delays: HashMap::new(),
++            fail_next_reports: 0,
 +            ws_auth_node_id: None,
 +            ws_auth_success_data: None,
 +            ws_steps: Vec::new(),
@@ -2909,6 +3814,22 @@ index 0000000..160283f
 +        .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
 +    if request.method == "GET" && request.path == "/ws" && upgrade {
 +        return handle_websocket(stream, state, request).await;
++    }
++    if request.method == "GET" && request.path == "/api/v1/server/UniProxy/alivelist" {
++        let node_id = request
++            .query
++            .get("node_id")
++            .and_then(|value| value.parse::<u64>().ok())
++            .unwrap_or(0);
++        let delay = state
++            .lock()
++            .unwrap()
++            .alivelist_delays
++            .get(&node_id)
++            .copied();
++        if let Some(delay) = delay {
++            tokio::time::sleep(delay).await;
++        }
 +    }
 +    let (status, body, headers) = respond(&state, &request);
 +    let payload = if status == 304 {
@@ -2985,7 +3906,14 @@ index 0000000..160283f
 +                vec![("ETag".into(), format!("\"{}\"", state.users_etag))],
 +            )
 +        }
-+        ("POST", "/api/v2/server/report") => (200, json!({"data": true}), vec![]),
++        ("POST", "/api/v2/server/report") => {
++            if state.fail_next_reports > 0 {
++                state.fail_next_reports -= 1;
++                (500, json!({"message": "report failed"}), vec![])
++            } else {
++                (200, json!({"data": true}), vec![])
++            }
++        }
 +        ("GET", "/api/v1/server/UniProxy/alivelist") => {
 +            let alive: serde_json::Map<String, Value> = state
 +                .alive
@@ -3298,9 +4226,11 @@ index 0000000..160283f
 +        uptime: 42,
 +        active_users: 2,
 +        total_users: 2,
++        active_connections: 3,
++        total_connections: 5,
 +        kernel_status: true,
 +    };
-+    Panel::node_status(&xboard, 12, &status, &metrics)
++    Panel::node_status(&xboard, 12, Some(&status), &metrics)
 +        .await
 +        .unwrap();
 +
@@ -3349,6 +4279,8 @@ index 0000000..160283f
 +            && body.pointer("/status/disk/used").and_then(Value::as_u64) == Some(5000)
 +            && body.pointer("/metrics/uptime").and_then(Value::as_u64) == Some(42)
 +            && body.pointer("/metrics/active_users").and_then(Value::as_u64) == Some(2)
++            && body.pointer("/metrics/active_connections").and_then(Value::as_u64) == Some(3)
++            && body.pointer("/metrics/total_connections").and_then(Value::as_u64) == Some(5)
 +            && body.pointer("/metrics/kernel_status").and_then(Value::as_bool) == Some(true)
 +    }));
 +}
@@ -3710,6 +4642,364 @@ index 0000000..160283f
 +        Err(error) => format!("{error:#}"),
 +    };
 +    assert!(error.contains("unsupported Xboard node config field"));
++}
++
++fn online_bodies(state: &Arc<Mutex<MockState>>, node_id: u64) -> Vec<Value> {
++    report_bodies(state)
++        .into_iter()
++        .filter(|body| body.get("online").is_some() || body.get("alive").is_some())
++        .filter(|body| body.get("node_id").and_then(Value::as_u64) == Some(node_id))
++        .collect()
++}
++
++fn alivelist_count(state: &Arc<Mutex<MockState>>, node_id: u64) -> usize {
++    requests(state)
++        .into_iter()
++        .filter(|request| request.path == "/api/v1/server/UniProxy/alivelist")
++        .filter(|request| {
++            request
++                .query
++                .get("node_id")
++                .and_then(|value| value.parse::<u64>().ok())
++                == Some(node_id)
++        })
++        .count()
++}
++
++#[tokio::test]
++async fn node_mode_online_clears_offline_users_and_retries_failed_clear() {
++    let (state, base) = start_with_node().await;
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let ip7: IpAddr = "203.0.113.7".parse().unwrap();
++    let ip8: IpAddr = "203.0.113.8".parse().unwrap();
++    let both = BTreeMap::from([(7u64, vec![ip7]), (8, vec![ip8])]);
++    Panel::online(&xboard, 12, &both).await.unwrap();
++    let only7 = BTreeMap::from([(7u64, vec![ip7])]);
++    Panel::online(&xboard, 12, &only7).await.unwrap();
++    let empty = BTreeMap::new();
++    Panel::online(&xboard, 12, &empty).await.unwrap();
++    let bodies = online_bodies(&state, 12);
++    assert_eq!(bodies.len(), 3);
++    assert_eq!(bodies[0].get("online"), Some(&json!({"7": 1, "8": 1})));
++    assert_eq!(bodies[1].get("online"), Some(&json!({"7": 1, "8": 0})));
++    assert_eq!(bodies[1].get("alive"), Some(&json!({"7": ["203.0.113.7"], "8": []})));
++    assert_eq!(bodies[2].get("online"), Some(&json!({"7": 0})));
++    assert_eq!(bodies[2].get("alive"), Some(&json!({"7": []})));
++
++    // Failed offline clear keeps the uid pending for the next attempt.
++    Panel::online(&xboard, 12, &only7).await.unwrap();
++    state.lock().unwrap().fail_next_reports = 1;
++    let first_clear = Panel::online(&xboard, 12, &empty).await;
++    assert!(first_clear.is_err());
++    Panel::online(&xboard, 12, &empty).await.unwrap();
++    let bodies = online_bodies(&state, 12);
++    let last_two: Vec<_> = bodies.iter().rev().take(2).collect();
++    assert_eq!(last_two[0].get("online"), Some(&json!({"7": 0})));
++    assert_eq!(last_two[1].get("online"), Some(&json!({"7": 0})));
++    // After the successful clear no extra clear is emitted.
++    let before = online_bodies(&state, 12).len();
++    Panel::online(&xboard, 12, &empty).await.unwrap();
++    assert_eq!(online_bodies(&state, 12).len(), before + 1);
++    assert_eq!(
++        online_bodies(&state, 12).last().unwrap().get("alive"),
++        Some(&json!({}))
++    );
++}
++
++#[tokio::test]
++async fn offline_clear_success_invalidates_alivelist_cache() {
++    let (state, base) = start_with_node().await;
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let _ = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .unwrap()
++        .await
++        .unwrap();
++    let _ = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .unwrap()
++        .await
++        .unwrap();
++    assert_eq!(alivelist_count(&state, 12), 1);
++    let online = BTreeMap::from([(7u64, vec!["203.0.113.7".parse::<IpAddr>().unwrap()])]);
++    Panel::online(&xboard, 12, &online).await.unwrap();
++    assert_eq!(alivelist_count(&state, 12), 1);
++    Panel::online(&xboard, 12, &BTreeMap::new()).await.unwrap();
++    let _ = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .unwrap()
++        .await
++        .unwrap();
++    assert_eq!(alivelist_count(&state, 12), 2);
++}
++
++#[tokio::test]
++async fn node_status_can_omit_status_while_always_sending_metrics() {
++    let (state, base) = start_with_node().await;
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let metrics = NodeMetrics {
++        uptime: 7,
++        active_users: 1,
++        total_users: 2,
++        active_connections: 3,
++        total_connections: 4,
++        kernel_status: false,
++    };
++    Panel::node_status(&xboard, 12, None, &metrics).await.unwrap();
++    let body = report_bodies(&state).into_iter().last().unwrap();
++    assert!(body.get("status").is_none());
++    assert_eq!(body.pointer("/metrics/kernel_status").and_then(Value::as_bool), Some(false));
++    assert_eq!(body.pointer("/metrics/active_connections").and_then(Value::as_u64), Some(3));
++    assert_eq!(body.pointer("/metrics/total_connections").and_then(Value::as_u64), Some(4));
++}
++
++#[tokio::test]
++async fn handshake_settings_are_lenient_per_node_and_clearable() {
++    let (state, base) = start_with_node().await;
++    let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
++    {
++        let mut locked = state.lock().unwrap();
++        locked.configs.insert(13, vless_fixture());
++        locked.ws_steps = vec![WsStep::Close];
++    }
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    // Per-node isolation.
++    state.lock().unwrap().handshake = json!({
++        "websocket": {"enabled": true, "ws_url": ws_url},
++        "settings": {"pull_interval": 7, "push_interval": 5}
++    });
++    assert!(xboard.watch_node(12, |_| {}).await.unwrap());
++    state.lock().unwrap().handshake = json!({
++        "websocket": {"enabled": true, "ws_url": ws_url},
++        "settings": {"pull_interval": 11, "push_interval": 9}
++    });
++    assert!(xboard.watch_node(13, |_| {}).await.unwrap());
++    let node12 = match Panel::node(&xboard, 12, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected node 12"),
++    };
++    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected node 13"),
++    };
++    assert_eq!(node12.pull_interval, Duration::from_secs(7));
++    assert_eq!(node12.push_interval, Duration::from_secs(5));
++    assert_eq!(node13.pull_interval, Duration::from_secs(11));
++    assert_eq!(node13.push_interval, Duration::from_secs(9));
++
++    // Omitting settings clears the previous override for that node only, and
++    // forces a fresh config read instead of being swallowed by a 304.
++    state.lock().unwrap().handshake = json!({"websocket": {"enabled": true, "ws_url": ws_url}});
++    assert!(xboard.watch_node(12, |_| {}).await.unwrap());
++    let node12 = match Panel::node(&xboard, 12, Some("\"etag-config-1\"")).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("cleared settings must bypass ETag"),
++    };
++    assert_eq!(node12.pull_interval, Duration::from_secs(60));
++    assert_eq!(node12.push_interval, Duration::from_secs(60));
++    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected node 13"),
++    };
++    assert_eq!(node13.pull_interval, Duration::from_secs(11));
++    assert_eq!(node13.push_interval, Duration::from_secs(9));
++
++    // Explicit zero clears fields too.
++    state.lock().unwrap().handshake = json!({
++        "websocket": {"enabled": true, "ws_url": ws_url},
++        "settings": {"pull_interval": 3, "push_interval": 4}
++    });
++    assert!(xboard.watch_node(13, |_| {}).await.unwrap());
++    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected node 13"),
++    };
++    assert_eq!(node13.pull_interval, Duration::from_secs(3));
++    assert_eq!(node13.push_interval, Duration::from_secs(4));
++    state.lock().unwrap().handshake = json!({
++        "websocket": {"enabled": true, "ws_url": ws_url},
++        "settings": {"pull_interval": 0, "push_interval": 0}
++    });
++    assert!(xboard.watch_node(13, |_| {}).await.unwrap());
++    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected node 13"),
++    };
++    assert_eq!(node13.pull_interval, Duration::from_secs(60));
++    assert_eq!(node13.push_interval, Duration::from_secs(60));
++}
++
++#[tokio::test]
++async fn abnormal_handshake_settings_warn_but_never_abort_ws() {
++    let (state, base) = start_with_node().await;
++    let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
++    let bad = vec![
++        json!("broken"),
++        json!({"pull_interval": -5, "push_interval": 10}),
++        json!({"pull_interval": u64::MAX, "push_interval": 10}),
++        json!([1, 2]),
++    ];
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    for settings in &bad {
++        state.lock().unwrap().handshake = json!({
++            "websocket": {"enabled": true, "ws_url": ws_url},
++            "settings": settings
++        });
++        state.lock().unwrap().ws_steps = vec![WsStep::Close];
++        assert!(xboard.watch_node(12, |_| {}).await.unwrap());
++    }
++    let node = match Panel::node(&xboard, 12, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected node"),
++    };
++    assert_eq!(node.pull_interval, Duration::from_secs(60));
++    assert_eq!(node.push_interval, Duration::from_secs(10));
++
++    // Machine watch ignores abnormal settings completely (upstream behavior).
++    let machine = Xboard::new(
++        &base,
++        7,
++        "machine-token-value".into(),
++        BTreeMap::new(),
++        None,
++    )
++    .unwrap();
++    for settings in &bad {
++        {
++            let mut locked = state.lock().unwrap();
++            locked.handshake = json!({
++                "websocket": {"enabled": true, "ws_url": ws_url},
++                "settings": settings
++            });
++            locked.ws_auth_success_data = Some(json!({"machine_id": 7}));
++            locked.ws_steps = vec![WsStep::Close];
++        }
++        assert!(machine.watch(|_| {}).await.unwrap());
++    }
++    // Even valid machine-mode handshake settings are ignored.
++    state.lock().unwrap().handshake = json!({
++        "websocket": {"enabled": true, "ws_url": ws_url},
++        "settings": {"pull_interval": 7, "push_interval": 5}
++    });
++    assert!(machine.watch(|_| {}).await.unwrap());
++    let node = match Panel::node(&machine, 12, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected machine node"),
++    };
++    assert_eq!(node.pull_interval, Duration::from_secs(60));
++    assert_eq!(node.push_interval, Duration::from_secs(60));
++}
++
++#[tokio::test]
++async fn alivelist_requests_are_locked_per_node_not_globally() {
++    let (state, base) = start_with_node().await;
++    state
++        .lock()
++        .unwrap()
++        .alivelist_delays
++        .insert(12, Duration::from_millis(900));
++    let xboard = Arc::new(
++        Xboard::node(
++            &base,
++            "secret-token-value".into(),
++            BTreeMap::new(),
++            None,
++            node_options(),
++        )
++        .unwrap(),
++    );
++    let p12 = xboard.clone();
++    let task12 = tokio::spawn(async move {
++        p12.device_counts(12, Duration::from_secs(60))
++            .unwrap()
++            .await
++            .map(|_| ())
++    });
++    tokio::time::sleep(Duration::from_millis(120)).await;
++    let started = tokio::time::Instant::now();
++    let _ = xboard
++        .device_counts(13, Duration::from_secs(60))
++        .unwrap()
++        .await
++        .unwrap();
++    let elapsed = started.elapsed();
++    assert!(
++        elapsed < Duration::from_millis(500),
++        "node 13 alivelist was blocked by node 12: {elapsed:?}"
++    );
++    assert!(!task12.is_finished(), "node 12 delayed request should still be in flight");
++    assert!(task12.await.unwrap().is_ok());
++    assert_eq!(alivelist_count(&state, 12), 1);
++    assert_eq!(alivelist_count(&state, 13), 1);
++}
++
++#[tokio::test]
++async fn node_mode_does_not_report_short_connections() {
++    let (_state, base) = start_with_node().await;
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    assert!(!xboard.report_short_connections());
++}
++
++#[tokio::test]
++async fn node_mode_decodes_null_or_missing_device_limit_as_unlimited() {
++    let (state, base) = start_with_node().await;
++    state.lock().unwrap().users_override = Some(json!({"users": [
++        {"id": 7, "uuid": "11111111-2222-4333-8444-555555555555", "speed_limit": 0, "device_limit": null},
++        {"id": 8, "uuid": "11111111-2222-4333-8444-666666666666", "speed_limit": 0}
++    ]}));
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let users = match Panel::users(&xboard, 12, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected users"),
++    };
++    assert_eq!(users.specs.len(), 2);
++    assert!(users.specs.iter().all(|spec| spec.device_limit == 0));
 +}
 diff --git a/crates/proxy-config/src/load.rs b/crates/proxy-config/src/load.rs
 index daec218..fd36703 100644
@@ -4110,21 +5400,33 @@ index 0000000..fc0c53c
 +    assert_eq!(panel.device_sync, Some(false));
 +}
 diff --git a/crates/proxy-core/src/users.rs b/crates/proxy-core/src/users.rs
-index 6c49179..4d083b8 100644
+index 6c49179..a206108 100644
 --- a/crates/proxy-core/src/users.rs
 +++ b/crates/proxy-core/src/users.rs
-@@ -36,12 +36,23 @@ pub trait DeviceAdmission: Send + Sync {
+@@ -36,13 +36,37 @@ pub trait DeviceAdmission: Send + Sync {
      fn admit(&self, uid: u64, ip: IpAddr) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
  }
  
++/// Result of opening a device in the shared cross-node registry.
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub struct SharedDeviceOpen {
++    /// The same IP already has an active connection on some local node.
++    pub existing: bool,
++    /// The IP was recently active on some local node (within its recent window).
++    pub recent: bool,
++}
++
 +/// Cross-node device registry shared by several managed bindings in one
 +/// process. It enforces one device limit across those bindings even before the
 +/// panel's own device state propagates between nodes.
 +pub trait SharedDevices: Send + Sync {
-+    /// Returns whether the IP was already active in the shared registry before
-+    /// this connection opened.
-+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<bool>;
++    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<SharedDeviceOpen>;
 +    fn close(&self, uid: u64, ip: IpAddr);
++    /// Roll back a failed local admission without recording the IP as recently
++    /// active (a rejected new IP must never become eligible via the recent map).
++    fn cancel_open(&self, uid: u64, ip: IpAddr) {
++        self.close(uid, ip);
++    }
 +}
 +
  #[derive(Default)]
@@ -4135,9 +5437,11 @@ index 6c49179..4d083b8 100644
      admission: Option<Arc<dyn DeviceAdmission>>,
 +    shared_devices: Option<Arc<dyn SharedDevices>>,
      counts: ArcSwapOption<DeviceCounts>,
++    total_connections: AtomicU64,
  }
  
-@@ -115,6 +126,7 @@ pub struct Session {
+ // Most accounts in a panel snapshot never connect to this particular node.
+@@ -115,6 +139,7 @@ pub struct Session {
      ip: IpAddr,
      device_bytes: OnceLock<Arc<AtomicU64>>,
      reports: Option<Arc<Reports>>,
@@ -4145,7 +5449,7 @@ index 6c49179..4d083b8 100644
  }
  
  impl Users {
-@@ -140,6 +152,11 @@ impl Users {
+@@ -140,6 +165,11 @@ impl Users {
          self
      }
  
@@ -4157,7 +5461,7 @@ index 6c49179..4d083b8 100644
      pub fn replace(&self, specs: Vec<UserSpec>) -> Result<()> {
          let _refresh = self.refresh.lock().expect("user refresh lock poisoned");
          let previous = self.active.load_full();
-@@ -219,11 +236,23 @@ impl Users {
+@@ -219,20 +249,43 @@ impl Users {
          ensure!(!user.removed.is_cancelled(), "user removed");
          let cap = user.spec.device_limit;
          let ip = ip.to_canonical();
@@ -4165,24 +5469,36 @@ index 6c49179..4d083b8 100644
 +            .then(|| self.shared_devices.clone())
 +            .flatten();
 +        let mut shared_existing = false;
++        let mut shared_recent = false;
 +        if let Some(shared) = &shared {
-+            shared_existing = shared.open(user.spec.uid, ip, cap)?;
++            let opened = shared.open(user.spec.uid, ip, cap)?;
++            shared_existing = opened.existing;
++            shared_recent = opened.recent;
 +        }
          if cap != 0 || self.reports.is_some() {
              let mut devices = user.devices.lock().expect("device lock poisoned");
              let first = devices.is_empty();
              let counts = (cap != 0).then(|| self.counts.load_full()).flatten();
 -            devices.open(ip, user.spec, counts.as_deref())?;
-+            if let Err(error) = devices.open(ip, user.spec, counts.as_deref(), shared_existing) {
++            if let Err(error) = devices.open(
++                ip,
++                user.spec,
++                counts.as_deref(),
++                shared_existing,
++                shared_recent,
++            ) {
 +                if let Some(shared) = &shared {
-+                    shared.close(user.spec.uid, ip);
++                    shared.cancel_open(user.spec.uid, ip);
 +                }
 +                return Err(error);
 +            }
              if first && let Some(reports) = &self.reports {
                  reports.connected(&user);
              }
-@@ -233,6 +262,7 @@ impl Users {
+         }
++        self.total_connections.fetch_add(1, Ordering::Relaxed);
+         Ok(Session {
+             user,
              ip,
              device_bytes: Default::default(),
              reports: self.reports.clone(),
@@ -4190,7 +5506,24 @@ index 6c49179..4d083b8 100644
          })
      }
  
-@@ -378,5 +408,8 @@ impl Drop for Session {
+@@ -255,6 +308,16 @@ impl Users {
+             .as_deref()
+             .map_or_else(HashMap::new, Reports::online)
+     }
++
++    pub fn active_connections(&self) -> u64 {
++        self.reports
++            .as_deref()
++            .map_or(0, |reports| reports.active_connections())
++    }
++
++    pub fn total_connections(&self) -> u64 {
++        self.total_connections.load(Ordering::Relaxed)
++    }
+ }
+ 
+ pub fn synthetic_uid(uid: u64) -> Uuid {
+@@ -378,5 +441,8 @@ impl Drop for Session {
          {
              reports.disconnected(&self.user);
          }
@@ -4200,89 +5533,206 @@ index 6c49179..4d083b8 100644
      }
  }
 diff --git a/crates/proxy-core/src/users/devices.rs b/crates/proxy-core/src/users/devices.rs
-index 9d306b1..3531028 100644
+index 9d306b1..4e9bd8c 100644
 --- a/crates/proxy-core/src/users/devices.rs
 +++ b/crates/proxy-core/src/users/devices.rs
-@@ -57,6 +57,7 @@ impl Devices {
+@@ -25,12 +25,15 @@ impl DeviceCounts {
+         }
+     }
+ 
++    pub fn count(&self, uid: u64) -> Option<usize> {
++        (self.updated.elapsed() < self.lifetime)
++            .then(|| self.totals.get(&uid).copied())
++            .flatten()
++    }
++
+     fn full(&self, spec: UserSpec) -> bool {
+-        self.updated.elapsed() < self.lifetime
+-            && self
+-                .totals
+-                .get(&spec.uid)
+-                .is_some_and(|n| *n >= spec.device_limit)
++        self.count(spec.uid)
++            .is_some_and(|n| n >= spec.device_limit)
+     }
+ }
+ 
+@@ -52,11 +55,17 @@ impl Devices {
+         self.entries.is_empty()
+     }
+ 
++    pub fn active_connections(&self) -> usize {
++        self.entries.values().map(|device| device.connections).sum()
++    }
++
+     pub fn open(
+         &mut self,
          ip: IpAddr,
          spec: UserSpec,
          counts: Option<&DeviceCounts>,
 +        shared_existing: bool,
++        shared_recent: bool,
      ) -> Result<()> {
          if spec.device_limit != 0 {
              let existing = self.entries.get(&ip);
-@@ -66,7 +67,9 @@ impl Devices {
+@@ -65,8 +74,16 @@ impl Devices {
+                 "device limit reached"
              );
              // The panel total includes this node. Never add the local total to it.
++            // A recently-active local IP may reconnect while the panel alivelist
++            // still counts exactly the limit (total <= limit); a panel total that
++            // exceeds the limit is never exempted, nor is any different IP.
++            let recent_within_limit = shared_recent
++                && counts.is_some_and(|c| c.count(spec.uid).is_some_and(|n| n <= spec.device_limit));
              ensure!(
 -                existing.is_some() || !counts.is_some_and(|c| c.full(spec)),
 +                existing.is_some()
 +                    || shared_existing
-+                    || !counts.is_some_and(|c| c.full(spec)),
++                    || !counts.is_some_and(|c| c.full(spec))
++                    || recent_within_limit,
                  "global device limit reached"
              );
          }
+diff --git a/crates/proxy-core/src/users/reporting.rs b/crates/proxy-core/src/users/reporting.rs
+index 2809e5d..98c1a86 100644
+--- a/crates/proxy-core/src/users/reporting.rs
++++ b/crates/proxy-core/src/users/reporting.rs
+@@ -77,6 +77,26 @@ impl Reports {
+             .remove(&identity(user));
+     }
+ 
++    pub(super) fn active_connections(&self) -> u64 {
++        let connected: Vec<_> = self
++            .connected
++            .lock()
++            .expect("online users lock poisoned")
++            .values()
++            .cloned()
++            .collect();
++        connected
++            .into_iter()
++            .filter(|user| !user.removed.is_cancelled())
++            .map(|user| {
++                user.devices
++                    .lock()
++                    .expect("device lock poisoned")
++                    .active_connections() as u64
++            })
++            .sum()
++    }
++
+     pub(super) fn online(&self) -> HashMap<u64, Vec<IpAddr>> {
+         // Session creation and cleanup take the device lock before this index lock.
+         let minimum = self.minimum.load(Ordering::Relaxed);
 diff --git a/crates/proxy-core/tests/users_devices.rs b/crates/proxy-core/tests/users_devices.rs
 new file mode 100644
-index 0000000..2c41189
+index 0000000..53c1e17
 --- /dev/null
 +++ b/crates/proxy-core/tests/users_devices.rs
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,430 @@
 +use std::{
 +    collections::HashMap,
-+    net::{IpAddr, Ipv4Addr},
++    net::{IpAddr, Ipv4Addr, Ipv6Addr},
 +    sync::{Arc, Mutex},
++    time::{Duration, Instant},
 +};
 +
 +use anyhow::{Result, ensure};
-+use proxy_core::users::{DeviceCounts, SharedDevices, UserSpec, Users};
++use proxy_core::users::{DeviceCounts, SharedDeviceOpen, SharedDevices, UserSpec, Users};
 +use uuid::Uuid;
 +
++const RECENT_WINDOW: Duration = Duration::from_secs(300);
++
++struct TrackerState {
++    active: HashMap<u64, HashMap<IpAddr, usize>>,
++    recent: HashMap<u64, HashMap<IpAddr, Instant>>,
++}
++
++impl TrackerState {
++    fn prune_recent(&mut self, now: Instant) {
++        self.recent.retain(|_, devices| {
++            devices.retain(|_, at| now.duration_since(*at) < RECENT_WINDOW);
++            !devices.is_empty()
++        });
++    }
++}
++
 +struct Tracker {
-+    users: Mutex<HashMap<u64, HashMap<IpAddr, usize>>>,
++    state: Mutex<TrackerState>,
 +}
 +
 +impl Tracker {
 +    fn new() -> Arc<Self> {
 +        Arc::new(Self {
-+            users: Mutex::new(HashMap::new()),
++            state: Mutex::new(TrackerState {
++                active: HashMap::new(),
++                recent: HashMap::new(),
++            }),
 +        })
-+    }
-+
-+    fn seed(&self, uid: u64, ip: IpAddr) {
-+        self.users
-+            .lock()
-+            .unwrap()
-+            .entry(uid)
-+            .or_default()
-+            .insert(ip, 1);
 +    }
 +}
 +
 +impl SharedDevices for Tracker {
-+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<bool> {
-+        let mut users = self.users.lock().unwrap();
-+        let devices = users.entry(uid).or_default();
-+        if let Some(connections) = devices.get_mut(&ip) {
++    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<SharedDeviceOpen> {
++        let mut state = self.state.lock().unwrap();
++        let now = Instant::now();
++        state.prune_recent(now);
++        let was_recent = state
++            .recent
++            .get(&uid)
++            .is_some_and(|devices| devices.contains_key(&ip));
++        let active = state.active.entry(uid).or_default();
++        if let Some(connections) = active.get_mut(&ip) {
 +            *connections += 1;
-+            return Ok(true);
++            return Ok(SharedDeviceOpen {
++                existing: true,
++                recent: true,
++            });
 +        }
-+        ensure!(devices.len() < limit, "shared device limit reached");
-+        devices.insert(ip, 1);
-+        Ok(false)
++        ensure!(active.len() < limit, "shared device limit reached");
++        active.insert(ip, 1);
++        Ok(SharedDeviceOpen {
++            existing: false,
++            recent: was_recent,
++        })
 +    }
 +
 +    fn close(&self, uid: u64, ip: IpAddr) {
-+        let mut users = self.users.lock().unwrap();
-+        let Some(devices) = users.get_mut(&uid) else {
-+            return;
-+        };
-+        if let Some(connections) = devices.get_mut(&ip) {
-+            if *connections <= 1 {
-+                devices.remove(&ip);
-+            } else {
-+                *connections -= 1;
++        let mut state = self.state.lock().unwrap();
++        let now = Instant::now();
++        state.prune_recent(now);
++        let mut empty = false;
++        if let Some(active) = state.active.get_mut(&uid) {
++            if let Some(connections) = active.get_mut(&ip) {
++                if *connections <= 1 {
++                    active.remove(&ip);
++                } else {
++                    *connections -= 1;
++                }
 +            }
++            empty = active.is_empty();
++        }
++        if empty {
++            state.active.remove(&uid);
++        }
++        state.recent.entry(uid).or_default().insert(ip, now);
++    }
++
++    fn cancel_open(&self, uid: u64, ip: IpAddr) {
++        let mut state = self.state.lock().unwrap();
++        let mut empty = false;
++        if let Some(active) = state.active.get_mut(&uid) {
++            if let Some(connections) = active.get_mut(&ip) {
++                if *connections <= 1 {
++                    active.remove(&ip);
++                } else {
++                    *connections -= 1;
++                }
++            }
++            empty = active.is_empty();
++        }
++        if empty {
++            state.active.remove(&uid);
 +        }
 +    }
 +}
@@ -4301,21 +5751,31 @@ index 0000000..2c41189
 +    IpAddr::V4(Ipv4Addr::new(203, 0, 113, last))
 +}
 +
++fn ip6(last: u16) -> IpAddr {
++    IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, last))
++}
++
++fn counts(entries: &[(u64, usize)]) -> Arc<DeviceCounts> {
++    Arc::new(DeviceCounts::new(
++        entries.iter().copied().collect(),
++        Duration::from_secs(300),
++    ))
++}
++
++fn user_uuid() -> Uuid {
++    Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap()
++}
++
 +#[test]
 +fn user_removal_revokes_sessions_and_speed_limit_is_applied() {
 +    let users = Users::managed(false);
-+    let uuid = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
-+    users
-+        .replace(vec![spec(7, uuid, 12, 2)])
-+        .unwrap();
++    let uuid = user_uuid();
++    users.replace(vec![spec(7, uuid, 12, 2)]).unwrap();
 +    let session = users.connect(uuid, ip(1)).unwrap();
 +    assert!(session.rate().is_some(), "speed_limit should enable throttling");
 +    let unlimited = Uuid::parse_str("11111111-2222-4333-8444-666666666666").unwrap();
 +    users
-+        .replace(vec![
-+            spec(7, uuid, 12, 2),
-+            spec(8, unlimited, 0, 0),
-+        ])
++        .replace(vec![spec(7, uuid, 12, 2), spec(8, unlimited, 0, 0)])
 +        .unwrap();
 +    let second = users.connect(unlimited, ip(2)).unwrap();
 +    assert!(second.rate().is_none());
@@ -4332,11 +5792,10 @@ index 0000000..2c41189
 +#[test]
 +fn local_device_limit_releases_on_disconnect() {
 +    let users = Users::managed(false);
-+    let uuid = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
++    let uuid = user_uuid();
 +    users.replace(vec![spec(7, uuid, 0, 2)]).unwrap();
 +    let first = users.connect(uuid, ip(1)).unwrap();
 +    let second = users.connect(uuid, ip(2)).unwrap();
-+    // Same IP consumes only one device slot.
 +    let repeat = users.connect(uuid, ip(2)).unwrap();
 +    assert!(users.connect(uuid, ip(3)).is_err());
 +    drop(first);
@@ -4347,25 +5806,103 @@ index 0000000..2c41189
 +}
 +
 +#[test]
++fn unlimited_users_are_never_blocked_and_counters_are_exact() {
++    let users = Users::managed(false);
++    let uid7 = user_uuid();
++    let uid8 = Uuid::parse_str("11111111-2222-4333-8444-666666666666").unwrap();
++    // device_limit = 0 represents unlimited (also what the panel decoder maps
++    // null/omitted device_limit to).
++    users
++        .replace(vec![spec(7, uid7, 0, 0), spec(8, uid8, 0, 0)])
++        .unwrap();
++    assert_eq!(users.active_specs().len(), 2);
++    assert_eq!(users.online().len(), 0);
++    assert_eq!(users.active_connections(), 0);
++    assert_eq!(users.total_connections(), 0);
++
++    // Same UID + same IP + multiple connections = 1 device, 1 online user,
++    // N active connections.
++    let a1 = users.connect(uid7, ip(1)).unwrap();
++    let a2 = users.connect(uid7, ip(1)).unwrap();
++    assert_eq!(users.active_connections(), 2);
++    assert_eq!(users.total_connections(), 2);
++    let online = users.online();
++    assert_eq!(online.len(), 1);
++    assert_eq!(online.get(&7), Some(&vec![ip(1)]));
++
++    // Same UID + second IPv6 IP = 2 devices, still 1 online user, 3 active
++    // connections.
++    let a3 = users.connect(uid7, ip6(2)).unwrap();
++    assert_eq!(users.active_connections(), 3);
++    assert_eq!(users.total_connections(), 3);
++    let online = users.online();
++    assert_eq!(online.len(), 1);
++    assert_eq!(online.get(&7).map(Vec::len), Some(2));
++    assert!(online.get(&7).unwrap().contains(&ip(1)));
++    assert!(online.get(&7).unwrap().contains(&ip6(2)));
++
++    // Closing only one connection of IP A keeps it; closing the last connection
++    // of IP A removes it immediately (network switch leaves only IP B).
++    drop(a1);
++    assert_eq!(users.active_connections(), 2);
++    assert_eq!(users.online().get(&7).map(Vec::len), Some(2));
++    drop(a2);
++    assert_eq!(users.active_connections(), 1);
++    let online = users.online();
++    assert_eq!(online.get(&7), Some(&vec![ip6(2)]));
++
++    drop(a3);
++    assert_eq!(users.online().len(), 0);
++    assert_eq!(users.active_connections(), 0);
++
++    // Two UIDs sharing one IP: each user counts one device and one online user.
++    let b1 = users.connect(uid8, ip(3)).unwrap();
++    let a4 = users.connect(uid7, ip(3)).unwrap();
++    let online = users.online();
++    assert_eq!(online.len(), 2);
++    assert_eq!(online.get(&7), Some(&vec![ip(3)]));
++    assert_eq!(online.get(&8), Some(&vec![ip(3)]));
++    assert_eq!(users.active_connections(), 2);
++    assert_eq!(users.total_connections(), 5);
++    drop(b1);
++    drop(a4);
++    assert_eq!(users.online().len(), 0);
++    assert_eq!(users.active_connections(), 0);
++    assert_eq!(users.total_connections(), 5);
++}
++
++#[test]
++fn revoked_user_connections_are_not_counted_as_active() {
++    let users = Users::managed(false);
++    let uuid = user_uuid();
++    users.replace(vec![spec(7, uuid, 0, 0)]).unwrap();
++    let session = users.connect(uuid, ip(1)).unwrap();
++    assert_eq!(users.active_connections(), 1);
++    assert_eq!(users.online().len(), 1);
++    users.replace(vec![]).unwrap();
++    assert!(session.cancel().is_cancelled());
++    assert_eq!(users.online().len(), 0);
++    assert_eq!(users.active_connections(), 0);
++    assert_eq!(users.total_connections(), 1);
++    drop(session);
++}
++
++#[test]
 +fn shared_devices_deduplicate_and_enforce_limit_across_nodes() {
 +    let tracker = Tracker::new();
 +    let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
-+    let uuid = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
++    let uuid = user_uuid();
 +    let snapshot = vec![spec(7, uuid, 0, 2)];
 +    node_a.replace(snapshot.clone()).unwrap();
 +    node_b.replace(snapshot).unwrap();
 +
-+    // The same client IP on two nodes is one device across the instance.
 +    let a1 = node_a.connect(uuid, ip(1)).unwrap();
 +    let b1 = node_b.connect(uuid, ip(1)).unwrap();
 +    let a2 = node_a.connect(uuid, ip(2)).unwrap();
-+    // Even though each node only sees <=2 local entries, the shared union is
-+    // already at the limit of 2 unique IPs.
 +    assert!(node_b.connect(uuid, ip(3)).is_err());
 +    assert!(node_a.connect(uuid, ip(4)).is_err());
 +
-+    // Closing one node's session for ip(1) keeps the other node's device alive.
 +    drop(a1);
 +    assert!(node_b.connect(uuid, ip(3)).is_err());
 +    drop(b1);
@@ -4377,56 +5914,151 @@ index 0000000..2c41189
 +}
 +
 +#[test]
-+fn shared_device_open_reports_whether_ip_was_already_active() {
++fn shared_device_open_reports_active_and_recent_state() {
 +    let tracker = Tracker::new();
-+    assert!(!tracker.open(7, ip(1), 1).unwrap());
-+    assert!(tracker.open(7, ip(1), 1).unwrap());
++    assert_eq!(
++        tracker.open(7, ip(1), 1).unwrap(),
++        SharedDeviceOpen {
++            existing: false,
++            recent: false
++        }
++    );
++    assert_eq!(
++        tracker.open(7, ip(1), 1).unwrap(),
++        SharedDeviceOpen {
++            existing: true,
++            recent: true
++        }
++    );
 +    assert!(tracker.open(7, ip(2), 1).is_err());
 +    tracker.close(7, ip(1));
 +    tracker.close(7, ip(1));
-+    assert!(!tracker.open(7, ip(2), 1).unwrap());
++    // After closing the active connection, the IP remains in the 300s recent
++    // window so an idle reconnect reports recent=true without being active.
++    assert_eq!(
++        tracker.open(7, ip(1), 1).unwrap(),
++        SharedDeviceOpen {
++            existing: false,
++            recent: true
++        }
++    );
++    tracker.cancel_open(7, ip(1));
++    assert!(tracker.open(7, ip(2), 1).unwrap().recent == false);
 +}
 +
++// H1 scenario 1: same IP idle disconnect reconnect (same node and second node
++// in the same process) is allowed while panel alivelist still reports 1.
 +#[test]
-+fn panel_full_counts_allows_same_ip_across_nodes() {
++fn h1_same_ip_idle_reconnect_allowed_on_same_and_second_node() {
 +    let tracker = Tracker::new();
 +    let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
-+    let uuid = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
++    let uuid = user_uuid();
 +    let snapshot = vec![spec(7, uuid, 0, 1)];
 +    node_a.replace(snapshot.clone()).unwrap();
-+    node_b.replace(snapshot.clone()).unwrap();
-+    let counts = Arc::new(DeviceCounts::new(
-+        HashMap::from([(7, 1)]),
-+        std::time::Duration::from_secs(120),
-+    ));
-+    node_a.update_device_counts(counts.clone());
-+    node_b.update_device_counts(counts);
-+    // The shared registry already knows this IP (for example from the other
-+    // node's active session) while the panel's alivelist count is at the limit.
-+    tracker.seed(7, ip(1));
-+    let a = node_a
++    node_b.replace(snapshot).unwrap();
++
++    let first = node_a.connect(uuid, ip(1)).unwrap();
++    drop(first);
++    node_a.update_device_counts(counts(&[(7, 1)]));
++    node_b.update_device_counts(counts(&[(7, 1)]));
++
++    let reconnected_a = node_a
 +        .connect(uuid, ip(1))
-+        .expect("node_a same IP must bypass full global count");
-+    let b = node_b
++        .expect("same node idle reconnect must be allowed with recent IP");
++    drop(reconnected_a);
++    let reconnected_b = node_b
 +        .connect(uuid, ip(1))
-+        .expect("node_b same IP must bypass full global count");
++        .expect("second node idle reconnect must be allowed with recent IP");
++    drop(reconnected_b);
++}
++
++// H1 scenario 2: a genuinely different device is rejected (active different IP
++// or alivelist == 1 with a different IP not in recent).
++#[test]
++fn h1_true_second_device_rejected() {
++    let tracker = Tracker::new();
++    let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
++    let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
++    let uuid = user_uuid();
++    let snapshot = vec![spec(7, uuid, 0, 1)];
++    node_a.replace(snapshot.clone()).unwrap();
++    node_b.replace(snapshot).unwrap();
++
++    let active = node_a.connect(uuid, ip(1)).unwrap();
++    node_a.update_device_counts(counts(&[(7, 1)]));
++    node_b.update_device_counts(counts(&[(7, 1)]));
++    assert!(
++        node_a.connect(uuid, ip(2)).is_err(),
++        "different IP while the same UID is active must be rejected"
++    );
 +    assert!(
 +        node_b.connect(uuid, ip(2)).is_err(),
-+        "a new IP must still be rejected at the device limit"
++        "shared tracker active limit must reject a different IP on another node"
 +    );
-+    drop(a);
-+    drop(b);
++    drop(active);
++    // ip(3) was never active/recent; stale alivelist == 1 must still reject it.
++    assert!(
++        node_b.connect(uuid, ip(3)).is_err(),
++        "a new IP not in recent must be rejected while panel counts are full"
++    );
++    // The recently active IP is still eligible.
++    let reconnect = node_b.connect(uuid, ip(1)).unwrap();
++    drop(reconnect);
++}
 +
-+    // A brand-new shared registry with panel counts already full must still
-+    // reject a new IP even though the local node has capacity.
-+    let node_c = Users::managed(false).with_shared_devices(Some(Tracker::new()));
-+    node_c.replace(vec![spec(7, uuid, 0, 2)]).unwrap();
-+    node_c.update_device_counts(Arc::new(DeviceCounts::new(
-+        HashMap::from([(7, 2)]),
-+        std::time::Duration::from_secs(120),
-+    )));
-+    assert!(node_c.connect(uuid, ip(5)).is_err());
++// H1 scenario 3: original device offline + network/IP switch is rejected while
++// stale alivelist == 1, then succeeds after offline clear lowers alivelist to 0.
++#[test]
++fn h1_offline_switch_ip_rejected_until_panel_clears() {
++    let tracker = Tracker::new();
++    let node = Users::managed(false).with_shared_devices(Some(tracker.clone()));
++    let uuid = user_uuid();
++    node.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
++    let first = node.connect(uuid, ip(1)).unwrap();
++    drop(first);
++    node.update_device_counts(counts(&[(7, 1)]));
++    assert!(
++        node.connect(uuid, ip(2)).is_err(),
++        "new IP must be rejected while stale alivelist is still 1"
++    );
++    // Panel offline clear updates alivelist to 0.
++    node.update_device_counts(counts(&[(7, 0)]));
++    let switched = node
++        .connect(uuid, ip(2))
++        .expect("new IP must succeed after alivelist is cleared to 0");
++    drop(switched);
++}
++
++// H1 scenario 4: a new process with a fresh shared tracker cannot reconnect a
++// switched/new IP until the panel alivelist drops to 0.
++#[test]
++fn h1_cross_process_reconnect_rejected_until_alivelist_clears() {
++    let tracker_a = Tracker::new();
++    let node_a = Users::managed(false).with_shared_devices(Some(tracker_a));
++    let uuid = user_uuid();
++    node_a.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
++    let first = node_a.connect(uuid, ip(1)).unwrap();
++    drop(first);
++
++    // Fresh process: new Users + new SharedDeviceTracker, panel still says 1.
++    let tracker_b = Tracker::new();
++    let node_b = Users::managed(false).with_shared_devices(Some(tracker_b));
++    node_b.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
++    node_b.update_device_counts(counts(&[(7, 1)]));
++    assert!(
++        node_b.connect(uuid, ip(1)).is_err(),
++        "cross-process same IP must be rejected until alivelist clears"
++    );
++    assert!(
++        node_b.connect(uuid, ip(2)).is_err(),
++        "cross-process switched IP must be rejected until alivelist clears"
++    );
++    node_b.update_device_counts(counts(&[(7, 0)]));
++    let allowed = node_b
++        .connect(uuid, ip(1))
++        .expect("after alivelist clears to 0 the same IP is allowed");
++    drop(allowed);
 +}
 diff --git a/docs/.vitepress/config.mts b/docs/.vitepress/config.mts
 index 859ac14..82716c8 100644
@@ -4454,10 +6086,10 @@ index 1db7f98..d8cfc35 100644
  
 diff --git a/docs/xboard-node.md b/docs/xboard-node.md
 new file mode 100644
-index 0000000..62d185e
+index 0000000..6d0cc11
 --- /dev/null
 +++ b/docs/xboard-node.md
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,349 @@
 +# Oxrift 对接 Xboard 普通节点（Xboard-Node 模式）说明
 +
 +本文档说明本定制分支 `custom/xboard-node` 在 Oxrift `v0.0.7`（上游提交 `48d3cb9`）基础上新增的 **Xboard 普通节点模式**（`interface: xbnode`、`mode: node`），以及增强同步、本地管理、上游同步和发布门禁。
@@ -4485,6 +6117,8 @@ index 0000000..62d185e
 +  - 原始在线 IP 上报（不带 v2node 的 `_nodeId` 后缀）。
 +- 拉取节点配置与用户，支持用户过期/封禁/撤销（面板过滤后下一轮替换用户表，已连接会话被取消）；原始上传/下载流量上报（节点端不乘倍率，倍率由 Xboard 侧计算）；`speed_limit`（Mbps）限速生效；原始在线 IP 与连接数上报。
 +- 单进程支持单机多节点：每个 `node_id` 独立配置、任务、监听、流量缓存和状态目录。
++- **不限设备与精确统计**：用户 `device_limit` 为 `0`、`null` 或缺省时视为不限设备，任何 IP/计数/`alivelist` 缓存或共享设备表异常都不得拒绝客户，同时完整统计活跃 IP、在线客户数、活跃连接数与累计连接数；`device_limit > 0` 仍按额度限制。`Xboard::report_short_connections()` 保持 `false`，同一 IP 最后一条连接断开时立即从用户设备表移除该 IP，切网不遗留旧 IP 虚高。不同来源 IP 计为不同设备（同 UID + 同 IP 多连接只算 1 台设备、1 位在线客户、N 条活跃连接）。
++- 节点指标 `metrics` 额外上报 `active_connections`（当前活跃会话的 `device.connections` 总和，不含已撤销用户）与 `total_connections`（成功打开会话的单调累计值）；`online[uid]` 为该用户在单节点的不同 IP 设备数。
 +- 密钥通过 `--api-key-stdin` 或交互隐藏输入传入配置；日志与错误信息不包含 token（reqwest 错误统一去除 URL，响应 JSON 解码错误仅报告行列，不输出原始值）。
 +- 本地停用/解绑能力：配置字段 `disabled_node_ids` 与 `oxriftctl disable-node` / `enable-node` / `unbind`，不依赖面板停用节点后自动停止的假定。
 +
@@ -4492,10 +6126,10 @@ index 0000000..62d185e
 +
 +| 能力 | 默认 | 关闭方式 | 降级/说明 |
 +| --- | --- | --- | --- |
-+| WebSocket 实时同步 | 开启 | `websocket: false` | 面板关闭 WS 或握手失败时自动走 HTTP 轮询；断线/重连后立即做一次 REST 全量补偿，配合 ETag/304 避免遗漏和重复应用 |
-+| 握手周期设置 | 自动 | 面板不下发即忽略 | 解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；非 0 时覆盖节点配置周期 |
-+| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享本地设备计数（同一 IP 跨节点只占一个名额）；同时从 `/api/v1/server/UniProxy/alivelist` 拉取面板全局设备数，二者共同限制。同一共享 IP 已活跃时即使面板全局计数已达上限仍放行；新 IP 在全局计数已满时仍被拒绝。收到 WS `sync.devices`、`auth.success` 或 WS 断线返回前会使该节点 `alivelist` 缓存失效，下一次刷新立即请求并绕过 TTL 与失败退避；面板不支持时记录警告并保留本地限制 |
-+| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；报告 CPU、内存、交换分区、磁盘（Linux/Windows 采样）、uptime、`active_users`（本周期在线用户数，即 `online` 映射的用户数）、`total_users`（当前面板用户列表中的用户规格总数）与 `kernel_status` |
++| WebSocket 实时同步 | 开启 | `websocket: false` | 面板关闭 WS 或握手失败时自动走 HTTP 轮询；WS 返回 `Ok(false)`（面板禁用）时不触发额外刷新、不触发设备缓存失效，并按 300s 重新探测；仅当本次连接曾建立（`auth.success`，`ready == true`）后断线才触发一次 REST 补偿与设备缓存失效；WS 健康持续满 120s 才把重连退避重置为 2s，避免立即断开导致 2s 重连风暴 |
++| 握手周期设置 | 自动 | 面板不下发即忽略 | 按 `node_id` 隔离解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；合法范围 1..=86400 秒且做 `Instant::checked_add` 检查；`0`、省略 `settings`（`null`）或空数组清除该节点先前覆盖，异常类型/负数/超界/非空数组仅 `log::warn!` 并忽略，不中止 WS；机器模式完全忽略 `settings`；周期变化通过 `take_handshake_change` 强制跳过 ETag，避免 304 吞掉变更 |
++| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享设备表，分离 `active`（严格并发上限 `active.len() < limit`）与 `recent`（300s 最近活跃窗口）。`alivelist` 缓存恰好等于/低于上限（`total <= limit`，非严格超限）时，仅对 `recent` 中非活跃的同 IP 给予空闲重连豁免；新 IP 或 `total > limit` 仍拒绝。收到 WS `sync.devices`、`auth.success` 或 WS 断线补偿会使该节点 `alivelist` 缓存失效；`alivelist` 按节点粒度加锁，节点间互不阻塞；面板不支持时记录警告并保留本地限制 |
++| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；`status` 可省略，`metrics` 始终携带 `uptime`、`active_users`、`total_users`、`active_connections`、`total_connections`、`kernel_status`。即使系统采样失败（如 macOS）也上报 `metrics`（`status` 省略）；`kernel_status = listener_healthy`，仅 `apply()` 成功且存在活跃监听时为 `true`；监听不健康时上报空在线 map 以触发离线清除，不谎报在线 |
 +
 +增强版能力区分：**基础版**（配置/用户/流量/在线 IP/限速/多节点）为必选；WS、全局设备数同步、节点指标为可选，均支持面板或本地关闭后的轮询/本地限制降级。
 +
@@ -4505,7 +6139,8 @@ index 0000000..62d185e
 +- 连接：`GET ws_url?token=...&node_id=...`（不带 `machine_id`）；
 +- 鉴权确认：严格要求 `auth.success` 的 `data.node_id == 当前节点 ID`（缺失或不匹配均拒绝连接并回退轮询）；
 +- 事件：`sync.config`、`sync.users`、`sync.user.delta`、`sync.nodes`、`sync.devices` 作为唤醒信号触发一次带鉴权的 REST 同步（复用 Oxrift 现有机器模式的安全模型：实际状态始终由严格解码的 REST 响应应用）；`ping` 回 `pong`；
-+- 重连：失败指数退避（2s→60s），面板 WS 关闭时每 60 秒重新探测（`Ok(false)` 路径）。
++- 重连：失败指数退避（2s→60s，仅在 `ready == true` 且持续健康 ≥120s 后重置为 2s），面板 WS 关闭（`Ok(false)`）时每 300 秒重新探测；`node_task`/`ws_task` 异常退出会记录 `log::error!`，WS 任务异常退出会触发一次 `refresh` 并继续 REST 轮询。
++- **WS 设备联动的边界**：本实现**未实现** WS `report.devices` 上报，也**未解析** `sync.devices` 中的 IP 集合；当前 `sync.devices` 仅触发 HTTP `/api/v1/server/UniProxy/alivelist` 立即刷新缓存。在线设备的增删与离线清除由 HTTP `/api/v2/server/report` 的 `alive: {uid: [...]}` / `alive: {uid: []}` 承担；真实 Xboard Redis/WS 设备联动仍未验证，不伪造 WS 设备事件。
 +
 +## 2. 配置说明
 +
@@ -4580,6 +6215,8 @@ index 0000000..62d185e
 +- 升级：重复执行安装命令并指定/发现新的 `vX.Y.Z-xb.N` 版本；或 `oxriftctl update [vX.Y.Z-xb.N]`。安装前若已存在配置/程序，会先自动备份到 `/etc/oxrift/backups/<UTC时间>-pre-install-XXXXXX/`。
 +- 手动备份：`oxriftctl backup`，保存 `oxrift.yaml`（含所有面板绑定、节点列表、`disabled_node_ids`、`tls_certificates` 路径）、`oxrift` 二进制、`oxriftctl`、systemd unit 与版本信息；备份不包含私钥文件本体（配置中仅保留路径）。
 +- 回滚：`oxriftctl rollback [备份目录名]`，默认选择最近一份备份，恢复配置、二进制、管理脚本与 unit。回滚会先把备份中的 `oxrift.yaml` 与 `oxrift` 暂存到临时文件，并用暂存的内核执行 `check --config` 预校验；预校验失败时报错并清理临时文件，不覆盖线上配置与二进制。回滚前请确认目标备份。
++- 重启健康检查与自动回滚：`restart_service()` 在非本地模式执行 `systemctl restart` 后先做一次 `is-active` 检查，等待 2 秒再复检一次，以捕获立即/短延迟启动崩溃。安装或升级后如重启/检查失败且存在 upgrade 前备份，脚本会自动调用 `restore_backup` 恢复旧配置/二进制/管理脚本/unit，并以非零退出码输出已恢复备份路径（恢复也失败时提示人工执行 `oxriftctl rollback <备份名>`）；本地演练模式可用 `OXRIFT_DRILL_FAIL_RESTART=1` 模拟重启失败，恢复期间会清除该环境变量避免递归失败。注意 systemd unit 使用 `Type=exec`，仍无法保证捕获更晚发生的异步运行时故障（如运行数分钟后崩溃，需依赖 systemd `Restart=on-failure` 与监控）。
++- 并发锁：`backup`、`rollback`、`disable-node`、`enable-node`、`unbind`、`uninstall`（非阻塞 `flock -n 9`）与主安装流程统一使用 `acquire_lock()`（`mkdir -p` 锁目录、`exec 9>`、存在 `flock` 时加锁），避免并发修改配置/备份。
 +- 卸载：`oxriftctl uninstall`（1 取消、2 卸载保留配置/备份和缓存、3 删除整个配置目录）；保留配置时挂载的 `/etc/oxrift` 与备份目录仍在，可用于恢复。
 +
 +### 3.3 本地停用与解绑命令
@@ -4601,6 +6238,8 @@ index 0000000..62d185e
 +```
 +
 +`disable-node` / `enable-node` / `unbind` 使用 YAML 解析后规范化重写，会保留全部字段但不保证保留注释；执行前请先备份。
++
++**流量批次残留提醒（人工对账边界）**：只读命令 `oxriftctl traffic-status`，以及 `status`/`check`/`backup`，都会扫描 `$config_dir/.oxrift-cache/traffic/` 下所有 `.unconfirmed.json`（结果不明批次）与 `.ready.json`（待发批次），输出数量、完整路径与人工对账提示；`disable-node` 与 `unbind` 执行前也会输出同样提醒。脚本**绝不自动删除或重放**这些批次，尤其严禁盲目重放 `.unconfirmed.json`（可能重复计费）。停用/解绑前请人工核对文件内容与面板流量，再决定保留、迁移或人工处理；残留文件会一直在原路径，直到你人工处置。
 +
 +### 3.4 管理脚本帮助
 +
@@ -4630,7 +6269,7 @@ index 0000000..62d185e
 +- 旧字段 `auto_tls`、`domain`、`kernel_type`、`kernel_log_level` 非空 → 报错；
 +- 任意未知顶层字段（如未来新增的 Xboard 策略字段）→ 报错 `unsupported Xboard node config field ...`；
 +- 证书：`cert_config.cert_mode=file/none` 而无本地 `tls_certificates` → 报错；`cert_config.cert_file/key_file` 不会被读取（安全边界，需用本地 `tls_certificates`）→ 报错；每节点 `cert_config.http_port` 非 0 → 报错（ACME HTTP-01 端口使用全局 `acme.http_01` 配置）；
-+- `multiplex` 的 `brutal.enabled=true`、`max_connections` 非空、未知协议 → 报错；支持的协议为 `h2mux`、`smux`、`yamux`（缺省沿用全部）；
++- `multiplex` 的 `brutal.enabled=true`、`max_connections` 非空、未知协议、未知嵌套字段（`Multiplex`/`Brutal` 启用 `deny_unknown_fields`）以及 `min_streams` → 报错；其中 `min_streams` 明确返回 `Xboard multiplex.min_streams is not supported`；支持的协议为 `h2mux`、`smux`、`yamux`（缺省沿用全部）；
 +- 不支持的 Shadowsocks cipher、Hysteria 非 v2、TUIC 非 v5、未知传输/安全组合等由核心解码器报错。
 +
 +## 5. 上游同步、定制隔离与发布自动化
@@ -4667,7 +6306,7 @@ index 0000000..62d185e
 +1. 只在工作区干净时执行；检测官方稳定 tag（`^v[0-9]+\.[0-9]+\.[0-9]+$`，排除 rc/beta/自定义后缀）；默认从 `https://github.com/hajidishu/oxrift` 的 tags 检测，可用 `--upstream-repo` / `--upstream-url` / `--upstream-ref` 覆盖。
 +2. 执行 `git merge --no-ff --no-commit` 合并上游 tag；发生冲突时立即 `git merge --abort`，列出冲突文件，以退出码 10 中止，**不生成任何定制包**，并提示人工处理。
 +3. 合并后校验定制改动标记；缺失则回退合并、退出码 11。
-+4. 读取工作区 `Cargo.toml` 版本，默认取该版本下一个未使用的 `-xb.N`（或 `--revision` 指定），输出版本信息。
++4. 合并前记录 `BASE_COMMIT=$(git rev-parse HEAD)` 与 `UPSTREAM_COMMIT=<合并目标提交>`，读取工作区 `Cargo.toml` 版本，默认取该版本下一个未使用的 `-xb.N`（或 `--revision` 指定）；`--version-out` 输出 `BASE_VERSION`、`CUSTOM_VERSION`、`CUSTOM_TAG`、`UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`。
 +5. 运行回归测试（默认 `cargo test --locked --workspace`，可用 `OXRIFT_SYNC_TEST_CMD` 覆盖）；失败退出码 20，不打包；若本次运行创建了上游合并提交，会在 stderr 提示可运行 `git reset --hard HEAD~1` 回退或修复后重试。
 +6. 调用 `scripts/build-release.sh` 构建当前主机目标（CI 中按 Linux AMD64/ARM64 分别构建）；失败退出码 21，不打包；同样在创建过合并提交时提示 `git reset --hard HEAD~1` 回退或修复后重试。
 +7. 只有上述全部通过，才调用 `scripts/package-release.sh` 生成带 `-xb.N` 后缀的 tar.gz 包、`VERSION`、分平台 `SHA256SUMS.<platform>`、汇总 `SHA256SUMS`（覆盖所有 `oxrift-<platform>` 二进制、`packages/oxrift-xboard-<version>-<platform>.tar.gz` 与 `install.sh`，可直接 `sha256sum -c SHA256SUMS`）、`release-manifest.json` 并放在 `dist/`（默认 `dist/`，可 `--out-dir` 覆盖）。
@@ -4678,10 +6317,10 @@ index 0000000..62d185e
 +`.github/workflows/xboard-sync.yml`：
 +
 +- 触发：每周定时、`workflow_dispatch`（可填 `upstream_ref` / `revision`）、推送 `custom/xboard-node` 分支；
-+- `linux-amd64`（`ubuntu-24.04`）与 `linux-arm64`（`ubuntu-24.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版，任一 job 冲突/失败都会使 release-gate 不执行；workflow_dispatch 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，不在 `run:` 中内联 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`）复制到 `dist/version.env` 随平台 artifact 上传；
++- `linux-amd64`（`ubuntu-22.04`）与 `linux-arm64`（`ubuntu-22.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版（与上游 `build.yml` 和 README 的 glibc 2.35 承诺一致），任一 job 冲突/失败都会使 release-gate 不执行；workflow_dispatch 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，不在 `run:` 中内联 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`）复制到 `dist/version.env` 随平台 artifact 上传；
 +- `linux-amd64` job 运行完整 `cargo test --locked --workspace`；
 +- 两个 job 用 `scripts/build-release.sh` 以 `-xb.N` 版本环境变量 `OXRIFT_CUSTOM_VERSION` 构建 release 二进制，校验 `--version` 输出，产物名分别为 `oxrift-linux-amd64`、`oxrift-linux-arm64`；
-+- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：`checkout` 使用 `fetch-depth: 0`，校验两端 `VERSION` 与 `version.env` 中的 `UPSTREAM_TAG` 一致且格式正确，先在干净检出中运行 `sync-upstream.sh --merge-only --upstream-ref "$upstream_tag"` 重建同一上游合并提交，确保打包的 `install.sh`/`README.md`/`LICENSE`/`docs/xboard-node.md` 来自合并后的树，再运行 `package-release.sh --require-linux` 生成定制发布包，上传前校验 `release/SHA256SUMS` 存在并通过 `sha256sum -c`；
++- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：`checkout` 使用 `fetch-depth: 0`，校验两端 `VERSION`、`UPSTREAM_TAG`、`UPSTREAM_COMMIT`、`BASE_COMMIT` 四项一致且格式正确（`VERSION == version.env CUSTOM_VERSION`、SHA 为 40 位十六进制），合并前校验 `git rev-parse HEAD == BASE_COMMIT`，再在干净检出中运行 `sync-upstream.sh --merge-only --upstream-ref "$upstream_tag"` 重建同一上游合并提交，并校验 `git rev-parse "refs/tags/$upstream_tag^{commit}" == UPSTREAM_COMMIT`；确保打包的 `install.sh`/`README.md`/`LICENSE`/`docs/xboard-node.md` 来自合并后的树，再运行 `package-release.sh --require-linux` 生成定制发布包，上传前校验 `release/SHA256SUMS` 存在并通过 `sha256sum -c`；
 +- 工作流**不推送代码、不发布 Release、不部署**；需要在人工复核后手动发布。
 +
 +## 6. 测试与验证方式
@@ -4736,12 +6375,53 @@ index 0000000..62d185e
 +
 +脚本在临时 git 仓库中模拟官方上游稳定 tag（`v0.0.8`）：非冲突改动 → 同步成功并打包 `0.0.8-xb.1`，断言 `dist/SHA256SUMS` 存在且 `sha256sum -c` 通过；冲突改动 → 退出码 10、列出冲突文件、不生成包；测试失败 → 退出码 20、不生成包并提示 `git reset --hard HEAD~1`；构建失败 → 退出码 21、不生成包并提示同样回退方式。不访问真实远端，不 push。
 +
++### 6.1 本地真实代理连接与在线客户数/设备实测对照
++
++测试使用全回环 `127.0.0.1`：真实 VLESS TCP（`tls: 0`）监听 + 本地 TCP echo 后端 + 本地 mock Xboard 面板；断言来自 mock 记录的实际 `POST /api/v2/server/report` payload。完整矩阵另存于 `/tmp/oxrift-xboard-verification/online-count-matrix.md`（本地验证日志，不入库）。
++
++| 场景 | 预期 | 实测 payload（测试断言） | 面板字段与限制 |
++| --- | --- | --- | --- |
++| 已下发未连接（3 用户：`device_limit` 为 `null`、缺省、`1`） | `total_users=3`、`active_users=0`、`active_connections=0`、`total_connections=0`、`kernel_status=true`、无 `alive` 数据 | `metrics={total_users:3, active_users:0, active_connections:0, total_connections:0, kernel_status:true}`；online 上报 `alive={}`、`online={}`；无 `traffic` 上报 | `active_users`/`total_users` 写入 `SERVER_<TYPE>_METRICS`（TTL `max(300, push*3)`）；`SERVER_<TYPE>_ONLINE_USER` 只在收到非空 `traffic` 时更新 |
++| 同 UID 同 IP 2 条并发连接 | 1 台设备、1 位在线客户、2 条活跃连接 | `alive={"7":["127.0.0.1"]}`、`online={"7":1}`；`metrics={active_users:1, active_connections:2, total_connections:2}` | `alive` 原始 IP 写入 `DeviceStateService` `user_devices:<uid>`（`{nodeId}:{ip}`，TTL 300s）；`online[uid]` 写入 `USER_ONLINE_CONN_<type>_<nodeId>` 缓存 |
++| 同 UID 同时 2 个 IP（IPv4 + IPv6）共 3 条连接 | 2 台设备、1 位在线客户、3 条活跃连接 | 核心测试 `online()[uid]` 含 2 个 IP；`active_connections=3`；单 IP 最后连接断开后立即仅剩另一 IP | 不同来源 IP 算不同设备；同 IP 多连接不重复计设备 |
++| 两 UID 共用同 1 个 IP | 2 位在线客户，各自 1 台设备 | `alive={"7":["127.0.0.1"],"8":["127.0.0.1"]}`、`online={"7":1,"8":1}`；`metrics={active_users:2, active_connections:3, total_connections:3}` | 按 `{nodeId}:{ip}` 存储但按 `uid` 独立统计；`DeviceStateService` 按 IP 全局去重 |
++| 建连但无应用流量（VLESS 握手完成、未发送数据） | 仍计为活跃在线；不伪造 `traffic` | `active_users/active_connections` 正常增长；测试断言报告中不存在 `traffic` 字段 | 面板 `Server->online`（`SERVER_<TYPE>_ONLINE_USER`）需真实 traffic 才更新，属面板侧限制 |
++| 单 IP 最后一条连接断开 | 立即移除该 IP；下一上报周期在线归零 | `alive={"7":[],"8":[]}`、`online={"7":0,"8":0}`；`metrics={active_users:0, active_connections:0}`（`total_connections` 保留累计值） | `Xboard::report_short_connections()==false` 使本地立即移除；`alive: []` 让面板清除该节点对应用户设备 |
++| 切网（IP A 断开、IP B 建连） | 仅剩 IP B，无旧 IP A 虚高 | 核心测试：IP A 最后连接断开后 `online()` 仅返回 `[ipB]` | `DeviceStateService::setDevices` 每次先移除该节点旧记录再写入 |
++| 禁用/撤销用户（从 `/user` 移除） | 关闭现有会话并在下一上报周期归零 | 核心测试会话 `cancel()` 被触发；运行时测试 `online` 清除为 `{"7":0}`、`alive={"7":[]}`、`active_users=0`、`active_connections=0`、`total_users=1` | Xboard `/user` 过滤过期/封禁/超流量用户；Oxrift 替换用户表并取消已连接会话 |
++| WS 断开/面板禁用回退 REST 轮询 | 上报继续正常；`Ok(false)` 不触发额外刷新 | 运行时测试 `handshake.websocket.enabled=false`，`handshake >= 1`、轮询继续产生 config/user/report；未收 WS 时仍完整上报 metrics/online | 面板 WS 关闭时 300s 重新探测；真实 Xboard Workerman/Redis WS 未本地验证 |
++| 单机双节点（同 UID 同 IP 分别连节点 12、13） | 两端均上报原始 IP，无 `_nodeId` 后缀 | 节点 12 与 13 的 `online` 均断言 `alive={"7":["127.0.0.1"]}`、`online={"7":1}` | 面板按 `{nodeId}:{ip}` 存储并按 IP 去重；`_nodeId` 后缀会破坏去重，本实现不添加 |
++| `device_limit=0`/`null`/缺省 + `alivelist` 500 或已满 | 不拒连且完整统计 | 运行时测试 `device_limit:null` 与缺省用户均成功建连；mock `alivelist` 500 时仍上报正确 `active_users/active_connections/total_connections`；核心测试 0 限额多 IP/多连接不被拒 | 仅当存在 `device_limit>0` 用户时才拉取 `alivelist`；不限设备用户永不进入设备额度判定 |
++
++### 6.2 `device_limit = 1` + `alivelist == 1` 四场景（H1）
++
++| 场景 | 预期 | 实测结果 |
++| --- | --- | --- |
++| 同 IP 空闲断开后重连（同节点、以及同进程第二节点） | 允许（`recent` 300s 内且 `alivelist total <= limit`） | `h1_same_ip_idle_reconnect_allowed_on_same_and_second_node` 通过 |
++| 真正第二台设备（活跃期间不同 IP，或 `alivelist==1` 且不在 `recent` 的不同 IP） | 拒绝 | `h1_true_second_device_rejected` 通过 |
++| 原设备离线 + 换网/换 IP，`alivelist` 仍滞留 1；离线清除后变为 0 | 滞留期间拒绝；清除为 0 后成功 | `h1_offline_switch_ip_rejected_until_panel_clears` 通过 |
++| 跨进程换节点（新 `Users` + 新 `SharedDeviceTracker`，`alivelist==1`） | 在面板 `alivelist` 降为 0 前拒绝 | `h1_cross_process_reconnect_rejected_until_alivelist_clears` 通过；这是协议边界，不宣称同进程去重解决跨进程 |
++
++### 6.3 Xboard `d826a3b` 面板 6 个展示/缓存口径（源码举证）
++
++| 口径 | 面板展示字段/缓存 | 计算与 TTL | Xboard 源码（固定提交 `d826a3b`） | 限制 |
++| --- | --- | --- | --- | --- |
++| 1 | `metrics.active_users` | 单节点当前去重活跃 UID 数；`SERVER_<TYPE>_METRICS` 缓存 TTL `max(300, push*3)` | `app/Services/ServerService.php:218-249`（`updateMetrics`）；`app/Models/Server.php:524-533`（`metrics` accessor） | 仅单节点口径，不能把各节点 `active_users` 简单相加当全站唯一人数 |
++| 2 | `metrics.total_users` | 单节点已同步可用用户数；同上缓存 | `app/Services/ServerService.php:224-230` | 面板过期/封禁用户会被 `/user` 过滤，因此是可用用户数 |
++| 3 | `metrics.active_connections` 与 `online[uid]` | 前者为节点活跃连接总数，经 `Server->online_conn` 读取 `metrics['active_connections']`；后者为单节点每 UID 不同 IP 设备数，缓存 `USER_ONLINE_CONN_<type>_<nodeId>_<uid>`，TTL `max(300, push*3)` | `app/Models/Server.php:538-545`；`app/Services/ServerService.php:158-169` | 连接数≠设备数≠在线客户数 |
++| 4 | `alive[uid]` → `online_count` / `online_devices` | `DeviceStateService` Redis `user_devices:<uid>`，字段 `{nodeId}:{ip}`，TTL 300s；`getDeviceCount` 按 IP 全局去重；写入 `User.online_count`；`StatController::online_devices` 统计 `User::where('t','>=',time()-600)->sum('online_count')` | `app/Services/DeviceStateService.php:11-12,28-48,113-126,199-204`；`app/Http/Controllers/V2/Admin/StatController.php:31-34,86-87` | 面板展示受 300s TTL、异步 DB 更新和 `t` 10 分钟窗口影响 |
++| 5 | `Server->online` | 缓存 `SERVER_<TYPE>_ONLINE_USER`，TTL 3600s；Xboard **仅**在 `processTraffic` 收到非空 `traffic` 时写入 `count($data)`，不从 `alive`/`metrics` 更新 | `app/Services/ServerService.php:124-142`；`app/Models/Server.php:471-479` | 无流量期间会保留旧缓存最长 3600s；本实现不伪造流量心跳 |
++| 6 | `StatController::online_users` | `User::where('t','>=',time()-600)->count()`，近 10 分钟内经异步 `TrafficFetchJob` 更新过 `t` 的全站唯一用户数 | `app/Http/Controllers/V2/Admin/StatController.php:33-34,87` | 受异步队列与无流量影响；不把节点 `active_users` 简单相加冒充全站唯一人数 |
++
 +## 7. 未验证项与已知限制
 +
-+- **Linux AMD64/ARM64 构建**：本机为 macOS ARM64，无 Docker daemon 与交叉工具链，本机未实际编译 Linux AMD64/ARM64 二进制。Linux 构建由 `.github/workflows/xboard-sync.yml` 的 `ubuntu-24.04` / `ubuntu-24.04-arm` job 执行，本次仅做了本地 macOS 构建与测试；**Linux 构建未实测（由 CI 执行）**。工作流语法与步骤按现有 `build.yml` 的 Rust 安装/构建方式编写，但未在 GitHub Actions 上运行验证。
++- **Linux AMD64/ARM64 构建**：本机为 macOS ARM64，无 Docker daemon 与交叉工具链，本机未实际编译 Linux AMD64/ARM64 二进制，也未在 Linux systemd 实机部署。Linux 构建由 `.github/workflows/xboard-sync.yml` 的 `ubuntu-22.04` / `ubuntu-22.04-arm` job 执行（与上游 `build.yml` 及 README 的 glibc 2.35 承诺一致），本次仅做了本地 macOS 构建与测试；**Linux 构建未实测（由 CI 执行）**。工作流语法与步骤按现有 `build.yml` 的 Rust 安装/构建方式编写，但未在 GitHub Actions 上运行验证。
 +- **真实面板/真实协议握手未联调**：未连接任何真实 Xboard 面板或 VPS，未读取真实密钥；Xboard `d826a3b` 的实际 `cert_config` 键名、VLESS Encryption `decryption` 字符串与 Oxrift `EncryptionProfile::inbound` 的互操作性、各协议真实客户端订阅握手仍需真实环境验证。mock 面板只覆盖协议契约与解码/上报路径。
 +- **节点状态采样平台**：`apps/proxy/src/runtime/managed/system_status.rs` 沿用上游实现，仅在 Linux 和 Windows 采样 CPU/内存/磁盘；macOS 上状态采样返回错误并记录一次警告（适配器层的 `status`/`metrics` 上报载荷已由 mock 测试验证；Linux CI 运行时采样未在本机执行）。
-+- **WS 部分可选事件**：本实现接收 `sync.config/sync.users/sync.user.delta/sync.nodes/sync.devices` 并作为 REST 同步触发信号，不发送 WS `node.status` 与 `report.devices`；节点状态/指标通过 HTTP `/api/v2/server/report` 上报，全局设备数通过 `alivelist` + 本地跨节点共享设备表实现（按 Xboard-Node 协议说明，REST-only 模式下全局设备数同步也可用）。
++- **WS 部分可选事件与设备联动边界**：本实现接收 `sync.config/sync.users/sync.user.delta/sync.nodes/sync.devices` 并作为 REST 同步触发信号，不发送 WS `node.status` 与 `report.devices`，也**未实现** WS `report.devices` 上报或 `sync.devices` 中 IP 集合解析（`sync.devices` 仅触发 HTTP `alivelist` 立即刷新）；节点状态/指标通过 HTTP `/api/v2/server/report` 上报，在线设备的增删/离线清除通过 HTTP `alive` 上报，全局设备数通过 `alivelist` + 本地跨节点共享设备表实现（按 Xboard-Node 协议说明，REST-only 模式下全局设备数同步也可用）；真实 Xboard Redis/WS 设备联动仍未验证。
++- **跨进程设备重连与换网窗口**：同进程跨节点共享设备表的 `recent` 豁免仅覆盖本进程 300s 内活跃过的 IP；跨进程（新 `Users` + 新 `SharedDeviceTracker`）或换新 IP 时，在面板 `alivelist` 缓存仍为旧值（Xboard Redis TTL 300s）期间会被拒绝，直到离线清除或 TTL 过期使 `alivelist` 降为 0 才允许。这是 `alivelist` 只提供计数、不提供 IP 集合的协议边界。
++- **流量批次残留与对账**：`.oxrift-cache/traffic/` 下的 `.unconfirmed.json`（结果不明）与 `.ready.json`（待发）不会被自动删除或重放；停用/解绑只做醒目提醒。`.unconfirmed.json` 必须人工核对面板流量后处置，盲目重放可能重复计费；该目录与面板队列/Redis 的最终一致性需真实环境核对。
++- **systemd 健康检查窗口**：`restart_service` 使用 `is-active` 立即检查 + `sleep 2` 复检；unit 为 `Type=exec`，无法捕获更晚发生的异步运行时故障（例如运行数分钟后崩溃），只能依赖 systemd `Restart=on-failure` 与外部监控。
 +- **设备限制边界**：本地共享设备表覆盖同一 Oxrift 进程内指向同一面板 URL 的 node 模式节点；跨 Oxrift 进程/机器依赖 Xboard `alivelist` 的全局设备数缓存（默认保质期 max(3*interval, 120s)），存在与面板上报周期相关的短暂延迟。
 +- **Xboard 全局 token 权限与停用语义**：受 Xboard 现有接口限制，无法按节点收窄密钥权限；面板停用节点在普通节点路径不会自动停止 Oxrift 监听，必须使用本地停用/解绑或移除配置。
 +- **Xboard 队列异步确认**：Xboard 的流量上报进入异步队列，HTTP 200 仅代表任务派发，队列 worker 失败/未运行可能导致流量实际未入账；Oxrift 侧无法感知，生产需监控队列。
@@ -4757,6 +6437,7 @@ index 0000000..62d185e
 +- 配置校验失败：检查 `oxrift check --config /etc/oxrift/oxrift.yaml` 的错误信息；不支持字段会明确报错字段名。
 +- 节点不工作：查看 `oxriftctl log`，确认面板 `server_token`、`node_id`、`server_pull_interval/push_interval` 非 0、节点 `route_ids` 与 `custom_*` 为空、TLS 证书配置模式符合支持列表。
 +- 需要临时停止/解绑：`oxriftctl disable-node <绑定> <节点ID>` 或 `oxriftctl unbind <绑定>`；需要恢复配置/程序：`oxriftctl rollback`。
++- 流量批次残留：运行 `oxriftctl traffic-status`（或查看 `status`/`check`/`backup`/停用/解绑时的提醒），人工核对 `$config_dir/.oxrift-cache/traffic/` 下的 `.unconfirmed.json` / `.ready.json`；不会自动删除或重放。
 +- 上游同步冲突：按 `sync-upstream.sh` 输出的冲突文件列表在本地手工解决并提交，再重新运行脚本；在解决前不会生成任何 `-xb.N` 包。
 diff --git a/patches/README.md b/patches/README.md
 new file mode 100644
@@ -4850,10 +6531,10 @@ index 0000000..2efc018
 +printf 'built %s (%s) for %s\n' "$asset" "$profile" "$version"
 diff --git a/scripts/drills/install_drill.sh b/scripts/drills/install_drill.sh
 new file mode 100755
-index 0000000..401d97e
+index 0000000..fb6ed09
 --- /dev/null
 +++ b/scripts/drills/install_drill.sh
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,215 @@
 +#!/usr/bin/env bash
 +# Local install/upgrade/backup/rollback drill for Xboard node mode in an
 +# isolated OXRIFT_ROOT temp directory. Uses a local file:// release directory
@@ -4882,6 +6563,27 @@ index 0000000..401d97e
 +    bash scripts/package-release.sh --version "$version" --input-dir "$out" --out-dir "$out" >/dev/null
 +    [[ -s $out/SHA256SUMS ]] || fail 'package-release did not produce aggregate SHA256SUMS'
 +    (cd "$out" && sha256sum -c SHA256SUMS >/dev/null) || fail 'package-release aggregate SHA256SUMS verification failed'
++    local platform asset archive unpacked
++    platform=$(tr -d '\r\n' < "$out/PLATFORM")
++    case $platform in
++        linux-amd64) asset=oxrift-linux-amd64 ;;
++        linux-arm64) asset=oxrift-linux-arm64 ;;
++        macos-amd64) asset=oxrift-macos-amd64 ;;
++        macos-arm64) asset=oxrift-macos-arm64 ;;
++        *) fail "unexpected host platform $platform" ;;
++    esac
++    archive="$out/packages/oxrift-xboard-${version}-${platform}.tar.gz"
++    [[ -s $archive ]] || fail "package-release did not produce archive $archive"
++    unpacked="$work/unpacked-$version"
++    rm -rf "$unpacked"
++    mkdir -p "$unpacked"
++    tar -xzf "$archive" -C "$unpacked"
++    [[ -x "$unpacked/oxrift-$platform" ]] || fail "tar.gz missing oxrift-$platform"
++    [[ "$("$unpacked/oxrift-$platform" --version)" == "oxrift $version" ]] || fail "tar.gz binary version mismatch"
++    for required in install.sh README.md LICENSE docs/xboard-node.md RELEASE; do
++        [[ -s "$unpacked/$required" ]] || fail "tar.gz missing $required"
++    done
++    grep -Fq "version=$version" "$unpacked/RELEASE" || fail 'tar.gz RELEASE version mismatch'
 +    local dir="$release/releases/download/v$version"
 +    mkdir -p "$dir"
 +    cp -R "$out"/. "$dir"/
@@ -4892,8 +6594,11 @@ index 0000000..401d97e
 +log "work directory: $work"
 +v1=0.0.7-xb.1
 +v2=0.0.7-xb.2
-+dir1=$(package_release "$v1")
++package_release "$v1" >/dev/null
 +package_release "$v2" >/dev/null
++installer_v1="$work/unpacked-$v1/install.sh"
++installer_v2="$work/unpacked-$v2/install.sh"
++[[ -x $installer_v1 && -x $installer_v2 ]] || fail 'extracted tar.gz installers missing'
 +
 +common=(OXRIFT_ROOT="$root" OXRIFT_REPOSITORY="file://$release")
 +secret='drill-hidden-token-value'
@@ -4901,7 +6606,7 @@ index 0000000..401d97e
 +# 1. Reject non-custom upstream version to prevent overwriting custom installs.
 +log "checking non-custom version rejection"
 +if env "${common[@]}" OXRIFT_ALLOW_UPSTREAM=0 \
-+    bash scripts/install.sh v0.0.7 --interface xbnode --api-host https://panel.example.com \
++    bash "$installer_v1" v0.0.7 --interface xbnode --api-host https://panel.example.com \
 +    --node-id 12,13 --name xboard_local --api-key "$secret" >"$work/reject.log" 2>&1; then
 +    fail 'non-custom version was not rejected'
 +fi
@@ -4912,7 +6617,7 @@ index 0000000..401d97e
 +log "installing v$v1 with hidden key input (pty)"
 +set +e
 +env "${common[@]}" DRILL_INPUT="$secret" \
-+    python3 scripts/drills/pty_hidden_input.py bash scripts/install.sh "v$v1" \
++    python3 scripts/drills/pty_hidden_input.py bash "$installer_v1" "v$v1" \
 +    --interface xbnode --api-host https://panel.example.com --node-id 12,13 --name xboard_local \
 +    >"$work/pty-install.log" 2>&1
 +pty_status=$?
@@ -4934,10 +6639,46 @@ index 0000000..401d97e
 +"$binary" check --config "$config" >/dev/null || fail 'installed config check failed'
 +log "first install verified (config retains node mode settings)"
 +
++# 2b. Traffic residue detection and warnings (M1/M2): never delete or replay.
++traffic_dir="$root/etc/oxrift/.oxrift-cache/traffic/drill-node"
++mkdir -p "$traffic_dir"
++ready_file="$traffic_dir/1000-drill.ready.json"
++unconfirmed_file="$traffic_dir/1001-drill.unconfirmed.json"
++printf '{"7":[100,200]}\n' > "$ready_file"
++printf '{"7":[300,400]}\n' > "$unconfirmed_file"
++env "${common[@]}" "$manager" traffic-status >"$work/traffic-status.log" 2>&1 \
++    || fail 'traffic-status failed'
++grep -q '流量批次提醒' "$work/traffic-status.log" || fail 'traffic-status missing warning'
++grep -q '1001-drill.unconfirmed.json' "$work/traffic-status.log" || fail 'traffic-status missing unconfirmed path'
++grep -q '1000-drill.ready.json' "$work/traffic-status.log" || fail 'traffic-status missing ready path'
++grep -q '人工' "$work/traffic-status.log" || fail 'traffic-status missing manual reconciliation hint'
++env "${common[@]}" "$manager" status >"$work/status-warning.log" 2>&1 || fail 'status failed'
++grep -q '1001-drill.unconfirmed.json' "$work/status-warning.log" || fail 'status missing traffic residue warning'
++env "${common[@]}" "$manager" check >"$work/check-warning.log" 2>&1 || fail 'check failed'
++grep -q '1001-drill.unconfirmed.json' "$work/check-warning.log" || fail 'check missing traffic residue warning'
++[[ -f $ready_file && -f $unconfirmed_file ]] || fail 'traffic-status/status/check deleted residue files'
++log "traffic residue detection verified without deleting files"
++
++# 2c. Failed upgrade restart must auto-rollback binary and config.
++log "testing failed restart auto-rollback (OXRIFT_DRILL_FAIL_RESTART=1)"
++set +e
++env "${common[@]}" OXRIFT_API_KEY="$secret" OXRIFT_DRILL_FAIL_RESTART=1 \
++    bash "$installer_v2" "v$v2" --interface xbnode --api-host https://panel.example.com \
++    --node-id 15 --name failtest >"$work/fail-restart.log" 2>&1
++restart_status=$?
++set -e
++[[ $restart_status -ne 0 ]] || { cat "$work/fail-restart.log" >&2; fail 'failed-restart upgrade unexpectedly succeeded'; }
++grep -q '已自动恢复备份' "$work/fail-restart.log" || fail 'missing auto-rollback confirmation'
++grep -q 'pre-install' "$work/fail-restart.log" || fail 'auto-rollback did not report backup path'
++[[ "$("$binary" --version)" == "oxrift $v1" ]] || fail 'failed upgrade did not restore v1 binary'
++grep -Fx '    node_ids: [12, 13]' "$config" >/dev/null || fail 'failed upgrade lost original config'
++if grep -Fq 'failtest:' "$config"; then fail 'failed upgrade did not restore config snapshot'; fi
++log "failed restart auto-rollback verified"
++
 +# 3. Upgrade to v2 while adding another panel binding.
 +log "upgrading to v$v2 with an added binding"
 +upgrade_log="$work/upgrade.log"
-+env "${common[@]}" OXRIFT_API_KEY="$secret" bash scripts/install.sh "v$v2" \
++env "${common[@]}" OXRIFT_API_KEY="$secret" bash "$installer_v2" "v$v2" \
 +    --interface xbnode --api-host https://panel.example.com --node-id 14 --name extra \
 +    >"$upgrade_log" 2>&1 || { cat "$upgrade_log" >&2; fail 'upgrade failed'; }
 +[[ "$($binary --version)" == "oxrift $v2" ]] || fail 'upgrade binary version mismatch'
@@ -4960,11 +6701,14 @@ index 0000000..401d97e
 +cmp_before=$(sha256sum "$config" | awk '{print $1}')
 +env "${common[@]}" "$manager" backup >"$work/manual-backup.log" 2>&1 \
 +    || { cat "$work/manual-backup.log" >&2; fail 'manual backup failed'; }
++grep -q '1001-drill.unconfirmed.json' "$work/manual-backup.log" || fail 'backup missing traffic residue warning'
 +manual_backup=$(grep -oE "$root/etc/oxrift/backups/[^ ]+" "$work/manual-backup.log" | tail -n 1)
 +[[ -d $manual_backup ]] || fail 'manual backup directory missing'
 +[[ "$(sha256sum "$config" | awk '{print $1}')" == "$cmp_before" ]] || fail 'backup modified live config'
 +env "${common[@]}" "$manager" unbind extra >"$work/unbind.log" 2>&1 \
 +    || { cat "$work/unbind.log" >&2; fail 'unbind failed'; }
++grep -q '1001-drill.unconfirmed.json' "$work/unbind.log" || fail 'unbind missing traffic residue warning'
++[[ -f $ready_file && -f $unconfirmed_file ]] || fail 'unbind deleted traffic residue files'
 +if grep -Fq 'extra:' "$config"; then fail 'unbind did not remove extra binding'; fi
 +log "manager commands verified"
 +
@@ -5003,6 +6747,7 @@ index 0000000..401d97e
 +grep -Fx '    node_ids: [12, 13]' "$config" >/dev/null || fail 'manager update lost node config'
 +grep -Fq "$secret" "$config" || fail 'manager update lost token config'
 +log "manager update verified"
++[[ -f $ready_file && -f $unconfirmed_file ]] || fail 'traffic residue files were removed during drill'
 +
 +log "install/upgrade/backup/rollback drill PASSED"
 diff --git a/scripts/drills/pty_hidden_input.py b/scripts/drills/pty_hidden_input.py
@@ -5078,10 +6823,10 @@ index 0000000..89974a2
 +sys.exit(status)
 diff --git a/scripts/drills/upstream_sync_drill.sh b/scripts/drills/upstream_sync_drill.sh
 new file mode 100755
-index 0000000..4b225dd
+index 0000000..9517118
 --- /dev/null
 +++ b/scripts/drills/upstream_sync_drill.sh
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,190 @@
 +#!/usr/bin/env bash
 +# Isolated git drill for scripts/sync-upstream.sh:
 +#   - success: non-conflicting fake upstream v0.0.8 + tests + build + package
@@ -5187,11 +6932,18 @@ index 0000000..4b225dd
 +    cd "$work/success"
 +    OXRIFT_BUILD_PROFILE=dev \
 +        bash scripts/sync-upstream.sh --upstream-repo "$work/upstream-ok" --out-dir dist \
-+        >"$work/success.log" 2>&1
++        --version-out version.env >"$work/success.log" 2>&1
 +) || { cat "$work/success.log" >&2; fail 'success sync drill failed'; }
 +grep -q 'custom version: 0.0.8-xb.1' "$work/success.log" || fail 'missing custom version log'
 +[[ -f "$work/success/dist/release-manifest.json" ]] || fail 'missing release manifest'
 +grep -q '"version":"0.0.8-xb.1"' "$work/success/dist/release-manifest.json" || fail 'manifest version mismatch'
++[[ -s "$work/success/version.env" ]] || fail 'missing version.env'
++grep -Eq '^BASE_COMMIT=[0-9a-f]{40}$' "$work/success/version.env" || fail 'version.env missing BASE_COMMIT'
++grep -Eq '^UPSTREAM_COMMIT=[0-9a-f]{40}$' "$work/success/version.env" || fail 'version.env missing UPSTREAM_COMMIT'
++base_commit=$(sed -n 's/^BASE_COMMIT=//p' "$work/success/version.env")
++upstream_commit=$(sed -n 's/^UPSTREAM_COMMIT=//p' "$work/success/version.env")
++[[ "$(git -C "$work/success" rev-parse "v0.0.8^{commit}")" == "$upstream_commit" ]] || fail 'UPSTREAM_COMMIT mismatch'
++[[ "$(git -C "$work/success" rev-parse 'HEAD^1')" == "$base_commit" ]] || fail 'BASE_COMMIT mismatch with merge first parent'
 +[[ "$(tr -d '\r\n' < "$work/success/dist/VERSION")" == '0.0.8-xb.1' ]] || fail 'VERSION mismatch'
 +grep -q '^version = "0.0.8"' "$work/success/Cargo.toml" || fail 'merged Cargo.toml not at 0.0.8'
 +grep -q 'fake upstream v0.0.8 drill change' "$work/success/docs/TODO.md" || fail 'upstream commit was not merged'
@@ -5268,10 +7020,10 @@ index 0000000..4b225dd
 diff --git a/scripts/install.sh b/scripts/install.sh
 old mode 100644
 new mode 100755
-index ae7fb7d..6939952
+index ae7fb7d..8713586
 --- a/scripts/install.sh
 +++ b/scripts/install.sh
-@@ -13,49 +13,231 @@ api_key=
+@@ -13,49 +13,299 @@ api_key=
  panel_name=
  ids=
  id_option=
@@ -5302,6 +7054,48 @@ index ae7fb7d..6939952
 +repository=${OXRIFT_REPOSITORY:-https://github.com/hajidishu/oxrift}
 +api_key_from_env=${OXRIFT_API_KEY+x}
 +
++acquire_lock() {
++    local mode=${1:-}
++    mkdir -p "${lock_file%/*}"
++    exec 9>"$lock_file"
++    if command -v flock >/dev/null 2>&1; then
++        if [[ $mode == nonblocking ]]; then
++            flock -n 9 || fail '安装或更新正在进行中。'
++        else
++            flock 9
++        fi
++    fi
++}
++
++print_traffic_residue() {
++    local base="$config_dir/.oxrift-cache/traffic" file
++    local -a unconfirmed=() ready=()
++    local uc=0 rc=0
++    if [[ -d $base ]]; then
++        while IFS= read -r -d '' file; do
++            unconfirmed+=("$file")
++            uc=$((uc + 1))
++        done < <(find "$base" -type f -name '*.unconfirmed.json' -print0 2>/dev/null)
++        while IFS= read -r -d '' file; do
++            ready+=("$file")
++            rc=$((rc + 1))
++        done < <(find "$base" -type f -name '*.ready.json' -print0 2>/dev/null)
++    fi
++    if ((uc == 0 && rc == 0)); then
++        return 0
++    fi
++    printf '\033[1;33m[流量批次提醒] 发现 %d 份未确认批次（.unconfirmed.json）和 %d 份待发批次（.ready.json）。\033[0m\n' "$uc" "$rc"
++    printf '  流量缓存目录：%s\n' "$base"
++    for file in ${unconfirmed[@]+"${unconfirmed[@]}"}; do
++        printf '  未确认：%s\n' "$file"
++    done
++    for file in ${ready[@]+"${ready[@]}"}; do
++        printf '  待发：%s\n' "$file"
++    done
++    printf '  请人工核对面板流量后再处理；这些批次不会被自动删除或重放，严禁盲目重放 .unconfirmed.json 以免重复计费。\n'
++    return 0
++}
++
 +is_custom_version() {
 +    [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]
 +}
@@ -5311,16 +7105,23 @@ index ae7fb7d..6939952
 +        "$binary" --version 2>/dev/null || true
 +    fi
 +}
- 
++
 +restart_service() {
 +    if ((local_mode)); then
++        if [[ ${OXRIFT_DRILL_FAIL_RESTART:-0} == 1 ]]; then
++            printf '本地演练模式：模拟重启失败（OXRIFT_DRILL_FAIL_RESTART=1）。\n' >&2
++            return 1
++        fi
 +        printf '本地演练模式：跳过 systemctl restart oxrift.service。\n'
 +        return 0
 +    fi
-+    systemctl daemon-reload
-+    systemctl enable oxrift.service
-+    systemctl restart oxrift.service
-+    systemctl is-active --quiet oxrift.service
++    systemctl daemon-reload || return 1
++    systemctl enable oxrift.service || return 1
++    systemctl restart oxrift.service || return 1
++    systemctl is-active --quiet oxrift.service || return 1
++    sleep 2
++    systemctl is-active --quiet oxrift.service || return 1
++    return 0
 +}
 +
 +backup_state() {
@@ -5396,7 +7197,7 @@ index ae7fb7d..6939952
 +    restart_service
 +    printf '已回滚到备份：%s\n' "$source"
 +}
-+
+ 
 +latest_backup() {
 +    [[ -d $backup_root ]] || fail "没有可用的备份目录：$backup_root"
 +    local latest
@@ -5447,35 +7248,49 @@ index ae7fb7d..6939952
          exit) exit 0 ;;
          help|-h|--help)
 -            echo 'oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z]|uninstall]'
-+            echo 'oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]'
++            echo 'oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|traffic-status|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]'
              exit 0 ;;
          version) exec "$binary" --version ;;
 -        start|stop|restart|status|enable|disable) exec systemctl "$action" oxrift.service ;;
 -        log|logs) exec journalctl -u oxrift.service -n 100 -f ;;
-+        start|stop|restart|status|enable|disable)
+-        check) exec "$binary" check --config "$config" ;;
+-        update) [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z]' ;;
++        start|stop|restart|enable|disable)
 +            if ((local_mode)); then
 +                echo "本地演练模式：跳过 systemctl $action oxrift.service。"
 +                exit 0
 +            fi
 +            exec systemctl "$action" oxrift.service ;;
++        status)
++            print_traffic_residue
++            if ((local_mode)); then
++                echo '本地演练模式：跳过 systemctl status oxrift.service。'
++                exit 0
++            fi
++            exec systemctl status oxrift.service ;;
 +        log|logs)
 +            if ((local_mode)); then
 +                echo '本地演练模式：没有 systemd journal。'
 +                exit 0
 +            fi
 +            exec journalctl -u oxrift.service -n 100 -f ;;
-         check) exec "$binary" check --config "$config" ;;
--        update) [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z]' ;;
++        traffic-status)
++            print_traffic_residue
++            exit 0 ;;
++        check)
++            print_traffic_residue
++            exec "$binary" check --config "$config" ;;
 +        backup)
 +            [[ $# -eq 0 ]] || fail '用法：oxriftctl backup'
++            acquire_lock
++            print_traffic_residue
 +            local path
 +            path=$(backup_state manual)
 +            printf '备份已创建：%s\n' "$path"
 +            exit 0 ;;
 +        rollback)
 +            [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl rollback [备份名]'
-+            exec 9>"$lock_file"
-+            command -v flock >/dev/null && flock 9 || true
++            acquire_lock
 +            local target
 +            target=$(resolve_backup "${1:-}")
 +            restore_backup "$target"
@@ -5483,6 +7298,10 @@ index ae7fb7d..6939952
 +        disable-node|enable-node)
 +            [[ $# -eq 2 && -n $1 && -n $2 ]] || fail "用法：oxriftctl $action 绑定名 节点ID"
 +            [[ -f $config ]] || fail "配置文件不存在：$config"
++            acquire_lock
++            if [[ $action == disable-node ]]; then
++                print_traffic_residue
++            fi
 +            local backup
 +            backup=$(backup_state "$action") || true
 +            printf '修改前已备份到：%s\n' "$backup"
@@ -5491,16 +7310,18 @@ index ae7fb7d..6939952
 +            else
 +                "$binary" config enable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地启用节点失败。'
 +            fi
-+            restart_service
++            restart_service || fail '重启服务失败。'
 +            exit 0 ;;
 +        unbind)
 +            [[ $# -eq 1 && -n $1 ]] || fail '用法：oxriftctl unbind 绑定名'
 +            [[ -f $config ]] || fail "配置文件不存在：$config"
++            acquire_lock
++            print_traffic_residue
 +            local backup
 +            backup=$(backup_state "unbind") || true
 +            printf '修改前已备份到：%s\n' "$backup"
 +            "$binary" config unbind --config "$config" --name "$1" || fail '解绑面板失败。'
-+            restart_service
++            restart_service || fail '重启服务失败。'
 +            exit 0 ;;
 +        update)
 +            [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z-xb.N]'
@@ -5512,20 +7333,19 @@ index ae7fb7d..6939952
              editor=$(command -v vim || command -v vi) || fail '请安装 vim 或 vi。'
              "$editor" "$config"
 -            exec systemctl restart oxrift.service ;;
-+            restart_service
++            restart_service || fail '重启服务失败。'
 +            exit 0 ;;
          uninstall)
              printf '是否卸载 Oxrift？\n'
              printf '\033[1;32m1. 不卸载\033[0m\n'
-@@ -66,13 +248,21 @@ manage() {
+@@ -66,13 +316,20 @@ manage() {
                  echo '已取消卸载。'
                  exit 0
              fi
 -            exec 9>/run/lock/oxrift-install.lock
 -            flock -n 9 || fail '安装或更新正在进行中。'
 -            systemctl disable --now oxrift.service
-+            exec 9>"$lock_file"
-+            if command -v flock >/dev/null; then flock -n 9 || fail '安装或更新正在进行中。'; fi
++            acquire_lock nonblocking
 +            if (( ! local_mode )); then
 +                systemctl disable --now oxrift.service
 +            fi
@@ -5544,7 +7364,7 @@ index ae7fb7d..6939952
                  echo '已卸载 Oxrift 并删除配置和缓存。'
              else
                  echo "已卸载 Oxrift，配置和缓存保留在 $config_dir。"
-@@ -82,10 +272,12 @@ manage() {
+@@ -82,10 +339,12 @@ manage() {
      esac
  }
  
@@ -5560,7 +7380,7 @@ index ae7fb7d..6939952
  fi
  
  while (($#)); do
-@@ -104,8 +296,9 @@ while (($#)); do
+@@ -104,8 +363,9 @@ while (($#)); do
              shift 2
              ;;
          -h|--help)
@@ -5572,7 +7392,7 @@ index ae7fb7d..6939952
              exit 0 ;;
          -*) fail "未知选项：$1" ;;
          *) [[ -z $version ]] || fail '版本参数错误。'
-@@ -117,12 +310,32 @@ done
+@@ -117,12 +377,32 @@ done
  case $panel_interface in
      '') [[ -z $api_host$api_key$ids$panel_name ]] || fail '请填写 --interface。' ;;
      v2node) [[ $id_option == --node-id ]] || fail 'V2Node 需要 --node-id。' ;;
@@ -5607,7 +7427,7 @@ index ae7fb7d..6939952
      [[ $api_host$api_key != *[[:cntrl:]]* ]] || fail '地址和密钥不能包含控制字符。'
      [[ -z $panel_name || $panel_name =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || fail '请使用字母或下划线开头的名称，可含数字和短横线。'
      [[ $ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'ID 必须是正整数，多个 ID 用英文逗号分隔。'
-@@ -155,19 +368,30 @@ dependencies() {
+@@ -155,19 +435,30 @@ dependencies() {
      fi
  }
  
@@ -5651,15 +7471,13 @@ index ae7fb7d..6939952
  
  work_dir=$(mktemp -d)
  staged_binary=
-@@ -185,42 +409,56 @@ cleanup() {
+@@ -185,42 +476,54 @@ cleanup() {
  }
  trap cleanup EXIT
  
 -exec 9>/run/lock/oxrift-install.lock
 -flock 9
-+mkdir -p "${lock_file%/*}"
-+exec 9>"$lock_file"
-+if command -v flock >/dev/null; then flock 9; fi
++acquire_lock
  
  [[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
  
@@ -5719,7 +7537,7 @@ index ae7fb7d..6939952
  config_to_check=$config
  if [[ ! -e $config || -n $panel_interface ]]; then
      staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-@@ -233,7 +471,7 @@ if [[ ! -e $config || -n $panel_interface ]]; then
+@@ -233,7 +536,7 @@ if [[ ! -e $config || -n $panel_interface ]]; then
          printf '%s' "$api_key" | "$download" config add --config "$staged_config" \
              --interface "$panel_interface" --api-host "$api_host" "$id_option" "$ids" \
              --name "${panel_name:-panel}" --api-key-stdin \
@@ -5728,7 +7546,7 @@ index ae7fb7d..6939952
      fi
      config_to_check=$staged_config
  fi
-@@ -241,25 +479,26 @@ fi
+@@ -241,25 +544,26 @@ fi
  install -d "${binary%/*}"
  staged_binary=$(mktemp "${binary}.XXXXXXXX")
  install -m 0755 "$download" "$staged_binary"
@@ -5762,7 +7580,7 @@ index ae7fb7d..6939952
  cat > "$work_dir/oxrift.service" <<'UNIT'
  [Unit]
  Description=Oxrift proxy core
-@@ -280,24 +519,34 @@ NoNewPrivileges=yes
+@@ -280,24 +584,45 @@ NoNewPrivileges=yes
  [Install]
  WantedBy=multi-user.target
  UNIT
@@ -5811,7 +7629,18 @@ index ae7fb7d..6939952
 -systemctl restart oxrift.service
 -systemctl is-active --quiet oxrift.service
 -printf 'Oxrift %s 已安装并启动。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$config"
-+restart_service
++if ! restart_service; then
++    if [[ -n $backup_path && -d $backup_path ]]; then
++        printf '服务重启或启动检查失败，正在自动回滚到升级前备份：%s\n' "$backup_path" >&2
++        if ( unset OXRIFT_DRILL_FAIL_RESTART; restore_backup "$backup_path" ); then
++            printf '服务启动失败，已自动恢复备份：%s\n' "$backup_path" >&2
++        else
++            printf '自动回滚失败，请人工执行：oxriftctl rollback %s\n' "$(basename "$backup_path")" >&2
++        fi
++        exit 1
++    fi
++    fail '服务重启失败，且没有可用备份可自动回滚。'
++fi
 +printf 'Oxrift %s 已安装%s。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$( ((local_mode)) && echo '（本地演练模式，未启动 systemd）' || echo '并启动' )" "$config"
 diff --git a/scripts/package-release.sh b/scripts/package-release.sh
 new file mode 100755
@@ -5956,10 +7785,10 @@ index 0000000..9015f86
 +printf 'packaged version %s: %s\n' "$version" "${packaged[*]}"
 diff --git a/scripts/sync-upstream.sh b/scripts/sync-upstream.sh
 new file mode 100755
-index 0000000..90ddc6f
+index 0000000..f288bee
 --- /dev/null
 +++ b/scripts/sync-upstream.sh
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,198 @@
 +#!/usr/bin/env bash
 +# Detect the latest official stable Oxrift tag, merge it into the current
 +# custom branch while preserving custom commits, run regression tests and a
@@ -6063,6 +7892,8 @@ index 0000000..90ddc6f
 +    fi
 +fi
 +merge_target=$(git rev-parse "refs/tags/$upstream_ref^{commit}")
++base_commit=$(git rev-parse HEAD)
++upstream_commit=$merge_target
 +created_merge=0
 +
 +if git merge-base --is-ancestor "$merge_target" HEAD; then
@@ -6125,6 +7956,8 @@ index 0000000..90ddc6f
 +        printf 'CUSTOM_VERSION=%s\n' "$custom_version"
 +        printf 'CUSTOM_TAG=%s\n' "$custom_tag"
 +        printf 'UPSTREAM_TAG=%s\n' "$upstream_ref"
++        printf 'BASE_COMMIT=%s\n' "$base_commit"
++        printf 'UPSTREAM_COMMIT=%s\n' "$upstream_commit"
 +    } > "$version_out"
 +fi
 +
