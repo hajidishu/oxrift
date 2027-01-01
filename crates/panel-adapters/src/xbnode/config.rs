@@ -219,7 +219,9 @@ impl NodeResponse {
             ("custom_outbounds", &self.custom_outbounds),
         ] {
             ensure!(
-                rules.is_null() || rules.as_array().is_some_and(Vec::is_empty),
+                rules.is_null()
+                    || rules.as_array().is_some_and(Vec::is_empty)
+                    || rules.as_object().is_some_and(|map| map.is_empty()),
                 "Xboard {name} is not supported; use oxrift_routing"
             );
         }
@@ -802,6 +804,17 @@ mod tests {
         assert!(decode(config.clone()).await.is_err());
         config["multiplex"] = json!({"enabled": true, "protocol": "unknown"});
         assert!(decode(config).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn accepts_empty_objects_for_legacy_route_fields() {
+        let mut config = base("vless", 443);
+        config["routes"] = json!({});
+        config["custom_outbounds"] = json!({});
+        config["custom_routes"] = json!({});
+        config["custom_route_rules"] = json!({});
+        let node = decode(config).await.unwrap();
+        assert!(matches!(node.protocol, NodeProtocol::Vless { .. }));
     }
 
     #[tokio::test]

@@ -21,6 +21,17 @@ const HANDSHAKE: &str = "api/v2/server/handshake";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
+struct InvalidateDevicesOnDrop<'a> {
+    panel: &'a Xboard,
+    node_id: u64,
+}
+
+impl Drop for InvalidateDevicesOnDrop<'_> {
+    fn drop(&mut self) {
+        self.panel.invalidate_devices(self.node_id);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum XboardEvent {
     Ready,
@@ -192,6 +203,10 @@ impl Xboard {
             self.is_node(),
             "Xboard node WebSocket requires node mode"
         );
+        let _invalidate_on_return = InvalidateDevicesOnDrop {
+            panel: self,
+            node_id,
+        };
         let response = self
             .client
             .post(self.base.join(HANDSHAKE)?)
@@ -282,13 +297,11 @@ impl Xboard {
                     if !authorized {
                         ensure!(
                             frame.event == "auth.success"
-                                && frame
-                                    .data
-                                    .node_id
-                                    .is_none_or(|id| id == node_id),
+                                && frame.data.node_id == Some(node_id),
                             "Xboard WebSocket did not authenticate this node"
                         );
                         authorized = true;
+                        self.invalidate_devices(node_id);
                         notify(XboardEvent::Ready);
                         continue;
                     }
@@ -299,8 +312,13 @@ impl Xboard {
                         )
                         .await
                         .context("Xboard WebSocket pong timed out")??,
-                        "sync.config" | "sync.users" | "sync.user.delta" | "sync.nodes"
-                        | "sync.devices" => notify(XboardEvent::Node(node_id)),
+                        "sync.devices" => {
+                            self.invalidate_devices(node_id);
+                            notify(XboardEvent::Node(node_id));
+                        }
+                        "sync.config" | "sync.users" | "sync.user.delta" | "sync.nodes" => {
+                            notify(XboardEvent::Node(node_id));
+                        }
                         "error" => bail!("Xboard WebSocket reported an error"),
                         _ => {}
                     }

@@ -90,6 +90,7 @@ pub struct Xboard {
     handshake_epoch: AtomicU64,
     applied_epochs: Mutex<HashMap<u64, u64>>,
     devices: tokio::sync::Mutex<HashMap<u64, DeviceCache>>,
+    device_dirty: Mutex<HashSet<u64>>,
 }
 
 pub enum MachineNodes {
@@ -265,6 +266,7 @@ impl Xboard {
             handshake_epoch: AtomicU64::new(0),
             applied_epochs: Mutex::new(HashMap::new()),
             devices: tokio::sync::Mutex::new(HashMap::new()),
+            device_dirty: Mutex::default(),
         })
     }
 
@@ -330,6 +332,13 @@ impl Xboard {
 
     pub(super) fn is_node(&self) -> bool {
         self.auth.is_node()
+    }
+
+    pub(super) fn invalidate_devices(&self, node_id: u64) {
+        self.device_dirty
+            .lock()
+            .expect("Xboard device dirty lock poisoned")
+            .insert(node_id);
     }
 
     pub(super) fn machine_id(&self) -> Option<u64> {
@@ -423,21 +432,28 @@ impl Xboard {
         id: u64,
         interval: Duration,
     ) -> Result<Arc<DeviceCounts>> {
+        let dirty = self
+            .device_dirty
+            .lock()
+            .expect("Xboard device dirty lock poisoned")
+            .remove(&id);
         let mut cache = self.devices.lock().await;
         let entry = cache.entry(id).or_insert_with(|| DeviceCache {
             failed: None,
             last: None,
         });
-        if let Some((at, counts)) = &entry.last
-            && at.elapsed() < interval
-        {
-            return Ok(counts.clone());
-        }
-        if entry
-            .failed
-            .is_some_and(|at| at.elapsed() < interval.min(Duration::from_secs(10)))
-        {
-            bail!("device list refresh temporarily unavailable");
+        if !dirty {
+            if let Some((at, counts)) = &entry.last
+                && at.elapsed() < interval
+            {
+                return Ok(counts.clone());
+            }
+            if entry
+                .failed
+                .is_some_and(|at| at.elapsed() < interval.min(Duration::from_secs(10)))
+            {
+                bail!("device list refresh temporarily unavailable");
+            }
         }
         let result = self.get::<AliveList>(id, ALIVELIST, None).await;
         let value = match result {
@@ -562,7 +578,9 @@ impl Panel for Xboard {
             match self.get::<Value>(id, CONFIG, etag).await? {
                 Update::Unchanged => Ok(Update::Unchanged),
                 Update::Changed { value, etag } => {
-                    config::validate_node_fields(&value)?;
+                    if self.auth.is_node() {
+                        config::validate_node_fields(&value)?;
+                    }
                     let response: config::NodeResponse = serde_json::from_value(value)
                         .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
                     let certificate = self.certificates.get(&id.to_string());

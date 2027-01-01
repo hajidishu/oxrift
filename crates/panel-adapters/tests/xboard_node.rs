@@ -50,6 +50,7 @@ struct MockState {
     users_etag: String,
     config_status: u16,
     ws_auth_node_id: Option<u64>,
+    ws_auth_success_data: Option<Value>,
     ws_steps: Vec<WsStep>,
     requests: Vec<RequestRecord>,
     ws_client_messages: Vec<Value>,
@@ -66,6 +67,7 @@ impl Default for MockState {
             users_etag: "etag-users-1".into(),
             config_status: 200,
             ws_auth_node_id: None,
+            ws_auth_success_data: None,
             ws_steps: Vec::new(),
             requests: Vec::new(),
             ws_client_messages: Vec::new(),
@@ -227,12 +229,16 @@ async fn handle_websocket(
         .get("node_id")
         .and_then(|value| value.parse::<u64>().ok())
         .unwrap_or(0);
-    let auth_node_id;
+    let auth_data;
     let steps;
     {
         let mut state = state.lock().unwrap();
         state.requests.push(request.clone());
-        auth_node_id = state.ws_auth_node_id.unwrap_or(node_id);
+        let auth_node_id = state.ws_auth_node_id.unwrap_or(node_id);
+        auth_data = state
+            .ws_auth_success_data
+            .clone()
+            .unwrap_or_else(|| json!({"node_id": auth_node_id}));
         steps = state.ws_steps.clone();
     }
     let key = request
@@ -249,7 +255,7 @@ async fn handle_websocket(
     let config = WebSocketConfig::default().max_message_size(Some(16 * 1024 * 1024));
     let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
     ws.send(Message::Text(
-        json!({"event": "auth.success", "data": {"node_id": auth_node_id}})
+        json!({"event": "auth.success", "data": auth_data})
             .to_string()
             .into(),
     ))
@@ -775,4 +781,149 @@ async fn node_mode_user_updates_drop_expired_or_banned_users() {
     };
     assert_eq!(updated.specs.len(), 1);
     assert_eq!(updated.specs[0].uid, 8);
+}
+
+#[tokio::test]
+async fn sync_devices_event_invalidates_alivelist_cache() {
+    let (state, base) = start_with_node().await;
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let _first = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .expect("device sync enabled")
+        .await
+        .unwrap();
+    let _cached = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .expect("device sync enabled")
+        .await
+        .unwrap();
+    let count_alivelist = |state: &Arc<Mutex<MockState>>| {
+        requests(state)
+            .into_iter()
+            .filter(|request| request.path == "/api/v1/server/UniProxy/alivelist")
+            .count()
+    };
+    assert_eq!(count_alivelist(&state), 1, "second call within TTL must be cached");
+    {
+        let mut locked = state.lock().unwrap();
+        let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
+        locked.handshake = json!({"websocket": {"enabled": true, "ws_url": ws_url}});
+        locked.ws_steps = vec![
+            WsStep::Send(json!({"event": "sync.devices", "data": {"node_id": 12, "users": {"7": ["203.0.113.9"]}}})),
+            WsStep::Close,
+        ];
+    }
+    let connected = timeout(
+        Duration::from_secs(10),
+        xboard.watch_node(12, |_| {}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(connected);
+    let _refreshed = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .expect("device sync enabled")
+        .await
+        .unwrap();
+    assert_eq!(
+        count_alivelist(&state),
+        2,
+        "sync.devices must bypass the alivelist TTL cache"
+    );
+    let _cached_again = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .expect("device sync enabled")
+        .await
+        .unwrap();
+    assert_eq!(
+        count_alivelist(&state),
+        2,
+        "dirty flag must be consumed after the forced refresh"
+    );
+}
+
+#[tokio::test]
+async fn websocket_auth_success_without_node_id_is_rejected() {
+    let (state, base) = start_with_node().await;
+    {
+        let mut locked = state.lock().unwrap();
+        let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
+        locked.handshake = json!({"websocket": {"enabled": true, "ws_url": ws_url}});
+        locked.ws_auth_success_data = Some(json!({}));
+        locked.ws_steps = vec![WsStep::Close];
+    }
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let error = xboard.watch_node(12, |_| {}).await.unwrap_err();
+    assert!(format!("{error:#}").contains("authenticate this node"));
+}
+
+#[tokio::test]
+async fn machine_mode_skips_strict_node_validation_and_accepts_empty_objects() {
+    let (state, base) = start_with_node().await;
+    {
+        let mut locked = state.lock().unwrap();
+        locked.configs.insert(
+            12,
+            json!({
+                "protocol": "vless",
+                "listen_ip": "127.0.0.1",
+                "server_port": 18443,
+                "network": "tcp",
+                "networkSettings": {},
+                "tls": 0,
+                "flow": "",
+                "routes": {},
+                "custom_outbounds": {},
+                "custom_routes": {},
+                "custom_route_rules": {},
+                "future_upstream_field": {"policy": "unknown"},
+                "base_config": {"pull_interval": 60, "push_interval": 60}
+            }),
+        );
+    }
+    let machine = Xboard::new(
+        &base,
+        7,
+        "machine-token-value".into(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    let node = match Panel::node(&machine, 12, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected node config"),
+    };
+    assert!(matches!(node.protocol, NodeProtocol::Vless { .. }));
+    let machine_request = requests(&state)
+        .into_iter()
+        .find(|request| request.path == "/api/v2/server/config")
+        .unwrap();
+    assert_eq!(machine_request.query.get("machine_id").map(String::as_str), Some("7"));
+
+    // The same payload in node mode is rejected because strict unknown-field
+    // validation applies to node mode.
+    let node_panel = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let error = match Panel::node(&node_panel, 12, None).await {
+        Ok(_) => panic!("expected strict node-mode validation error"),
+        Err(error) => format!("{error:#}"),
+    };
+    assert!(error.contains("unsupported Xboard node config field"));
 }
