@@ -48,6 +48,7 @@ export default defineConfig({
           { text: '性能对比', link: '/performance' },
           { text: 'V2Node 面板接入', link: '/panels/v2node' },
           { text: 'Xboard 机器模式', link: '/panels/xbnode' },
+          { text: 'Xboard 普通节点模式', link: '/xboard-node' },
           { text: 'PPanel 接入', link: '/panels/ppanel' },
         ],
       },

@@ -1,4 +1,6 @@
-# Xboard 机器模式
+# Xboard 机器人模式 / 普通节点模式
+
+> 普通节点模式（`mode: node`，只需要面板地址、全局 `server_token` 和一个或多个 `node_id`）见 [Xboard 普通节点说明](../xboard-node.md)。本页说明原有的 `mode: machine` 机器模式。
 
 在 Xboard 的「服务器管理」中创建机器，将要运行的节点分配给它并启用。复制机器 ID 和 Token，在 Oxrift 的 `oxrift.yaml` 中配置。
 

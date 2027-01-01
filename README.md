@@ -8,7 +8,7 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 | 传输与安全 | RAW (TCP)、WebSocket、HTTPUpgrade、HTTP/2、gRPC、QUIC、XHTTP、mKCP，以及 TLS 和 REALITY。各协议支持的组合见[传输](docs/transports/README.md)和[安全设置](docs/security/README.md)。 |
 | 本机接入 | [HTTP 和 Windows 系统代理](docs/system-proxy.md)、[Windows/Linux TUN](docs/inbounds/tun.md) 和 [Fake-IP](docs/dns.md#tun-dns-和-fake-ip)。 |
 | 路由与 DNS | 按域名、IP、来源和端口分流，支持规则组合、GeoSite、GeoIP 和自定义 DNS 上游。见[路由](docs/routing.md)、[Geo 数据](docs/geodata.md)和 [DNS](docs/dns.md)。 |
-| 面板托管 | 通过 [V2Node](docs/panels/v2node.md) 、[Xboard 机器模式](docs/panels/xbnode.md) 或 [PPanel](docs/panels/ppanel.md) 同步节点和用户，并上报流量。 |
+| 面板托管 | 通过 [V2Node](docs/panels/v2node.md) 、[Xboard 机器模式](docs/panels/xbnode.md) 或 [PPanel](docs/panels/ppanel.md) 同步节点和用户，并上报流量。本定制分支另支持 [Xboard 普通节点模式（无需机器）](docs/xboard-node.md)。 |
 
 ## Linux 一键安装
 
@@ -30,6 +30,12 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 
 ```bash
 (curl -fsSLo oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh || wget -qO oxrift-install.sh https://raw.githubusercontent.com/hajidishu/oxrift/main/scripts/install.sh) && bash oxrift-install.sh --interface xbnode --api-host 'https://panel.example.com' --machine-id 7 --api-key '机器 Token'
+```
+
+**Xboard 普通节点（定制分支）**，仅需面板地址、全局 `server_token` 和一个或多个 `node_id`，不创建机器、不用机器 Token；未传 `--api-key` 时隐藏输入。详见 [Xboard 普通节点说明](docs/xboard-node.md)。
+
+```bash
+bash scripts/install.sh --interface xbnode --api-host 'https://panel.example.com' --node-id '12,13'
 ```
 
 **[PPanel](docs/panels/ppanel.md)**，填写节点 API 基础地址、服务器 ID 和节点密钥
@@ -106,5 +112,5 @@ inbounds:
 
 - [在线文档](https://hajidishu.github.io/oxrift/)
 - [配置参考](docs/configuration.md) · [服务端与客户端示例](docs/configuration-example.md)
-- [V2Node 面板接入](docs/panels/v2node.md) · [Xboard 机器模式](docs/panels/xbnode.md) · [PPanel 接入](docs/panels/ppanel.md) · [VLESS](docs/inbounds/vless.md) · [VMess](docs/inbounds/vmess.md)
+- [V2Node 面板接入](docs/panels/v2node.md) · [Xboard 机器模式](docs/panels/xbnode.md) · [Xboard 普通节点模式](docs/xboard-node.md) · [PPanel 接入](docs/panels/ppanel.md) · [VLESS](docs/inbounds/vless.md) · [VMess](docs/inbounds/vmess.md)
 - [待办功能](docs/TODO.md)
