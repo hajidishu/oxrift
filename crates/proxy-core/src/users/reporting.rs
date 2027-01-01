@@ -77,6 +77,26 @@ impl Reports {
             .remove(&identity(user));
     }
 
+    pub(super) fn active_connections(&self) -> u64 {
+        let connected: Vec<_> = self
+            .connected
+            .lock()
+            .expect("online users lock poisoned")
+            .values()
+            .cloned()
+            .collect();
+        connected
+            .into_iter()
+            .filter(|user| !user.removed.is_cancelled())
+            .map(|user| {
+                user.devices
+                    .lock()
+                    .expect("device lock poisoned")
+                    .active_connections() as u64
+            })
+            .sum()
+    }
+
     pub(super) fn online(&self) -> HashMap<u64, Vec<IpAddr>> {
         // Session creation and cleanup take the device lock before this index lock.
         let minimum = self.minimum.load(Ordering::Relaxed);

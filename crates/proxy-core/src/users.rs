@@ -36,14 +36,26 @@ pub trait DeviceAdmission: Send + Sync {
     fn admit(&self, uid: u64, ip: IpAddr) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
 }
 
+/// Result of opening a device in the shared cross-node registry.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SharedDeviceOpen {
+    /// The same IP already has an active connection on some local node.
+    pub existing: bool,
+    /// The IP was recently active on some local node (within its recent window).
+    pub recent: bool,
+}
+
 /// Cross-node device registry shared by several managed bindings in one
 /// process. It enforces one device limit across those bindings even before the
 /// panel's own device state propagates between nodes.
 pub trait SharedDevices: Send + Sync {
-    /// Returns whether the IP was already active in the shared registry before
-    /// this connection opened.
-    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<bool>;
+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<SharedDeviceOpen>;
     fn close(&self, uid: u64, ip: IpAddr);
+    /// Roll back a failed local admission without recording the IP as recently
+    /// active (a rejected new IP must never become eligible via the recent map).
+    fn cancel_open(&self, uid: u64, ip: IpAddr) {
+        self.close(uid, ip);
+    }
 }
 
 #[derive(Default)]
@@ -54,6 +66,7 @@ pub struct Users {
     admission: Option<Arc<dyn DeviceAdmission>>,
     shared_devices: Option<Arc<dyn SharedDevices>>,
     counts: ArcSwapOption<DeviceCounts>,
+    total_connections: AtomicU64,
 }
 
 // Most accounts in a panel snapshot never connect to this particular node.
@@ -240,16 +253,25 @@ impl Users {
             .then(|| self.shared_devices.clone())
             .flatten();
         let mut shared_existing = false;
+        let mut shared_recent = false;
         if let Some(shared) = &shared {
-            shared_existing = shared.open(user.spec.uid, ip, cap)?;
+            let opened = shared.open(user.spec.uid, ip, cap)?;
+            shared_existing = opened.existing;
+            shared_recent = opened.recent;
         }
         if cap != 0 || self.reports.is_some() {
             let mut devices = user.devices.lock().expect("device lock poisoned");
             let first = devices.is_empty();
             let counts = (cap != 0).then(|| self.counts.load_full()).flatten();
-            if let Err(error) = devices.open(ip, user.spec, counts.as_deref(), shared_existing) {
+            if let Err(error) = devices.open(
+                ip,
+                user.spec,
+                counts.as_deref(),
+                shared_existing,
+                shared_recent,
+            ) {
                 if let Some(shared) = &shared {
-                    shared.close(user.spec.uid, ip);
+                    shared.cancel_open(user.spec.uid, ip);
                 }
                 return Err(error);
             }
@@ -257,6 +279,7 @@ impl Users {
                 reports.connected(&user);
             }
         }
+        self.total_connections.fetch_add(1, Ordering::Relaxed);
         Ok(Session {
             user,
             ip,
@@ -284,6 +307,16 @@ impl Users {
         self.reports
             .as_deref()
             .map_or_else(HashMap::new, Reports::online)
+    }
+
+    pub fn active_connections(&self) -> u64 {
+        self.reports
+            .as_deref()
+            .map_or(0, |reports| reports.active_connections())
+    }
+
+    pub fn total_connections(&self) -> u64 {
+        self.total_connections.load(Ordering::Relaxed)
     }
 }
 

@@ -25,12 +25,15 @@ impl DeviceCounts {
         }
     }
 
+    pub fn count(&self, uid: u64) -> Option<usize> {
+        (self.updated.elapsed() < self.lifetime)
+            .then(|| self.totals.get(&uid).copied())
+            .flatten()
+    }
+
     fn full(&self, spec: UserSpec) -> bool {
-        self.updated.elapsed() < self.lifetime
-            && self
-                .totals
-                .get(&spec.uid)
-                .is_some_and(|n| *n >= spec.device_limit)
+        self.count(spec.uid)
+            .is_some_and(|n| n >= spec.device_limit)
     }
 }
 
@@ -52,12 +55,17 @@ impl Devices {
         self.entries.is_empty()
     }
 
+    pub fn active_connections(&self) -> usize {
+        self.entries.values().map(|device| device.connections).sum()
+    }
+
     pub fn open(
         &mut self,
         ip: IpAddr,
         spec: UserSpec,
         counts: Option<&DeviceCounts>,
         shared_existing: bool,
+        shared_recent: bool,
     ) -> Result<()> {
         if spec.device_limit != 0 {
             let existing = self.entries.get(&ip);
@@ -66,10 +74,16 @@ impl Devices {
                 "device limit reached"
             );
             // The panel total includes this node. Never add the local total to it.
+            // A recently-active local IP may reconnect while the panel alivelist
+            // still counts exactly the limit (total <= limit); a panel total that
+            // exceeds the limit is never exempted, nor is any different IP.
+            let recent_within_limit = shared_recent
+                && counts.is_some_and(|c| c.count(spec.uid).is_some_and(|n| n <= spec.device_limit));
             ensure!(
                 existing.is_some()
                     || shared_existing
-                    || !counts.is_some_and(|c| c.full(spec)),
+                    || !counts.is_some_and(|c| c.full(spec))
+                    || recent_within_limit,
                 "global device limit reached"
             );
         }
