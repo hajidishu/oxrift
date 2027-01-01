@@ -51,7 +51,7 @@ impl Drop for Bypass {
 }
 
 pub(crate) fn route_option(target: IpAddr) -> u32 {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if target.is_loopback() {
         return 0;
     }
@@ -98,7 +98,19 @@ fn bypass(socket: &SockRef<'_>, target: IpAddr) -> io::Result<()> {
         }
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        if option == u32::MAX {
+            return Err(io::ErrorKind::NetworkUnreachable.into());
+        }
+        let index = std::num::NonZeroU32::new(option);
+        if target.is_ipv4() {
+            socket.bind_device_by_index_v4(index)?;
+        } else {
+            socket.bind_device_by_index_v6(index)?;
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     let _ = socket;
 
     Ok(())
@@ -111,7 +123,7 @@ pub fn mark_socket(socket: &SockRef<'_>, target: IpAddr) -> io::Result<()> {
 
 pub async fn tcp(target: SocketAddr) -> io::Result<TcpStream> {
     let source = source::current().binding(target.ip())?;
-    if source.is_none() && route_option(target.ip()) == 0 {
+    if source.is_none() && route_option(target.ip()) == 0 && !super::platform::enabled() {
         return TcpStream::connect(target).await;
     }
     let socket = if target.is_ipv4() {

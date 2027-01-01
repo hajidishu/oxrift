@@ -49,5 +49,6 @@ TUN 进入 [路由](../routing.md) 时可以用该入站名匹配。例如 `matc
 ## 运行
 
 - Windows 需要以管理员权限启动，并使用适合架构的签名 [`wintun.dll`](https://www.wintun.net/)。填写 `tun.wintun_dll` 时，启动会检查指定的文件（留空就检查oxrift.exe所在目录下）。
+- macOS 需要以管理员权限运行。填 `device: utun` 或沿用 `Oxrift` 由系统分配编号，也可指定空闲的 `utun5` 等名称。自动路由保留原默认网关，按排除网段拆分，最多添加 512 条路由。自动 DNS 使用临时系统解析器，进程退出后由系统清除。
 - Linux 需要 `/dev/net/tun` 和网卡管理权限。自动路由使用 iproute2 的 `ip` 命令。`native` 需要系统使用 systemd-resolved，并提供 `resolvectl`。
 - 切换入站后重启以应用配置。正常退出会撤回本次添加的系统路由和 DNS 设置。Oxrift 发起的面板同步与 Geo 数据下载走原有网络出口。

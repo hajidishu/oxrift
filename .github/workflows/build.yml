@@ -2,7 +2,7 @@ name: Build and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/platforms-*']
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
   workflow_dispatch:
@@ -31,6 +31,16 @@ jobs:
             target: aarch64-unknown-linux-gnu
             binary: oxrift
             asset: oxrift-linux-arm64
+          - platform: darwin-amd64
+            runner: macos-15-intel
+            target: x86_64-apple-darwin
+            binary: oxrift
+            asset: oxrift-darwin-amd64
+          - platform: darwin-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            binary: oxrift
+            asset: oxrift-darwin-arm64
           - platform: windows-amd64
             runner: windows-2022
             target: x86_64-pc-windows-msvc
@@ -65,6 +75,27 @@ jobs:
           printf 'schema_version: 2\n' > smoke.yaml
           "$binary" check --config smoke.yaml
           bash -n scripts/install.sh
+      - name: Verify macOS utun lifecycle
+        if: runner.os == 'macOS'
+        run: |
+          printf 'schema_version: 2\nconfig_files: {local: local.yaml}\ntun: {enabled: true, config: local, inbound: vpn}\n' > smoke.yaml
+          printf 'inbounds: {vpn: {protocol: tun, tun: {device: utun, addresses: ["172.30.255.1/30"]}}}\n' > local.yaml
+          sudo bash -eu -c '
+            "$1" run --config smoke.yaml >utun.log 2>&1 &
+            pid=$!
+            trap "kill -INT $pid 2>/dev/null || true" EXIT
+            for attempt in {1..20}; do
+              if /sbin/ifconfig | grep -q "inet 172.30.255.1 "; then
+                kill -INT "$pid"
+                wait "$pid"
+                trap - EXIT
+                exit 0
+              fi
+              sleep 1
+            done
+            cat utun.log
+            exit 1
+          ' _ "target/$TARGET/release/$BINARY"
       - name: Prepare release assets
         run: |
           mkdir -p dist
@@ -144,7 +175,8 @@ jobs:
         run: |
           mkdir -p dist
           RUSTUP_TOOLCHAIN="$RUST_VERSION" python scripts/collect_licenses.py "$RUST_VERSION" dist/licenses \
-            x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc
+            x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc \
+            x86_64-apple-darwin aarch64-apple-darwin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: licenses

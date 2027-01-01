@@ -32,7 +32,7 @@ impl PacketPort {
     }
 }
 pub(super) enum Device {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     Native(Arc<tun_rs::AsyncDevice>),
     Packets {
         input: Mutex<mpsc::Receiver<Vec<u8>>>,
@@ -59,7 +59,7 @@ impl Device {
     }
     pub(super) async fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::Native(device) => device.recv(buf).await,
             Self::Packets { input, .. } => {
                 let data = input
@@ -86,7 +86,7 @@ impl Device {
     }
     pub(super) async fn send(&self, data: &[u8]) -> io::Result<usize> {
         match self {
-            #[cfg(any(windows, target_os = "linux"))]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             Self::Native(device) => device.send(data).await,
             Self::Packets { output, .. } => {
                 match output.try_reserve() {

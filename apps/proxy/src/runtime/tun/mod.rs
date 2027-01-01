@@ -1,5 +1,9 @@
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
 #[cfg(windows)]
 mod windows;
 
@@ -127,11 +131,11 @@ impl Selected {
                     ))
                 });
             return Ok(Active {
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 _native_dns: None,
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 _system_dns: None,
-                #[cfg(any(windows, target_os = "linux"))]
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
                 routes: None,
                 service,
                 dns_addresses,
@@ -142,7 +146,7 @@ impl Selected {
             });
         }
 
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         {
             use anyhow::Context;
             let configure_dns = self.settings.dns_mode != proxy_config::TunDnsMode::Disabled;
@@ -166,7 +170,7 @@ impl Selected {
             }
             #[cfg(windows)]
             let device = platform::open(&self.settings, self.wintun_dll.as_deref());
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             let device = platform::open(&self.settings);
             let device = Arc::new(
                 device.with_context(|| format!("open TUN device {}", self.settings.device))?,
@@ -188,11 +192,7 @@ impl Selected {
                         .with_context(|| format!("set system routes for {}", self.settings.device))
                 })
                 .transpose()?;
-            log::info!(
-                "TUN inbound {} attached to {}",
-                self.name,
-                self.settings.device
-            );
+            log::info!("TUN inbound {} attached to {}", self.name, device.name()?);
             let native_dns = configure_dns
                 .then(|| {
                     platform::NativeDns::enable(Arc::clone(&device), &self.settings)
@@ -217,20 +217,20 @@ impl Selected {
                 stack,
             })
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
-        anyhow::bail!("TUN is supported on Windows and Linux")
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        anyhow::bail!("TUN is supported on Windows, Linux and macOS")
     }
 }
 
 pub(super) struct Active {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     _native_dns: Option<platform::NativeDns>,
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     _system_dns: Option<dns::system::Guard>,
     service: Option<Arc<dns::Service>>,
     dns_addresses: Vec<std::net::IpAddr>,
     // Remove system routes before closing the device.
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     routes: Option<platform::Routes>,
     device: Device,
     selection: Selected,
@@ -240,7 +240,7 @@ pub(super) struct Active {
 
 impl Active {
     fn refresh(&self) -> Result<()> {
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if let Some(routes) = &self.routes {
             routes.refresh()?;
         }
@@ -253,11 +253,17 @@ impl Active {
     }
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 fn builder(settings: &Tun) -> tun_rs::DeviceBuilder {
-    let mut builder = tun_rs::DeviceBuilder::new()
-        .name(&settings.device)
-        .mtu(settings.mtu);
+    let mut builder = tun_rs::DeviceBuilder::new().mtu(settings.mtu);
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.name(&settings.device);
+    }
+    #[cfg(target_os = "macos")]
+    if settings.device.starts_with("utun") && settings.device != "utun" {
+        builder = builder.name(&settings.device);
+    }
     for address in &settings.addresses {
         builder = match address.addr() {
             std::net::IpAddr::V4(ip) => builder.ipv4(ip, address.prefix_len(), None),
