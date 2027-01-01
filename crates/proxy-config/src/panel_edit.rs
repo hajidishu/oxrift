@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use yaml_serde::Value;
 
 use crate::{Config, RemoteConfig, SecretValue, XboardMode};
@@ -9,6 +9,7 @@ use crate::{Config, RemoteConfig, SecretValue, XboardMode};
 pub enum Panel {
     V2node,
     Xbnode,
+    XbnodeNode,
     Ppanel,
 }
 
@@ -49,6 +50,9 @@ pub fn add(
             (Panel::Xbnode, RemoteConfig::Xbnode(XboardMode::Machine(p))) => {
                 (&p.url, &p.token, std::slice::from_ref(&p.machine_id))
             }
+            (Panel::XbnodeNode, RemoteConfig::Xbnode(XboardMode::Node(p))) => {
+                (&p.url, &p.token, &p.node_ids)
+            }
             _ => continue,
         };
         if host.trim_end_matches('/') == url.trim_end_matches('/') {
@@ -76,6 +80,7 @@ pub fn add(
     let (interface, secret, target) = match kind {
         Panel::V2node => ("v2node", "token", format!("node_ids: {numbers:?}")),
         Panel::Xbnode => ("xbnode", "token", format!("machine_id: {}", numbers[0])),
+        Panel::XbnodeNode => ("xbnode", "token", format!("node_ids: {numbers:?}")),
         Panel::Ppanel => ("ppanel", "secret_key", format!("server_ids: {numbers:?}")),
     };
     let mut fields = vec![
@@ -84,10 +89,109 @@ pub fn add(
         format!("{secret}: {}", serde_json::to_string(key)?),
         target,
     ];
-    if matches!(kind, Panel::Xbnode) {
-        fields.push("mode: machine".to_owned());
+    match kind {
+        Panel::Xbnode => fields.push("mode: machine".to_owned()),
+        Panel::XbnodeNode => fields.push("mode: node".to_owned()),
+        _ => {}
     }
     insert(source, &name, &fields).map(Some)
+}
+
+fn validate_rewritten(source: &str) -> Result<()> {
+    crate::parse_main(source, std::path::Path::new("oxrift.yaml"))?;
+    Ok(())
+}
+
+// Local disable/enable for Xboard node mode. This command intentionally
+// rewrites the YAML document in canonical form; callers should back up the
+// configuration first.
+pub fn set_node_disabled(
+    source: &str,
+    binding: &str,
+    node_id: u64,
+    disabled: bool,
+) -> Result<String> {
+    ensure!(node_id > 0, "node ID must be positive");
+    ensure!(!binding.is_empty(), "binding name is empty");
+    let config: Config = yaml_serde::from_str(source.trim_start_matches('\u{feff}'))?;
+    let mode = config.remote_configs.get(binding).with_context(|| {
+        format!("unknown remote_configs binding {binding:?}")
+    })?;
+    let RemoteConfig::Xbnode(XboardMode::Node(panel)) = mode else {
+        bail!("binding {binding:?} is not an xbnode node-mode panel");
+    };
+    ensure!(
+        panel.node_ids.contains(&node_id),
+        "node ID {node_id} is not assigned to binding {binding:?}"
+    );
+    let mut root: Value = yaml_serde::from_str(source.trim_start_matches('\u{feff}'))?;
+    let map = root
+        .as_mapping_mut()
+        .context("configuration root must be a mapping")?;
+    let panels = map
+        .get_mut("remote_configs")
+        .and_then(Value::as_mapping_mut)
+        .context("missing remote_configs mapping")?;
+    let panel = panels
+        .get_mut(binding)
+        .and_then(Value::as_mapping_mut)
+        .with_context(|| format!("missing binding {binding:?}"))?;
+    let mut ids: Vec<u64> = match panel.get("disabled_node_ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Sequence(values)) => values
+            .iter()
+            .map(|value| {
+                value
+                    .as_u64()
+                    .context("invalid disabled_node_ids entry")
+            })
+            .collect::<Result<_>>()?,
+        Some(_) => bail!("invalid disabled_node_ids"),
+    };
+    ids.retain(|id| *id != node_id);
+    if disabled {
+        ids.push(node_id);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        panel.remove("disabled_node_ids");
+    } else {
+        let values = ids
+            .into_iter()
+            .map(|id| yaml_serde::to_value(id).map_err(anyhow::Error::from))
+            .collect::<Result<Vec<_>>>()?;
+        panel.insert(
+            Value::String("disabled_node_ids".into()),
+            Value::Sequence(values),
+        );
+    }
+    let text = yaml_serde::to_string(&root)?;
+    validate_rewritten(&text)?;
+    Ok(text)
+}
+
+pub fn remove_binding(source: &str, binding: &str) -> Result<String> {
+    ensure!(!binding.is_empty(), "binding name is empty");
+    let config: Config = yaml_serde::from_str(source.trim_start_matches('\u{feff}'))?;
+    ensure!(
+        config.remote_configs.contains_key(binding),
+        "unknown remote_configs binding {binding:?}"
+    );
+    let mut root: Value = yaml_serde::from_str(source.trim_start_matches('\u{feff}'))?;
+    let map = root
+        .as_mapping_mut()
+        .context("configuration root must be a mapping")?;
+    let panels = map
+        .get_mut("remote_configs")
+        .and_then(Value::as_mapping_mut)
+        .context("missing remote_configs mapping")?;
+    panels
+        .remove(binding)
+        .with_context(|| format!("missing binding {binding:?}"))?;
+    let text = yaml_serde::to_string(&root)?;
+    validate_rewritten(&text)?;
+    Ok(text)
 }
 
 // Keep all existing YAML bytes, including comments. Only accept an insertion

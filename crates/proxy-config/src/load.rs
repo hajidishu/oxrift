@@ -130,6 +130,31 @@ fn validate_main(config: Config, path: &Path) -> Result<Config> {
                 }
                 &panel.max_user_staleness
             }
+            RemoteConfig::Xbnode(XboardMode::Node(panel)) => {
+                let mut ids = HashSet::new();
+                ensure!(!panel.node_ids.is_empty(), "{field}.node_ids is empty");
+                for &id in &panel.node_ids {
+                    ensure!(
+                        id > 0 && ids.insert(id),
+                        "invalid or duplicate ID in {field}.node_ids"
+                    );
+                }
+                for key in panel.tls_certificates.keys() {
+                    ensure!(
+                        key.parse::<u64>()
+                            .is_ok_and(|id| ids.contains(&id) && id.to_string() == *key),
+                        "{field}.tls_certificates keys must be assigned node IDs"
+                    );
+                }
+                let mut disabled = HashSet::new();
+                for &id in &panel.disabled_node_ids {
+                    ensure!(
+                        id > 0 && ids.contains(&id) && disabled.insert(id),
+                        "invalid or duplicate ID in {field}.disabled_node_ids"
+                    );
+                }
+                &panel.max_user_staleness
+            }
         };
         if let Some(value) = max_user_staleness {
             parse_duration(value).with_context(|| format!("{field}.max_user_staleness"))?;

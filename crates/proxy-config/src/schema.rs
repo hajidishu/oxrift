@@ -117,9 +117,29 @@ pub struct XboardBinding {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XboardNodeBinding {
+    pub url: String,
+    pub token: SecretValue,
+    pub node_ids: Vec<u64>,
+    pub max_user_staleness: Option<String>,
+    #[serde(default, deserialize_with = "unique_map")]
+    pub tls_certificates: BTreeMap<String, PanelCertificateFiles>,
+    #[serde(default)]
+    pub disabled_node_ids: Vec<u64>,
+    #[serde(default)]
+    pub websocket: Option<bool>,
+    #[serde(default)]
+    pub metrics: Option<bool>,
+    #[serde(default)]
+    pub device_sync: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum XboardMode {
     Machine(XboardBinding),
+    Node(XboardNodeBinding),
 }
 
 #[derive(Clone, Debug, Deserialize)]
