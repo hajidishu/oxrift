@@ -113,6 +113,37 @@ pub(super) fn validate_node_fields(value: &Value) -> Result<()> {
     {
         bail!("Xboard kernel_log_level is not supported by Oxrift");
     }
+    if let Some(cert) = object.get("cert_config").and_then(Value::as_object) {
+        let mode = cert
+            .get("cert_mode")
+            .and_then(Value::as_str)
+            .or_else(|| cert.get("mode").and_then(Value::as_str))
+            .unwrap_or("none");
+        if matches!(mode, "http" | "dns") {
+            ensure!(
+                cert.get("http_port")
+                    .is_none_or(|port| port.is_null() || port.as_u64() == Some(0)),
+                "Xboard per-node cert_config.http_port is not supported; configure acme.http_01 globally"
+            );
+        }
+        if matches!(mode, "file" | "none") {
+            let nonempty = |value: Option<&Value>| {
+                value.is_some_and(|value| value.as_str().is_some_and(|text| !text.is_empty()))
+            };
+            ensure!(
+                !nonempty(cert.get("cert_file")) && !nonempty(cert.get("key_file")),
+                "Xboard cert_config file paths are not read for security; configure local tls_certificates instead"
+            );
+        }
+    }
+    if let Some(multiplex) = object.get("multiplex").and_then(Value::as_object) {
+        ensure!(
+            multiplex
+                .get("max_connections")
+                .is_none_or(Value::is_null),
+            "Xboard multiplex.max_connections is not supported"
+        );
+    }
     Ok(())
 }
 
@@ -127,12 +158,6 @@ pub(super) struct NodeResponse {
     host: Option<String>,
     server_name: Option<String>,
     cert_config: Option<Certificate>,
-    #[serde(default)]
-    plugin_opts: Value,
-    auto_tls: Option<bool>,
-    domain: Option<String>,
-    kernel_type: Option<String>,
-    kernel_log_level: Option<String>,
     multiplex: Option<Multiplex>,
     #[serde(default)]
     accept_proxy_protocol: bool,
@@ -158,9 +183,6 @@ struct Certificate {
     #[serde(default)]
     dns_env: Value,
     email: Option<String>,
-    http_port: Option<u16>,
-    cert_file: Option<String>,
-    key_file: Option<String>,
     cert_content: Option<String>,
     key_content: Option<String>,
 }
@@ -182,7 +204,6 @@ struct Multiplex {
     #[serde(default)]
     padding: bool,
     max_streams: Option<usize>,
-    max_connections: Option<usize>,
     brutal: Option<Brutal>,
 }
 
@@ -193,25 +214,11 @@ struct Brutal {
 }
 
 impl NodeResponse {
-    pub(super) async fn decode(mut self, local: Option<&PanelCertificateFiles>) -> Result<Node> {
-        ensure!(
-            self.auto_tls != Some(true),
-            "Xboard auto_tls is not supported; configure cert_config instead"
-        );
-        ensure!(
-            self.domain.as_deref().is_none_or(str::is_empty),
-            "Xboard deprecated domain field is not supported; configure cert_config instead"
-        );
-        ensure!(
-            self.kernel_type.as_deref().is_none_or(|value| value.trim().is_empty()),
-            "Xboard kernel_type is not supported by Oxrift"
-        );
-        ensure!(
-            self.kernel_log_level
-                .as_deref()
-                .is_none_or(|value| value.trim().is_empty()),
-            "Xboard kernel_log_level is not supported by Oxrift"
-        );
+    pub(super) async fn decode(
+        mut self,
+        local: Option<&PanelCertificateFiles>,
+        strict_node: bool,
+    ) -> Result<Node> {
         for (name, rules) in [
             ("routes", &self.routes),
             ("custom_routes", &self.custom_routes),
@@ -246,13 +253,6 @@ impl NodeResponse {
                 .as_deref()
                 .is_none_or(|name| matches!(name, "" | "none")),
             "Xboard Shadowsocks plugins are not supported"
-        );
-        ensure!(
-            self.plugin_opts.is_null()
-                || self.plugin_opts.as_str().is_some_and(str::is_empty)
-                || self.plugin_opts.as_array().is_some_and(Vec::is_empty)
-                || self.plugin_opts.as_object().is_some_and(|map| map.is_empty()),
-            "Xboard Shadowsocks plugin options are not supported"
         );
         match self.settings.protocol.as_str() {
             "hysteria" | "hysteria2" => {
@@ -338,11 +338,13 @@ impl NodeResponse {
             .map(Multiplex::decode)
             .transpose()?;
         let mut base = self.base_config;
-        if base.pull_interval == 0 {
-            base.pull_interval = 60;
-        }
-        if base.push_interval == 0 {
-            base.push_interval = 60;
+        if strict_node {
+            if base.pull_interval == 0 {
+                base.pull_interval = 60;
+            }
+            if base.push_interval == 0 {
+                base.push_interval = 60;
+            }
         }
         self.settings.decode(NodeOptions {
             base,
@@ -436,10 +438,6 @@ impl NodeResponse {
                 })
             }
             mode @ ("http" | "dns") => {
-                ensure!(
-                    config.http_port.is_none_or(|port| port == 0),
-                    "Xboard per-node cert_config.http_port is not supported; configure acme.http_01 globally"
-                );
                 let domain = [
                     config.domain.as_deref(),
                     self.server_name.as_deref(),
@@ -461,13 +459,6 @@ impl NodeResponse {
                 )
             }
             "file" | "none" => {
-                if config.cert_file.as_deref().is_some_and(|path| !path.is_empty())
-                    || config.key_file.as_deref().is_some_and(|path| !path.is_empty())
-                {
-                    bail!(
-                        "Xboard cert_config file paths are not read for security; configure local tls_certificates instead"
-                    );
-                }
                 bail!(
                     "Xboard TLS cert mode {} requires a local tls_certificates entry",
                     config.mode()
@@ -483,10 +474,6 @@ impl Multiplex {
         ensure!(
             !self.brutal.is_some_and(|settings| settings.enabled),
             "Xboard multiplex Brutal is not supported"
-        );
-        ensure!(
-            self.max_connections.is_none(),
-            "Xboard multiplex.max_connections is not supported"
         );
         let protocols = match self.protocol.as_deref() {
             None | Some("") => None,
@@ -515,7 +502,7 @@ mod tests {
         validate_node_fields(&value)?;
         let response: NodeResponse = serde_json::from_value(value)
             .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
-        response.decode(None).await
+        response.decode(None, true).await
     }
 
     async fn decode_error(value: Value) -> String {

@@ -584,7 +584,7 @@ impl Panel for Xboard {
                     let response: config::NodeResponse = serde_json::from_value(value)
                         .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
                     let certificate = self.certificates.get(&id.to_string());
-                    let mut node = response.decode(certificate).await?;
+                    let mut node = response.decode(certificate, self.auth.is_node()).await?;
                     let intervals = self.handshake_intervals();
                     if let Some(seconds) = intervals.pull {
                         node.pull_interval = Duration::from_secs(seconds);
