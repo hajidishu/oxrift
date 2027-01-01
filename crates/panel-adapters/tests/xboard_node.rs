@@ -44,7 +44,7 @@ enum WsStep {
 struct MockState {
     handshake: Value,
     configs: HashMap<u64, Value>,
-    users: HashMap<u64, Value>,
+    users_override: Option<Value>,
     alive: HashMap<u64, usize>,
     config_etag: String,
     users_etag: String,
@@ -60,7 +60,7 @@ impl Default for MockState {
         Self {
             handshake: json!({"websocket": {"enabled": false}}),
             configs: HashMap::new(),
-            users: HashMap::new(),
+            users_override: None,
             alive: HashMap::new(),
             config_etag: "etag-config-1".into(),
             users_etag: "etag-users-1".into(),
@@ -193,7 +193,11 @@ fn respond(state: &Arc<Mutex<MockState>>, request: &RequestRecord) -> (u16, Valu
             {
                 return (304, Value::Null, vec![("ETag".into(), format!("\"{}\"", state.users_etag))]);
             }
-            (200, users_fixture(), vec![("ETag".into(), format!("\"{}\"", state.users_etag))])
+            (
+                200,
+                state.users_override.clone().unwrap_or_else(users_fixture),
+                vec![("ETag".into(), format!("\"{}\"", state.users_etag))],
+            )
         }
         ("POST", "/api/v2/server/report") => (200, json!({"data": true}), vec![]),
         ("GET", "/api/v1/server/UniProxy/alivelist") => {
@@ -735,4 +739,40 @@ async fn node_mode_metrics_and_device_sync_can_be_disabled() {
         .unwrap();
     assert!(!xboard.wants_node_status());
     assert!(Panel::device_counts(&xboard, 12, Duration::from_secs(60)).is_none());
+}
+
+#[tokio::test]
+async fn node_mode_user_updates_drop_expired_or_banned_users() {
+    let (state, base) = start_with_node().await;
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let initial = match Panel::users(&xboard, 12, None).await.unwrap() {
+        Update::Changed { value, etag } => (value, etag),
+        Update::Unchanged => panic!("expected initial users"),
+    };
+    assert_eq!(initial.0.specs.len(), 2);
+    // Panel excludes expired/banned/over-quota users from the next snapshot
+    // and changes the ETag; the node-side replace then revokes them.
+    {
+        let mut locked = state.lock().unwrap();
+        locked.users_etag = "etag-users-2".into();
+        locked.users_override = Some(json!({"users": [
+            {"id": 8, "uuid": "11111111-2222-4333-8444-666666666666", "speed_limit": 0, "device_limit": 0}
+        ]}));
+    }
+    let updated = match Panel::users(&xboard, 12, initial.1.as_deref()).await.unwrap() {
+        Update::Changed { value, etag } => {
+            assert_eq!(etag.as_deref(), Some("\"etag-users-2\""));
+            value
+        }
+        Update::Unchanged => panic!("expected changed users"),
+    };
+    assert_eq!(updated.specs.len(), 1);
+    assert_eq!(updated.specs[0].uid, 8);
 }
