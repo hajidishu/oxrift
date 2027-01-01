@@ -71,34 +71,57 @@ backup_state() {
 
 restore_backup() {
     local source=$1
+    local staged_config= staged_binary= staged_manager= staged_unit=
+    local check_bin= check_cfg=
     [[ -d $source ]] || fail "找不到备份目录：$source"
     if [[ -f $source/oxrift.yaml ]]; then
         install -d -m 0700 "$config_dir"
-        local staged
-        staged=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-        cp -p "$source/oxrift.yaml" "$staged"
-        mv -f "$staged" "$config"
+        staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
+        cp -p "$source/oxrift.yaml" "$staged_config"
     fi
     if [[ -f $source/oxrift ]]; then
         install -d "${binary%/*}"
-        local staged_binary
         staged_binary=$(mktemp "${binary}.XXXXXXXX")
         install -m 0755 "$source/oxrift" "$staged_binary"
-        mv -f "$staged_binary" "$binary"
     fi
     if [[ -f $source/oxriftctl ]]; then
         install -d "${manager%/*}"
-        local staged_manager
         staged_manager=$(mktemp "${manager}.XXXXXXXX")
         install -m 0755 "$source/oxriftctl" "$staged_manager"
-        mv -f "$staged_manager" "$manager"
     fi
     if [[ -f $source/oxrift.service ]]; then
         install -d "${unit%/*}"
-        install -m 0644 "$source/oxrift.service" "$unit"
+        staged_unit=$(mktemp "${unit}.XXXXXXXX")
+        install -m 0644 "$source/oxrift.service" "$staged_unit"
     fi
-    if [[ -f $source/oxrift.yaml ]]; then
-        "$binary" check --config "$config" || fail '回滚后的配置校验失败。'
+    if [[ -n $staged_binary ]]; then
+        check_bin=$staged_binary
+    elif [[ -x $binary ]]; then
+        check_bin=$binary
+    fi
+    if [[ -n $staged_config ]]; then
+        check_cfg=$staged_config
+    elif [[ -f $config ]]; then
+        check_cfg=$config
+    fi
+    if [[ -n $check_cfg ]]; then
+        [[ -n $check_bin ]] || fail '回滚预校验失败：找不到可用于校验的二进制。'
+        if ! "$check_bin" check --config "$check_cfg"; then
+            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
+            fail '回滚预校验失败：备份中的配置无法通过内核检查，未覆盖线上文件。'
+        fi
+    fi
+    if [[ -n $staged_config ]]; then
+        mv -f "$staged_config" "$config"
+    fi
+    if [[ -n $staged_binary ]]; then
+        mv -f "$staged_binary" "$binary"
+    fi
+    if [[ -n $staged_manager ]]; then
+        mv -f "$staged_manager" "$manager"
+    fi
+    if [[ -n $staged_unit ]]; then
+        mv -f "$staged_unit" "$unit"
     fi
     if [[ -f $unit && ! -L $unit ]] && (( ! local_mode )); then
         systemctl daemon-reload

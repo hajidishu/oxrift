@@ -103,6 +103,20 @@ for platform in "${platforms[@]}"; do
     packaged+=("$archive")
 done
 cp "$root/scripts/install.sh" "$out_dir/install.sh"
+: > "$out_dir/SHA256SUMS"
+for platform in "${platforms[@]}"; do
+    case $platform in
+        linux-amd64) asset=oxrift-linux-amd64 ;;
+        linux-arm64) asset=oxrift-linux-arm64 ;;
+        macos-amd64) asset=oxrift-macos-amd64 ;;
+        macos-arm64) asset=oxrift-macos-arm64 ;;
+    esac
+    archive_rel="packages/oxrift-xboard-${version}-${platform}.tar.gz"
+    [[ -s $out_dir/$asset ]] || fail "missing packaged asset $out_dir/$asset"
+    [[ -s $out_dir/$archive_rel ]] || fail "missing packaged archive $out_dir/$archive_rel"
+    (cd "$out_dir" && sha256sum "$asset" "$archive_rel") >> "$out_dir/SHA256SUMS"
+done
+(cd "$out_dir" && sha256sum install.sh) >> "$out_dir/SHA256SUMS"
 {
     printf '{"version":"%s","tag":"v%s","assets":[' "$version" "$version"
     first=1

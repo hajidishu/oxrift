@@ -117,9 +117,13 @@ grep -q 'is_custom_version' "$work/success/scripts/install.sh" || fail 'custom i
 [[ -f "$work/success/docs/xboard-node.md" ]] || fail 'custom docs missing after merge'
 package_count=$(ls "$work/success/dist/packages"/oxrift-xboard-0.0.8-xb.1-*.tar.gz 2>/dev/null | wc -l | tr -d ' ')
 [[ $package_count -ge 1 ]] || fail 'no versioned -xb.1 package was created'
+[[ -s "$work/success/dist/SHA256SUMS" ]] || fail 'missing aggregate dist/SHA256SUMS'
+grep -q 'oxrift-xboard-0.0.8-xb.1-' "$work/success/dist/SHA256SUMS" || fail 'aggregate SHA256SUMS does not cover the release archive'
+grep -q 'install.sh' "$work/success/dist/SHA256SUMS" || fail 'aggregate SHA256SUMS does not cover install.sh'
+(cd "$work/success/dist" && sha256sum -c SHA256SUMS >/dev/null) || fail 'dist/SHA256SUMS verification failed'
 head_commit=$(git -C "$work/success" log -1 --pretty=%s)
 [[ $head_commit == "chore: merge upstream stable v0.0.8" ]] || fail "unexpected merge commit: $head_commit"
-log "success scenario PASSED (package count=$package_count)"
+log "success scenario PASSED (package count=$package_count, SHA256SUMS verified)"
 
 # 2. Conflict: merge conflict must abort, exit 10, list file, no package.
 log "conflict scenario: overlapping upstream schema change"
@@ -154,6 +158,7 @@ test_status=$?
 set -e
 [[ $test_status -eq 20 ]] || { cat "$work/test-fail.log" >&2; fail "expected test failure exit 20, got $test_status"; }
 grep -q '回归测试失败' "$work/test-fail.log" || fail 'missing test failure message'
+grep -q 'git reset --hard HEAD~1' "$work/test-fail.log" || fail 'missing merge rollback hint after test failure'
 [[ ! -e "$work/test-fail/dist/packages" ]] || fail 'test failure generated a package'
 log "test-failure scenario PASSED (exit 20, no package)"
 
@@ -171,6 +176,7 @@ build_status=$?
 set -e
 [[ $build_status -eq 21 ]] || { cat "$work/build-fail.log" >&2; fail "expected build failure exit 21, got $build_status"; }
 grep -q '构建失败' "$work/build-fail.log" || fail 'missing build failure message'
+grep -q 'git reset --hard HEAD~1' "$work/build-fail.log" || fail 'missing merge rollback hint after build failure'
 [[ ! -e "$work/build-fail/dist/packages" ]] || fail 'build failure generated a package'
 log "build-failure scenario PASSED (exit 21, no package)"
 

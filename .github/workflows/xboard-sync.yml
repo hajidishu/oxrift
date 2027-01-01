@@ -48,14 +48,19 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install "$RUST_VERSION" --profile minimal
       - name: Sync upstream stable release
+        env:
+          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          INPUT_REVISION: ${{ inputs.revision }}
         run: |
           git config user.name 'oxrift-xboard sync bot'
           git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
           args=(--merge-only --version-out version.env)
-          if [[ -n "${{ inputs.upstream_ref }}" ]]; then args+=(--upstream-ref "${{ inputs.upstream_ref }}"); fi
-          if [[ -n "${{ inputs.revision }}" ]]; then args+=(--revision "${{ inputs.revision }}"); fi
+          if [[ -n "$INPUT_UPSTREAM_REF" ]]; then args+=(--upstream-ref "$INPUT_UPSTREAM_REF"); fi
+          if [[ -n "$INPUT_REVISION" ]]; then args+=(--revision "$INPUT_REVISION"); fi
           bash scripts/sync-upstream.sh "${args[@]}"
           cat version.env >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp version.env dist/version.env
       - name: Regression tests
         run: cargo +"$RUST_VERSION" test --locked --workspace
       - name: Build Linux AMD64 custom release
@@ -83,14 +88,19 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install "$RUST_VERSION" --profile minimal
       - name: Sync upstream stable release
+        env:
+          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          INPUT_REVISION: ${{ inputs.revision }}
         run: |
           git config user.name 'oxrift-xboard sync bot'
           git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
           args=(--merge-only --version-out version.env)
-          if [[ -n "${{ inputs.upstream_ref }}" ]]; then args+=(--upstream-ref "${{ inputs.upstream_ref }}"); fi
-          if [[ -n "${{ inputs.revision }}" ]]; then args+=(--revision "${{ inputs.revision }}"); fi
+          if [[ -n "$INPUT_UPSTREAM_REF" ]]; then args+=(--upstream-ref "$INPUT_UPSTREAM_REF"); fi
+          if [[ -n "$INPUT_REVISION" ]]; then args+=(--revision "$INPUT_REVISION"); fi
           bash scripts/sync-upstream.sh "${args[@]}"
           cat version.env >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp version.env dist/version.env
       - name: Build Linux ARM64 custom release
         run: |
           bash scripts/build-release.sh --version "$CUSTOM_VERSION" --target aarch64-unknown-linux-gnu --out-dir dist
@@ -107,50 +117,75 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: linux-amd64
-          path: artifacts/linux-amd64
+          path: ${{ runner.temp }}/xboard-artifacts/linux-amd64
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: linux-arm64
-          path: artifacts/linux-arm64
-      - name: Package custom -xb.N release bundle
+          path: ${{ runner.temp }}/xboard-artifacts/linux-arm64
+      - name: Validate artifacts, merge upstream tree, and package custom -xb.N release
+        env:
+          ARTIFACT_ROOT: ${{ runner.temp }}/xboard-artifacts
         run: |
           set -euo pipefail
-          version_amd64=$(tr -d '\r\n' < artifacts/linux-amd64/VERSION)
-          version_arm64=$(tr -d '\r\n' < artifacts/linux-arm64/VERSION)
+          amd64="$ARTIFACT_ROOT/linux-amd64"
+          arm64="$ARTIFACT_ROOT/linux-arm64"
+          test -s "$amd64/VERSION" || { echo "Missing linux-amd64 VERSION" >&2; exit 1; }
+          test -s "$arm64/VERSION" || { echo "Missing linux-arm64 VERSION" >&2; exit 1; }
+          test -s "$amd64/version.env" || { echo "Missing linux-amd64 version.env (UPSTREAM_TAG)" >&2; exit 1; }
+          test -s "$arm64/version.env" || { echo "Missing linux-arm64 version.env (UPSTREAM_TAG)" >&2; exit 1; }
+          version_amd64=$(tr -d '\r\n' < "$amd64/VERSION")
+          version_arm64=$(tr -d '\r\n' < "$arm64/VERSION")
+          upstream_amd64=$(sed -n 's/^UPSTREAM_TAG=//p' "$amd64/version.env" | tr -d '\r\n')
+          upstream_arm64=$(sed -n 's/^UPSTREAM_TAG=//p' "$arm64/version.env" | tr -d '\r\n')
           if [[ "$version_amd64" != "$version_arm64" ]]; then
-            echo "Version mismatch between Linux AMD64 ($version_amd64) and ARM64 ($version_arm64)" >&2
+            echo "VERSION mismatch between Linux AMD64 ($version_amd64) and ARM64 ($version_arm64)" >&2
+            exit 1
+          fi
+          if [[ -z "$upstream_amd64" || "$upstream_amd64" != "$upstream_arm64" ]]; then
+            echo "UPSTREAM_TAG mismatch between Linux AMD64 ($upstream_amd64) and ARM64 ($upstream_arm64)" >&2
             exit 1
           fi
           if [[ ! "$version_amd64" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]; then
             echo "Refusing to package non-custom version: $version_amd64" >&2
             exit 1
           fi
-          mkdir -p bundle
-          cp artifacts/linux-amd64/oxrift-linux-amd64 bundle/
-          cp artifacts/linux-amd64/oxrift-linux-amd64.sha256 bundle/
-          cp artifacts/linux-amd64/oxrift-linux-amd64.version bundle/
-          cp artifacts/linux-amd64/oxrift-linux-amd64.platform bundle/
-          cp artifacts/linux-arm64/oxrift-linux-arm64 bundle/
-          cp artifacts/linux-arm64/oxrift-linux-arm64.sha256 bundle/
-          cp artifacts/linux-arm64/oxrift-linux-arm64.version bundle/
-          cp artifacts/linux-arm64/oxrift-linux-arm64.platform bundle/
+          if [[ ! "$upstream_amd64" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid UPSTREAM_TAG: $upstream_amd64" >&2
+            exit 1
+          fi
+          git config user.name 'oxrift-xboard sync bot'
+          git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
+          # Re-create the same upstream merge in the clean release-gate
+          # checkout so packaged scripts/docs come from the merged tree.
+          bash scripts/sync-upstream.sh --merge-only --upstream-ref "$upstream_amd64"
+          mkdir -p bundle release
+          for artifact in "$amd64" "$arm64"; do
+            cp "$artifact"/oxrift-linux-* bundle/
+          done
           printf '%s\n' "$version_amd64" > bundle/VERSION
           bash scripts/package-release.sh --version "$version_amd64" --input-dir bundle --out-dir release --require-linux
+          test -s release/SHA256SUMS
           {
             echo "## Oxrift Xboard custom release gate passed"
             echo ""
             echo "- Version: \`$version_amd64\`"
-            echo "- Tag: \`v$version_amd64\`"
+            echo "- Upstream tag: \`$upstream_amd64\`"
             echo "- Platforms: Linux AMD64, Linux ARM64"
             echo "- Artifacts: \`release/\` uploaded as workflow artifact"
             echo ""
             echo "No git push, release publication, or deployment was performed by this workflow."
             echo "A maintainer must review and publish the artifacts manually."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify release checksums
+        run: |
+          set -euo pipefail
+          test -s release/SHA256SUMS
+          (cd release && sha256sum -c SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: oxrift-xboard-custom-release

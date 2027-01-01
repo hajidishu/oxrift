@@ -21,21 +21,15 @@ package_release() {
     local version=$1
     local out=$work/release-build-$version
     rm -rf "$out"
-    log "building host dev binary for v$version"
+    log "building and packaging host dev binary for v$version via package-release.sh"
     bash scripts/build-release.sh --version "$version" --profile dev --out-dir "$out" >/dev/null
-    local platform asset
-    platform=$(tr -d '\r\n' < "$out/PLATFORM")
-    case $platform in
-        linux-amd64) asset=oxrift-linux-amd64 ;;
-        linux-arm64) asset=oxrift-linux-arm64 ;;
-        macos-amd64) asset=oxrift-macos-amd64 ;;
-        macos-arm64) asset=oxrift-macos-arm64 ;;
-        *) fail "unexpected host platform $platform" ;;
-    esac
+    bash scripts/package-release.sh --version "$version" --input-dir "$out" --out-dir "$out" >/dev/null
+    [[ -s $out/SHA256SUMS ]] || fail 'package-release did not produce aggregate SHA256SUMS'
+    (cd "$out" && sha256sum -c SHA256SUMS >/dev/null) || fail 'package-release aggregate SHA256SUMS verification failed'
     local dir="$release/releases/download/v$version"
     mkdir -p "$dir"
-    install -m 0755 "$out/$asset" "$dir/$asset"
-    (cd "$dir" && sha256sum "$asset" > SHA256SUMS)
+    cp -R "$out"/. "$dir"/
+    (cd "$dir" && sha256sum -c SHA256SUMS >/dev/null) || fail 'release directory SHA256SUMS verification failed'
     printf '%s\n' "$dir"
 }
 
@@ -128,6 +122,22 @@ grep -Fq "$secret" "$config" || fail 'rollback lost token config'
 if grep -Fq 'extra:' "$config"; then fail 'rollback did not restore config snapshot'; fi
 "$binary" check --config "$config" >/dev/null || fail 'rollback config check failed'
 log "rollback verified (v$v1 restored, config preserved/restored)"
+
+# 5b. Rollback pre-validation must reject a bad backup before overwriting files.
+log "testing rollback pre-validation rejects corrupt backup"
+live_config_hash=$(sha256sum "$config" | awk '{print $1}')
+live_version=$("$binary" --version)
+bad_backup="$root/etc/oxrift/backups/bad-rollback-config"
+mkdir -p "$bad_backup"
+sed 's/schema_version: 2/schema_version: 999/' "$config" > "$bad_backup/oxrift.yaml"
+cp -p "$binary" "$bad_backup/oxrift"
+if env "${common[@]}" "$manager" rollback bad-rollback-config >"$work/bad-rollback.log" 2>&1; then
+    fail 'corrupt backup rollback unexpectedly succeeded'
+fi
+grep -q '回滚预校验失败' "$work/bad-rollback.log" || fail 'missing rollback pre-validation error'
+[[ "$(sha256sum "$config" | awk '{print $1}')" == "$live_config_hash" ]] || fail 'corrupt rollback modified live config'
+[[ "$("$binary" --version)" == "$live_version" ]] || fail 'corrupt rollback replaced live binary'
+log "rollback pre-validation rejected corrupt backup without overwriting live files"
 
 # 6. Manager update action upgrades to the next custom version.
 log "testing manager update to v$v2"

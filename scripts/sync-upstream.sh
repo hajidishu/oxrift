@@ -101,6 +101,7 @@ if ! git rev-parse -q --verify "refs/tags/$upstream_ref^{commit}" >/dev/null; th
     fi
 fi
 merge_target=$(git rev-parse "refs/tags/$upstream_ref^{commit}")
+created_merge=0
 
 if git merge-base --is-ancestor "$merge_target" HEAD; then
     log "HEAD already contains upstream $upstream_ref"
@@ -124,6 +125,7 @@ else
         exit 11
     fi
     git commit -m "chore: merge upstream stable $upstream_ref" -m "Preserves Oxrift Xboard node-mode customizations."
+    created_merge=1
 fi
 
 base_version=$(awk '
@@ -171,11 +173,17 @@ fi
 log "running regression tests: $tests_cmd"
 if ! bash -c "$tests_cmd"; then
     printf '回归测试失败：已阻止生成定制版本 %s 与发布，请修复后重试。\n' "$custom_version" >&2
+    if (( created_merge )); then
+        printf '本次运行已创建上游合并提交；如需回退请在仓库运行：git reset --hard HEAD~1\n' >&2
+    fi
     exit 20
 fi
 log "building host release binary for $custom_version (profile $build_profile)"
 if ! bash scripts/build-release.sh --version "$custom_version" --profile "$build_profile" --out-dir "$out_dir"; then
     printf '构建失败：已阻止生成定制版本 %s 与发布，请修复后重试。\n' "$custom_version" >&2
+    if (( created_merge )); then
+        printf '本次运行已创建上游合并提交；如需回退请在仓库运行：git reset --hard HEAD~1\n' >&2
+    fi
     exit 21
 fi
 log "packaging custom release artifacts"
