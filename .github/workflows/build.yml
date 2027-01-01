@@ -31,6 +31,16 @@ jobs:
             target: aarch64-unknown-linux-gnu
             binary: oxrift
             asset: oxrift-linux-arm64
+          - platform: linux-amd64-musl
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            binary: oxrift
+            asset: oxrift-linux-amd64-musl
+          - platform: linux-arm64-musl
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            binary: oxrift
+            asset: oxrift-linux-arm64-musl
           - platform: darwin-amd64
             runner: macos-15-intel
             target: x86_64-apple-darwin
@@ -61,7 +71,22 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+      - name: Compile static Linux binary
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e TARGET "rust:${RUST_VERSION}-alpine" sh -ec '
+            apk add --no-cache build-base clang clang-dev cmake linux-headers perl
+            cargo build --locked --release -p oxrift --target "$TARGET"
+          '
+          binary="target/$TARGET/release/$BINARY"
+          readelf -l "$binary" > program-headers
+          readelf -d "$binary" > dynamic-section
+          if grep -q INTERP program-headers || grep -q NEEDED dynamic-section; then
+            echo "Expected a standalone static binary" >&2
+            exit 1
+          fi
       - name: Compile
+        if: "!endsWith(matrix.target, '-musl')"
         run: cargo +"$RUST_VERSION" build --locked --release --package oxrift --target "$TARGET"
       - name: Verify binary
         run: |
@@ -101,7 +126,7 @@ jobs:
           mkdir -p dist
           cp "target/$TARGET/release/$BINARY" "dist/$ASSET"
       - name: Verify systemd installer
-        if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        if: endsWith(matrix.target, '-linux-gnu') && github.event_name != 'pull_request'
         run: |
           version=$("target/$TARGET/release/$BINARY" --version)
           tag="v${version#oxrift }"
@@ -176,6 +201,7 @@ jobs:
           mkdir -p dist
           RUSTUP_TOOLCHAIN="$RUST_VERSION" python scripts/collect_licenses.py "$RUST_VERSION" dist/licenses \
             x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc \
+            x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
             x86_64-apple-darwin aarch64-apple-darwin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

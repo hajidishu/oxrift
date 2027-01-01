@@ -199,6 +199,14 @@ fi
 release_url="$repository/releases/download/$version"
 
 curl -fsSL --retry 3 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
+# Older releases only contain GNU binaries. Prefer static builds on older or non-glibc hosts.
+glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+if ! [[ $glibc =~ ^glibc[[:space:]]+([0-9]+)\.([0-9]+) ]] ||
+    (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 35) )); then
+    if awk -v file="$asset-musl" '$2 == file { found=1 } END { exit !found }' "$work_dir/SHA256SUMS"; then
+        asset+=-musl
+    fi
+fi
 expected=$(awk -v asset="$asset" '$2 == asset { print $1 }' "$work_dir/SHA256SUMS")
 if [[ -z $expected && $version == v0.0.1 ]]; then
     command -v tar >/dev/null || fail '安装旧版压缩包需要 tar。'
