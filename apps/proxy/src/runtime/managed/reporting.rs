@@ -3,10 +3,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +13,7 @@ use tokio::{sync::watch, task::spawn_blocking, time::sleep};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Binding, system_status::Sampler};
+use super::{Binding, ListenerHealth, system_status::Sampler};
 
 const READY_SUFFIX: &str = ".ready.json";
 const UNCONFIRMED_SUFFIX: &str = ".unconfirmed.json";
@@ -30,7 +26,7 @@ pub(super) async fn run(
     users: std::sync::Arc<Users>,
     mut schedule: watch::Receiver<Option<(Duration, u64)>>,
     stop: CancellationToken,
-    listener_healthy: Arc<AtomicBool>,
+    listener_health: ListenerHealth,
 ) {
     let mut journal = None;
     let started = std::time::Instant::now();
@@ -52,7 +48,7 @@ pub(super) async fn run(
         if let Err(error) = report(&binding, &users, &mut journal, threshold).await {
             log::warn!("{}: traffic report: {error:#}", binding.name);
         }
-        let healthy = listener_healthy.load(Ordering::Acquire);
+        let healthy = listener_health.is_healthy();
         let online: BTreeMap<u64, Vec<std::net::IpAddr>> = if healthy {
             users.online().into_iter().collect()
         } else {
@@ -375,7 +371,73 @@ pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::node_metrics;
+    use std::{
+        collections::BTreeMap,
+        net::{IpAddr, Ipv4Addr},
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use panel_adapters::{Node, NodeMetrics, NodeStatus, Panel, PanelFuture, TrafficError, Update, UserList};
+    use proxy_core::users::{UserSpec, Users};
+    use tokio::sync::watch;
+    use tokio_util::sync::CancellationToken;
+    use uuid::Uuid;
+
+    use super::{super::{Binding, ListenerHealth, RunningHealth}, node_metrics, run};
+
+    #[derive(Default)]
+    struct RecordingPanel {
+        online: Mutex<Vec<BTreeMap<u64, Vec<IpAddr>>>>,
+        metrics: Mutex<Vec<NodeMetrics>>,
+    }
+
+    impl Panel for RecordingPanel {
+        fn node<'a>(&'a self, _id: u64, _etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
+            Box::pin(async { Ok(Update::Unchanged) })
+        }
+
+        fn users<'a>(&'a self, _id: u64, _etag: Option<&'a str>) -> PanelFuture<'a, Update<UserList>> {
+            Box::pin(async { Ok(Update::Unchanged) })
+        }
+
+        fn traffic<'a>(
+            &'a self,
+            _id: u64,
+            _traffic: &'a BTreeMap<u64, [u64; 2]>,
+        ) -> PanelFuture<'a, (), TrafficError> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn online<'a>(
+            &'a self,
+            _id: u64,
+            online: &'a BTreeMap<u64, Vec<IpAddr>>,
+        ) -> PanelFuture<'a, ()> {
+            let snapshot = online.clone();
+            Box::pin(async move {
+                self.online.lock().unwrap().push(snapshot);
+                Ok(())
+            })
+        }
+
+        fn wants_node_status(&self) -> bool {
+            true
+        }
+
+        fn node_status<'a>(
+            &'a self,
+            _id: u64,
+            _status: Option<&'a NodeStatus>,
+            metrics: &'a NodeMetrics,
+        ) -> PanelFuture<'a, ()> {
+            let snapshot = metrics.clone();
+            Box::pin(async move {
+                self.metrics.lock().unwrap().push(snapshot);
+                Ok(())
+            })
+        }
+    }
 
     #[test]
     fn node_metrics_distinguishes_active_and_total_users() {
@@ -388,5 +450,106 @@ mod tests {
         assert!(metrics.kernel_status);
         let unhealthy = node_metrics(0, 5, 0, 9, false, 43);
         assert!(!unhealthy.kernel_status);
+    }
+
+    #[tokio::test]
+    async fn listener_task_exit_or_panic_marks_unhealthy_and_clears_online() {
+        let dir = tempfile::tempdir().unwrap();
+        let panel = Arc::new(RecordingPanel::default());
+        let binding = Binding {
+            name: "test/node/12".into(),
+            config: dir.path().join("oxrift.yaml"),
+            geo_cache: dir.path().join("geo"),
+            proxy: None,
+            traffic_cache: dir.path().join("traffic"),
+            certificate_dir: dir.path().join("certs"),
+            acme_scope: dir.path().join("acme"),
+            adapter: panel.clone(),
+            id: 12,
+            max_staleness: Duration::from_secs(60),
+            admission: None,
+            shared_devices: None,
+            applied: None,
+        };
+        let users = Arc::new(Users::managed(false));
+        let uuid = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
+        users
+            .replace(vec![UserSpec {
+                uid: 7,
+                uuid,
+                flow: None,
+                speed_limit: 0,
+                device_limit: 0,
+            }])
+            .unwrap();
+        let session = users
+            .connect(uuid, IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)))
+            .unwrap();
+
+        let listener_health = ListenerHealth::default();
+        let running_health = RunningHealth::new();
+        let (_flag, guard) = running_health.register();
+        let crash = CancellationToken::new();
+        let crash_trigger = crash.clone();
+        let listener_task = tokio::spawn(async move {
+            let _guard = guard;
+            crash_trigger.cancelled().await;
+            panic!("simulated listener crash");
+        });
+        listener_health.set(Some(running_health));
+
+        let (_tx, rx) = watch::channel(Some((Duration::from_millis(40), 0u64)));
+        let stop = CancellationToken::new();
+        let reporter = tokio::spawn(run(
+            binding,
+            users.clone(),
+            rx,
+            stop.clone(),
+            listener_health.clone(),
+        ));
+
+        // While the listener task is alive, reporting emits kernel_status=true and online user 7.
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let metrics = panel.metrics.lock().unwrap();
+                let online = panel.online.lock().unwrap();
+                if metrics.last().is_some_and(|m| m.kernel_status && m.active_users == 1 && m.active_connections == 1)
+                    && online.last().is_some_and(|map| map.contains_key(&7))
+                {
+                    break;
+                }
+                drop(metrics);
+                drop(online);
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("healthy report before listener crash");
+
+        // Trigger the listener task panic; health must immediately flip false even without a sync.
+        crash.cancel();
+        assert!(listener_task.await.is_err());
+        assert!(!listener_health.is_healthy());
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let metrics = panel.metrics.lock().unwrap();
+                let online = panel.online.lock().unwrap();
+                if metrics.last().is_some_and(|m| !m.kernel_status && m.active_users == 0 && m.active_connections == 0)
+                    && online.last().is_some_and(BTreeMap::is_empty)
+                {
+                    break;
+                }
+                drop(metrics);
+                drop(online);
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .expect("unhealthy report and online clear after listener crash");
+
+        stop.cancel();
+        let _ = reporter.await;
+        drop(session);
     }
 }

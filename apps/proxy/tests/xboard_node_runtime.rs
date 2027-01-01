@@ -28,11 +28,28 @@ struct MockState {
     alivelist_alive: Option<Value>,
     config_etag: String,
     users_etag: String,
+    config_502_remaining: usize,
+    machine_nodes: Option<Vec<u64>>,
     records: Vec<Recorded>,
     handshakes: usize,
 }
 
 impl MockState {
+    fn new(ports: HashMap<u64, u16>, config_etag: &str, users_etag: &str) -> Self {
+        Self {
+            ports,
+            configs: HashMap::new(),
+            users: None,
+            alivelist_status: 200,
+            alivelist_alive: None,
+            config_etag: config_etag.into(),
+            users_etag: users_etag.into(),
+            config_502_remaining: 0,
+            machine_nodes: None,
+            records: Vec::new(),
+            handshakes: 0,
+        }
+    }
     fn node_id(&self, request: &Recorded) -> u64 {
         if let Some(value) = request
             .query
@@ -90,8 +107,29 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> anyhow::
             ("POST", "/api/v2/server/handshake") => {
                 (200, json!({"websocket": {"enabled": false}}), vec![])
             }
+            ("POST", "/api/v2/server/machine/nodes") => {
+                let nodes: Vec<Value> = state
+                    .machine_nodes
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|id| json!({"id": id}))
+                    .collect();
+                (
+                    200,
+                    json!({
+                        "nodes": nodes,
+                        "base_config": {"pull_interval": 1, "push_interval": 1}
+                    }),
+                    vec![],
+                )
+            }
+            ("POST", "/api/v2/server/machine/status") => (200, json!({"data": true}), vec![]),
             ("GET", "/api/v2/server/config") => {
-                if request
+                if state.config_502_remaining > 0 {
+                    state.config_502_remaining -= 1;
+                    (502, json!({"message": "bad gateway"}), vec![])
+                } else if request
                     .headers
                     .get("if-none-match")
                     .is_some_and(|etag| etag.contains(&state.config_etag))
@@ -116,7 +154,7 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> anyhow::
                     )
                 }
             }
-            ("GET", "/api/v2/server/user") => {
+            ("GET", "/api/v2/server/user" | "/api/v1/server/UniProxy/user") => {
                 if request
                     .headers
                     .get("if-none-match")
@@ -139,7 +177,12 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> anyhow::
                     )
                 }
             }
-            ("POST", "/api/v2/server/report") => (200, json!({"data": true}), vec![]),
+            (
+                "POST",
+                "/api/v2/server/report"
+                    | "/api/v1/server/UniProxy/alive"
+                    | "/api/v1/server/UniProxy/push",
+            ) => (200, json!({"data": true}), vec![]),
             ("GET", "/api/v1/server/UniProxy/alivelist") => {
                 if state.alivelist_status != 200 {
                     (state.alivelist_status, json!({"message": "alivelist failed"}), vec![])
@@ -331,17 +374,11 @@ async fn start_runtime(yaml: &str) -> (oxrift::runtime::Instance, tempfile::Temp
 async fn runtime_node_mode_polls_falls_back_and_filters_disabled_nodes() {
     let port12 = free_port();
     let port13 = free_port();
-    let state = Arc::new(Mutex::new(MockState {
-        ports: HashMap::from([(12, port12), (13, port13)]),
-        configs: HashMap::new(),
-        users: None,
-        alivelist_status: 200,
-        alivelist_alive: None,
-        config_etag: "config-runtime-1".into(),
-        users_etag: "users-runtime-1".into(),
-        records: Vec::new(),
-        handshakes: 0,
-    }));
+    let state = Arc::new(Mutex::new(MockState::new(
+        HashMap::from([(12, port12), (13, port13)]),
+        "config-runtime-1",
+        "users-runtime-1",
+    )));
     let base = start_mock(state.clone()).await;
     let yaml = format!(
         "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13]\n    disabled_node_ids: [13]\n    websocket: true\n    metrics: true\n    device_sync: true\n"
@@ -393,17 +430,11 @@ async fn runtime_node_mode_polls_falls_back_and_filters_disabled_nodes() {
 async fn runtime_node_mode_runs_multiple_nodes_independently() {
     let port12 = free_port();
     let port13 = free_port();
-    let state = Arc::new(Mutex::new(MockState {
-        ports: HashMap::from([(12, port12), (13, port13)]),
-        configs: HashMap::new(),
-        users: None,
-        alivelist_status: 200,
-        alivelist_alive: None,
-        config_etag: "config-runtime-2".into(),
-        users_etag: "users-runtime-2".into(),
-        records: Vec::new(),
-        handshakes: 0,
-    }));
+    let state = Arc::new(Mutex::new(MockState::new(
+        HashMap::from([(12, port12), (13, port13)]),
+        "config-runtime-2",
+        "users-runtime-2",
+    )));
     let base = start_mock(state.clone()).await;
     let yaml = format!(
         "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13]\n    websocket: true\n    metrics: true\n    device_sync: true\n"
@@ -513,22 +544,18 @@ async fn runtime_node_mode_applies_vless_shadowsocks_hysteria2_and_anytls_config
             "base_config": {"pull_interval": 1, "push_interval": 1}
         }),
     );
-    let state = Arc::new(Mutex::new(MockState {
-        ports: HashMap::from([
+    let mut mock = MockState::new(
+        HashMap::from([
             (12, vless_port),
             (13, ss_port),
             (14, hy2_port),
             (15, anytls_port),
         ]),
-        configs,
-        users: None,
-        alivelist_status: 200,
-        alivelist_alive: None,
-        config_etag: "config-runtime-protocols".into(),
-        users_etag: "users-runtime-protocols".into(),
-        records: Vec::new(),
-        handshakes: 0,
-    }));
+        "config-runtime-protocols",
+        "users-runtime-protocols",
+    );
+    mock.configs = configs;
+    let state = Arc::new(Mutex::new(mock));
     let base = start_mock(state.clone()).await;
     let yaml = format!(
         "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13, 14, 15]\n    websocket: false\n    metrics: false\n    device_sync: false\n"
@@ -589,7 +616,16 @@ async fn start_echo() -> u16 {
 // Establish a real VLESS TCP session through Oxrift's listener without sending
 // application payload (so traffic counters stay zero while the session exists).
 async fn establish_vless(proxy_port: u16, uuid: Uuid, target_port: u16) -> TcpStream {
-    let mut stream = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
+    establish_vless_on("127.0.0.1", proxy_port, uuid, target_port).await
+}
+
+async fn establish_vless_on(
+    host: &str,
+    proxy_port: u16,
+    uuid: Uuid,
+    target_port: u16,
+) -> TcpStream {
+    let mut stream = TcpStream::connect((host, proxy_port)).await.unwrap();
     let mut request = Vec::new();
     request.push(0); // VLESS version
     request.extend_from_slice(uuid.as_bytes());
@@ -689,23 +725,20 @@ async fn runtime_unlimited_users_real_connections_report_exact_counts() {
     let _ = proxy_core::security::init_crypto();
     let echo_port = start_echo().await;
     let vless_port = free_port();
-    let state = Arc::new(Mutex::new(MockState {
-        ports: HashMap::from([(12, vless_port)]),
-        configs: HashMap::new(),
-        users: Some(json!({"users": [
-            {"id": 7, "uuid": UID7_UUID, "speed_limit": 0, "device_limit": null},
-            {"id": 8, "uuid": UID8_UUID, "speed_limit": 0},
-            {"id": 9, "uuid": UID9_UUID, "speed_limit": 0, "device_limit": 1}
-        ]})),
-        // Any limited user triggers the alivelist path; 500 must not block
-        // unlimited users from connecting or being counted.
-        alivelist_status: 500,
-        alivelist_alive: None,
-        config_etag: "config-unlimited-1".into(),
-        users_etag: "users-unlimited-1".into(),
-        records: Vec::new(),
-        handshakes: 0,
-    }));
+    let mut mock = MockState::new(
+        HashMap::from([(12, vless_port)]),
+        "config-unlimited-1",
+        "users-unlimited-1",
+    );
+    mock.users = Some(json!({"users": [
+        {"id": 7, "uuid": UID7_UUID, "speed_limit": 0, "device_limit": null},
+        {"id": 8, "uuid": UID8_UUID, "speed_limit": 0},
+        {"id": 9, "uuid": UID9_UUID, "speed_limit": 0, "device_limit": 1}
+    ]}));
+    // Any limited user triggers the alivelist path; 500 must not block
+    // unlimited users from connecting or being counted.
+    mock.alivelist_status = 500;
+    let state = Arc::new(Mutex::new(mock));
     let base = start_mock(state.clone()).await;
     let yaml = format!(
         "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: true\n    metrics: true\n    device_sync: true\n"
@@ -820,21 +853,15 @@ async fn runtime_unlimited_users_real_connections_report_exact_counts() {
 }
 
 #[tokio::test]
-async fn runtime_listener_failure_reports_unhealthy_and_clears_online() {
+async fn runtime_apply_failure_with_live_listener_keeps_online_and_healthy() {
     let _ = proxy_core::security::init_crypto();
     let echo_port = start_echo().await;
     let vless_port = free_port();
-    let state = Arc::new(Mutex::new(MockState {
-        ports: HashMap::from([(12, vless_port)]),
-        configs: HashMap::new(),
-        users: None,
-        alivelist_status: 200,
-        alivelist_alive: None,
-        config_etag: "config-health-1".into(),
-        users_etag: "users-health-1".into(),
-        records: Vec::new(),
-        handshakes: 0,
-    }));
+    let state = Arc::new(Mutex::new(MockState::new(
+        HashMap::from([(12, vless_port)]),
+        "config-health-1",
+        "users-health-1",
+    )));
     let base = start_mock(state.clone()).await;
     let yaml = format!(
         "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
@@ -842,17 +869,21 @@ async fn runtime_listener_failure_reports_unhealthy_and_clears_online() {
     let (instance, _dir) = start_runtime(&yaml).await;
     wait_tcp(vless_port).await;
     wait_metrics(&state, 12, |metrics| metrics.get("kernel_status") == Some(&json!(true))).await;
-    let connection = establish_vless(vless_port, Uuid::parse_str(UID7_UUID).unwrap(), echo_port).await;
+    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
+    let connection = establish_vless(vless_port, uuid7, echo_port).await;
     wait_metrics(&state, 12, |metrics| metrics.get("active_connections") == Some(&json!(1))).await;
     wait_online(&state, 12, |report| {
         report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
+            && report.get("online") == Some(&json!({"7": 1}))
     })
     .await;
 
-    // Force a valid-config apply failure by moving the node to an occupied port.
+    // Force a config apply failure by moving the node to an occupied port.
+    // The previous listener remains alive and serving, so health and online
+    // reporting must stay accurate without sending an empty clear.
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let occupied_port = occupied.local_addr().unwrap().port();
-    {
+    let configs_before_fail = {
         let mut locked = state.lock().unwrap();
         locked.configs.insert(
             12,
@@ -868,43 +899,289 @@ async fn runtime_listener_failure_reports_unhealthy_and_clears_online() {
             }),
         );
         locked.config_etag = "config-health-failed".into();
-    }
-    wait_metrics(&state, 12, |metrics| metrics.get("kernel_status") == Some(&json!(false))).await;
-    wait_online(&state, 12, |report| {
-        report.get("alive") == Some(&json!({"7": []}))
-            && report.get("online") == Some(&json!({"7": 0}))
+        locked.count("/api/v2/server/config", Some(12))
+    };
+    let reports_before_fail = reports_for_node(&state.lock().unwrap(), 12).len();
+    wait_until(|| {
+        let locked = state.lock().unwrap();
+        locked.count("/api/v2/server/config", Some(12)) >= configs_before_fail + 2
+            && reports_for_node(&locked, 12).len() >= reports_before_fail + 4
+    })
+    .await;
+
+    // Old listener is still alive and accepts a second VLESS connection.
+    let connection2 = establish_vless(vless_port, uuid7, echo_port).await;
+    wait_metrics(&state, 12, |metrics| {
+        metrics.get("kernel_status") == Some(&json!(true))
+            && metrics.get("active_users") == Some(&json!(1))
+            && metrics.get("active_connections") == Some(&json!(2))
     })
     .await;
     let after_failure = {
         let locked = state.lock().unwrap();
-        let reports = reports_for_node(&locked, 12);
-        let false_index = reports
-            .iter()
-            .rposition(|body| {
-                body.pointer("/metrics/kernel_status").and_then(Value::as_bool) == Some(false)
-            })
-            .expect("unhealthy metrics report");
-        reports[false_index..].to_vec()
+        reports_for_node(&locked, 12)[reports_before_fail..].to_vec()
     };
+    assert!(
+        after_failure.iter().any(|r| r.get("metrics").is_some()),
+        "expected metrics reports after apply failure"
+    );
+    assert!(
+        after_failure.iter().any(|r| r.get("alive").is_some()),
+        "expected online reports after apply failure"
+    );
     for report in &after_failure {
         if let Some(metrics) = report.get("metrics") {
             assert_eq!(
                 metrics.get("kernel_status"),
-                Some(&json!(false)),
-                "listener unhealthy must not report kernel_status true: {metrics:?}"
+                Some(&json!(true)),
+                "live old listener must keep kernel_status=true: {metrics:?}"
+            );
+            assert!(
+                metrics
+                    .get("active_users")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    >= 1,
+                "live old listener must keep active_users >= 1: {metrics:?}"
             );
         }
-        if let Some(alive) = report.get("alive").and_then(Value::as_object) {
-            for ips in alive.values() {
-                assert!(
-                    ips.as_array().is_none_or(Vec::is_empty),
-                    "listener unhealthy must not report online IPs: {report:?}"
-                );
-            }
+        if let Some(alive) = report.get("alive") {
+            assert_eq!(
+                alive,
+                &json!({"7": ["127.0.0.1"]}),
+                "live old listener must not clear online user: {report:?}"
+            );
         }
     }
+    drop(connection2);
     drop(connection);
     drop(occupied);
+    instance.stop().await.expect("stop runtime");
+}
+
+#[tokio::test]
+async fn runtime_node_mode_config_502_then_304_keeps_online_and_healthy() {
+    let _ = proxy_core::security::init_crypto();
+    let echo_port = start_echo().await;
+    let vless_port = free_port();
+    let state = Arc::new(Mutex::new(MockState::new(
+        HashMap::from([(12, vless_port)]),
+        "config-502-node",
+        "users-502-node",
+    )));
+    let base = start_mock(state.clone()).await;
+    let yaml = format!(
+        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
+    );
+    let (instance, _dir) = start_runtime(&yaml).await;
+    wait_tcp(vless_port).await;
+    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
+    let c1 = establish_vless(vless_port, uuid7, echo_port).await;
+    wait_metrics(&state, 12, |metrics| {
+        metrics.get("kernel_status") == Some(&json!(true))
+            && metrics.get("active_users") == Some(&json!(1))
+            && metrics.get("active_connections") == Some(&json!(1))
+    })
+    .await;
+    wait_online(&state, 12, |report| {
+        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
+            && report.get("online") == Some(&json!({"7": 1}))
+    })
+    .await;
+
+    // Inject a single 502 on /config, followed by repeated 304 responses.
+    let (configs_before, reports_before) = {
+        let mut locked = state.lock().unwrap();
+        locked.config_502_remaining = 1;
+        (
+            locked.count("/api/v2/server/config", Some(12)),
+            reports_for_node(&locked, 12).len(),
+        )
+    };
+    wait_until(|| {
+        let locked = state.lock().unwrap();
+        locked.config_502_remaining == 0
+            && locked.count("/api/v2/server/config", Some(12)) >= configs_before + 3
+            && reports_for_node(&locked, 12).len() >= reports_before + 4
+    })
+    .await;
+
+    let c2 = establish_vless(vless_port, uuid7, echo_port).await;
+    wait_metrics(&state, 12, |metrics| {
+        metrics.get("kernel_status") == Some(&json!(true))
+            && metrics.get("active_users") == Some(&json!(1))
+            && metrics.get("active_connections") == Some(&json!(2))
+    })
+    .await;
+
+    let after = {
+        let locked = state.lock().unwrap();
+        reports_for_node(&locked, 12)[reports_before..].to_vec()
+    };
+    assert!(after.iter().any(|r| r.get("metrics").is_some()));
+    assert!(after.iter().any(|r| r.get("alive").is_some()));
+    for report in &after {
+        if let Some(metrics) = report.get("metrics") {
+            assert_eq!(
+                metrics.get("kernel_status"),
+                Some(&json!(true)),
+                "/config 502 -> 304 must never flip kernel_status false: {metrics:?}"
+            );
+            assert_eq!(
+                metrics.get("active_users"),
+                Some(&json!(1)),
+                "/config 502 -> 304 must keep active_users=1: {metrics:?}"
+            );
+            assert!(
+                metrics
+                    .get("active_connections")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    >= 1,
+                "/config 502 -> 304 must keep active_connections >= 1: {metrics:?}"
+            );
+        }
+        if let Some(alive) = report.get("alive") {
+            assert_eq!(
+                alive,
+                &json!({"7": ["127.0.0.1"]}),
+                "/config 502 -> 304 must never emit empty clear: {report:?}"
+            );
+        }
+        if let Some(online) = report.get("online") {
+            assert_eq!(online, &json!({"7": 1}));
+        }
+    }
+    drop(c2);
+    drop(c1);
+    instance.stop().await.expect("stop runtime");
+}
+
+#[tokio::test]
+async fn runtime_machine_mode_config_502_then_304_keeps_online() {
+    let _ = proxy_core::security::init_crypto();
+    let echo_port = start_echo().await;
+    let vless_port = free_port();
+    let mut mock = MockState::new(
+        HashMap::from([(12, vless_port)]),
+        "config-502-machine",
+        "users-502-machine",
+    );
+    mock.machine_nodes = Some(vec![12]);
+    let state = Arc::new(Mutex::new(mock));
+    let base = start_mock(state.clone()).await;
+    let yaml = format!(
+        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: machine\n    url: {base}\n    machine_id: 7\n    token: \"machine-secret-token\"\n"
+    );
+    let (instance, _dir) = start_runtime(&yaml).await;
+    wait_tcp(vless_port).await;
+    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
+    let c1 = establish_vless(vless_port, uuid7, echo_port).await;
+    wait_online(&state, 12, |report| {
+        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
+            && report.get("online") == Some(&json!({"7": 1}))
+    })
+    .await;
+
+    let (configs_before, reports_before) = {
+        let mut locked = state.lock().unwrap();
+        locked.config_502_remaining = 1;
+        (
+            locked.count("/api/v2/server/config", Some(12)),
+            reports_for_node(&locked, 12).len(),
+        )
+    };
+    wait_until(|| {
+        let locked = state.lock().unwrap();
+        locked.config_502_remaining == 0
+            && locked.count("/api/v2/server/config", Some(12)) >= configs_before + 3
+            && reports_for_node(&locked, 12).len() >= reports_before + 2
+    })
+    .await;
+    let after = {
+        let locked = state.lock().unwrap();
+        reports_for_node(&locked, 12)[reports_before..].to_vec()
+    };
+    assert!(
+        after.iter().any(|r| r.get("alive").is_some()),
+        "expected machine-mode online reports after 502 -> 304"
+    );
+    for report in &after {
+        if let Some(alive) = report.get("alive") {
+            assert_eq!(
+                alive,
+                &json!({"7": ["127.0.0.1"]}),
+                "machine mode /config 502 -> 304 must not zero alive: {report:?}"
+            );
+        }
+    }
+    drop(c1);
+    instance.stop().await.expect("stop runtime");
+}
+
+#[tokio::test]
+async fn runtime_v2node_config_502_then_304_keeps_online() {
+    let _ = proxy_core::security::init_crypto();
+    let echo_port = start_echo().await;
+    let vless_port = free_port();
+    let state = Arc::new(Mutex::new(MockState::new(
+        HashMap::from([(12, vless_port)]),
+        "config-502-v2node",
+        "users-502-v2node",
+    )));
+    let base = start_mock(state.clone()).await;
+    let yaml = format!(
+        "schema_version: 2\nremote_configs:\n  v2:\n    interface: v2node\n    url: {base}\n    token: \"v2node-secret-token\"\n    node_ids: [12]\n"
+    );
+    let (instance, _dir) = start_runtime(&yaml).await;
+    wait_tcp(vless_port).await;
+    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
+    let c1 = establish_vless(vless_port, uuid7, echo_port).await;
+    let v2_alive_reports = |locked: &MockState| -> Vec<Value> {
+        locked
+            .records
+            .iter()
+            .filter(|r| r.method == "POST" && r.path == "/api/v1/server/UniProxy/alive")
+            .filter(|r| locked.node_id(r) == 12)
+            .map(|r| r.body.clone())
+            .collect()
+    };
+    wait_until(|| {
+        let locked = state.lock().unwrap();
+        v2_alive_reports(&locked)
+            .last()
+            .is_some_and(|body| body == &json!({"7": ["127.0.0.1_12"]}))
+    })
+    .await;
+
+    let (configs_before, alive_before) = {
+        let mut locked = state.lock().unwrap();
+        locked.config_502_remaining = 1;
+        (
+            locked.count("/api/v2/server/config", Some(12)),
+            v2_alive_reports(&locked).len(),
+        )
+    };
+    wait_until(|| {
+        let locked = state.lock().unwrap();
+        locked.config_502_remaining == 0
+            && locked.count("/api/v2/server/config", Some(12)) >= configs_before + 3
+            && v2_alive_reports(&locked).len() >= alive_before + 2
+    })
+    .await;
+    let after = {
+        let locked = state.lock().unwrap();
+        v2_alive_reports(&locked)[alive_before..].to_vec()
+    };
+    assert!(!after.is_empty());
+    for body in &after {
+        assert_eq!(
+            body,
+            &json!({"7": ["127.0.0.1_12"]}),
+            "v2node /config 502 -> 304 must not clear online user: {body:?}"
+        );
+    }
+    drop(c1);
     instance.stop().await.expect("stop runtime");
 }
 
@@ -912,40 +1189,51 @@ async fn runtime_listener_failure_reports_unhealthy_and_clears_online() {
 async fn runtime_initial_listener_failure_never_reports_healthy() {
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let occupied_port = occupied.local_addr().unwrap().port();
-    let state = Arc::new(Mutex::new(MockState {
-        ports: HashMap::from([(12, occupied_port)]),
-        configs: HashMap::new(),
-        users: None,
-        alivelist_status: 200,
-        alivelist_alive: None,
-        config_etag: "config-bind-fail".into(),
-        users_etag: "users-bind-fail".into(),
-        records: Vec::new(),
-        handshakes: 0,
-    }));
+    let state = Arc::new(Mutex::new(MockState::new(
+        HashMap::from([(12, occupied_port)]),
+        "config-bind-fail",
+        "users-bind-fail",
+    )));
     let base = start_mock(state.clone()).await;
     let yaml = format!(
         "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
     );
     let (instance, _dir) = start_runtime(&yaml).await;
-    let state_check = state.clone();
-    wait_until(|| state_check.lock().unwrap().count("/api/v2/server/config", Some(12)) >= 1).await;
-    tokio::time::sleep(Duration::from_millis(1500)).await;
+    wait_until(|| {
+        let locked = state.lock().unwrap();
+        let reports = reports_for_node(&locked, 12);
+        reports.iter().any(|r| r.get("metrics").is_some())
+            && reports.iter().any(|r| r.get("alive").is_some())
+    })
+    .await;
     instance.stop().await.expect("stop runtime");
     let locked = state.lock().unwrap();
-    for report in reports_for_node(&locked, 12) {
-        if let Some(metrics) = report.get("metrics") {
-            assert_ne!(
-                metrics.get("kernel_status"),
-                Some(&json!(true)),
-                "bind failure must not report kernel_status true"
-            );
-        }
+    let reports = reports_for_node(&locked, 12);
+    let metrics_reports: Vec<_> = reports.iter().filter_map(|r| r.get("metrics")).collect();
+    let online_reports: Vec<_> = reports.iter().filter(|r| r.get("alive").is_some()).collect();
+    assert!(
+        !metrics_reports.is_empty(),
+        "initial bind failure must actively emit metrics reports with kernel_status=false"
+    );
+    assert!(
+        !online_reports.is_empty(),
+        "initial bind failure must actively emit empty online reports"
+    );
+    for metrics in metrics_reports {
+        assert_eq!(
+            metrics.get("kernel_status"),
+            Some(&json!(false)),
+            "bind failure must report kernel_status false: {metrics:?}"
+        );
+        assert_eq!(metrics.get("active_users"), Some(&json!(0)));
+        assert_eq!(metrics.get("active_connections"), Some(&json!(0)));
+    }
+    for report in online_reports {
         if let Some(alive) = report.get("alive").and_then(Value::as_object) {
             for ips in alive.values() {
                 assert!(
                     ips.as_array().is_none_or(Vec::is_empty),
-                    "bind failure must not report online users"
+                    "bind failure must not report online users: {report:?}"
                 );
             }
         }
@@ -954,21 +1242,100 @@ async fn runtime_initial_listener_failure_never_reports_healthy() {
 }
 
 #[tokio::test]
+async fn runtime_dual_ip_and_network_switch_report_exact_devices() {
+    let _ = proxy_core::security::init_crypto();
+    let echo_port = start_echo().await;
+    let probe = std::net::TcpListener::bind("[::]:0").expect("dual-stack IPv6 loopback");
+    let vless_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let mut mock = MockState::new(
+        HashMap::from([(12, vless_port)]),
+        "config-dual-ip",
+        "users-dual-ip",
+    );
+    mock.configs.insert(
+        12,
+        json!({
+            "protocol": "vless",
+            "listen_ip": "::",
+            "server_port": vless_port,
+            "network": "tcp",
+            "networkSettings": {},
+            "tls": 0,
+            "flow": "",
+            "base_config": {"pull_interval": 1, "push_interval": 1}
+        }),
+    );
+    mock.users = Some(json!({"users": [
+        {"id": 7, "uuid": UID7_UUID, "speed_limit": 0, "device_limit": 0}
+    ]}));
+    let state = Arc::new(Mutex::new(mock));
+    let base = start_mock(state.clone()).await;
+    let yaml = format!(
+        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: false\n"
+    );
+    let (instance, _dir) = start_runtime(&yaml).await;
+    wait_tcp(vless_port).await;
+    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
+
+    // Connect from 127.0.0.1 and ::1 simultaneously (same UID, 2 distinct IPs, 3 connections).
+    let c_v4 = establish_vless_on("127.0.0.1", vless_port, uuid7, echo_port).await;
+    let c_v6_a = establish_vless_on("::1", vless_port, uuid7, echo_port).await;
+    let c_v6_b = establish_vless_on("::1", vless_port, uuid7, echo_port).await;
+    wait_online(&state, 12, |report| {
+        let Some(ips) = report.pointer("/alive/7").and_then(Value::as_array) else {
+            return false;
+        };
+        let mut list: Vec<&str> = ips.iter().filter_map(Value::as_str).collect();
+        list.sort_unstable();
+        list == vec!["127.0.0.1", "::1"] && report.get("online") == Some(&json!({"7": 2}))
+    })
+    .await;
+    wait_metrics(&state, 12, |metrics| {
+        metrics.get("active_users") == Some(&json!(1))
+            && metrics.get("active_connections") == Some(&json!(3))
+    })
+    .await;
+
+    // Network switch: close 127.0.0.1; only ::1 remains immediately without stale IPv4.
+    drop(c_v4);
+    wait_online(&state, 12, |report| {
+        report.get("alive") == Some(&json!({"7": ["::1"]}))
+            && report.get("online") == Some(&json!({"7": 1}))
+    })
+    .await;
+    wait_metrics(&state, 12, |metrics| {
+        metrics.get("active_users") == Some(&json!(1))
+            && metrics.get("active_connections") == Some(&json!(2))
+    })
+    .await;
+
+    // Close remaining IPv6 connections -> clears to 0.
+    drop(c_v6_a);
+    drop(c_v6_b);
+    wait_online(&state, 12, |report| {
+        report.get("alive") == Some(&json!({"7": []}))
+            && report.get("online") == Some(&json!({"7": 0}))
+    })
+    .await;
+    wait_metrics(&state, 12, |metrics| {
+        metrics.get("active_users") == Some(&json!(0))
+            && metrics.get("active_connections") == Some(&json!(0))
+    })
+    .await;
+    instance.stop().await.expect("stop runtime");
+}
+
+#[tokio::test]
 async fn runtime_two_nodes_report_raw_ip_without_node_suffix() {
     let echo_port = start_echo().await;
     let port12 = free_port();
     let port13 = free_port();
-    let state = Arc::new(Mutex::new(MockState {
-        ports: HashMap::from([(12, port12), (13, port13)]),
-        configs: HashMap::new(),
-        users: None,
-        alivelist_status: 200,
-        alivelist_alive: None,
-        config_etag: "config-raw-ip".into(),
-        users_etag: "users-raw-ip".into(),
-        records: Vec::new(),
-        handshakes: 0,
-    }));
+    let state = Arc::new(Mutex::new(MockState::new(
+        HashMap::from([(12, port12), (13, port13)]),
+        "config-raw-ip",
+        "users-raw-ip",
+    )));
     let base = start_mock(state.clone()).await;
     let yaml = format!(
         "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13]\n    websocket: false\n    metrics: false\n    device_sync: true\n"

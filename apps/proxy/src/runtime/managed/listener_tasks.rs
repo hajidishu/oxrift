@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use anyhow::{Context, Result};
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use super::{NodeState, Running, Shared, listeners::Bound};
+use super::{NodeState, Running, RunningHealth, Shared, listeners::Bound};
 
 pub(super) enum Tasks {
     Single(JoinHandle<()>),
@@ -17,6 +17,7 @@ pub(super) enum Tasks {
 pub(super) struct Worker {
     stop: CancellationToken,
     task: JoinHandle<()>,
+    alive_flag: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -25,14 +26,28 @@ impl Worker {
         state: watch::Receiver<Arc<NodeState>>,
         shared: &Arc<Shared>,
         parent: &CancellationToken,
+        health: &RunningHealth,
     ) -> Self {
         let stop = parent.child_token();
-        let task = tokio::spawn(listener.serve(state, shared.clone(), stop.clone()));
-        Self { stop, task }
+        let (alive_flag, guard) = health.register();
+        let shared = shared.clone();
+        let task_stop = stop.clone();
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            listener.serve(state, shared, task_stop).await;
+        });
+        Self {
+            stop,
+            task,
+            alive_flag,
+        }
     }
 
-    async fn stop(worker: Option<Self>) {
+    async fn stop(worker: Option<Self>, health: Option<&RunningHealth>) {
         if let Some(worker) = worker {
+            if let Some(health) = health {
+                health.unregister(&worker.alive_flag);
+            }
             worker.stop.cancel();
             let _ = worker.task.await;
         }
@@ -45,11 +60,13 @@ impl Tasks {
         state: watch::Receiver<Arc<NodeState>>,
         shared: &Arc<Shared>,
         stop: &CancellationToken,
+        health: &RunningHealth,
     ) -> Self {
         match listener {
             Bound::HttpProxy { tcp, udp } => Self::Http {
-                tcp: tcp
-                    .map(|socket| Worker::start(Bound::Tcp(socket), state.clone(), shared, stop)),
+                tcp: tcp.map(|socket| {
+                    Worker::start(Bound::Tcp(socket), state.clone(), shared, stop, health)
+                }),
                 udp: udp.map(|endpoint| {
                     Worker::start(
                         Bound::HttpProxy {
@@ -59,14 +76,30 @@ impl Tasks {
                         state,
                         shared,
                         stop,
+                        health,
                     )
                 }),
             },
-            listener => Self::Single(tokio::spawn(listener.serve(
-                state,
-                shared.clone(),
-                stop.clone(),
-            ))),
+            listener => {
+                let (_, guard) = health.register();
+                let shared = shared.clone();
+                let stop = stop.clone();
+                Self::Single(tokio::spawn(async move {
+                    let _guard = guard;
+                    listener.serve(state, shared, stop).await;
+                }))
+            }
+        }
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        match self {
+            Self::Single(task) => !task.is_finished(),
+            Self::Http { tcp, udp } => {
+                (tcp.is_some() || udp.is_some())
+                    && tcp.as_ref().is_none_or(|worker| !worker.task.is_finished())
+                    && udp.as_ref().is_none_or(|worker| !worker.task.is_finished())
+            }
         }
     }
 
@@ -76,8 +109,8 @@ impl Tasks {
                 let _ = task.await;
             }
             Self::Http { tcp, udp } => {
-                Worker::stop(tcp).await;
-                Worker::stop(udp).await;
+                Worker::stop(tcp, None).await;
+                Worker::stop(udp, None).await;
             }
         }
     }
@@ -123,6 +156,7 @@ impl Running {
                 self.state.subscribe(),
                 shared,
                 &self.cancellation,
+                &self.health,
             ));
         }
         if let Some(endpoint) = new_udp {
@@ -135,14 +169,15 @@ impl Running {
                 self.state.subscribe(),
                 shared,
                 &self.cancellation,
+                &self.health,
             ));
         }
         if !h2 {
-            Worker::stop(tcp.take()).await;
+            Worker::stop(tcp.take(), Some(&self.health)).await;
         }
         if !h3 {
             self.endpoint = None;
-            Worker::stop(udp.take()).await;
+            Worker::stop(udp.take(), Some(&self.health)).await;
         }
         Ok(())
     }

@@ -90,15 +90,93 @@ fn node_directory(app: &Path, binding: &str, url: &str, category: &str) -> PathB
         .join(key.finalize().to_hex().as_str())
 }
 
+#[derive(Clone, Default)]
+pub(super) struct ListenerHealth {
+    current: Arc<Mutex<Option<Arc<RunningHealth>>>>,
+}
+
+pub(super) struct RunningHealth {
+    workers: Mutex<Vec<Arc<AtomicBool>>>,
+}
+
+pub(super) struct LiveGuard(Arc<AtomicBool>);
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl RunningHealth {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            workers: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(super) fn register(&self) -> (Arc<AtomicBool>, LiveGuard) {
+        let flag = Arc::new(AtomicBool::new(true));
+        self.workers
+            .lock()
+            .expect("listener health lock poisoned")
+            .push(flag.clone());
+        (flag.clone(), LiveGuard(flag))
+    }
+
+    pub(super) fn unregister(&self, flag: &Arc<AtomicBool>) {
+        self.workers
+            .lock()
+            .expect("listener health lock poisoned")
+            .retain(|entry| !Arc::ptr_eq(entry, flag));
+    }
+
+    pub(super) fn is_alive(&self) -> bool {
+        let workers = self
+            .workers
+            .lock()
+            .expect("listener health lock poisoned");
+        !workers.is_empty() && workers.iter().all(|flag| flag.load(Ordering::Acquire))
+    }
+}
+
+impl ListenerHealth {
+    pub(super) fn set(&self, running: Option<Arc<RunningHealth>>) {
+        *self
+            .current
+            .lock()
+            .expect("listener health lock poisoned") = running;
+    }
+
+    pub(super) fn is_healthy(&self) -> bool {
+        self.current
+            .lock()
+            .expect("listener health lock poisoned")
+            .as_ref()
+            .is_some_and(|health| health.is_alive())
+    }
+}
+
 struct Running {
     addr: std::net::SocketAddr,
     state: watch::Sender<Arc<NodeState>>,
     endpoint: Option<quinn::Endpoint>,
     cancellation: CancellationToken,
     tasks: listener_tasks::Tasks,
-    udp: Option<(CancellationToken, JoinHandle<()>)>,
+    udp: Option<(CancellationToken, JoinHandle<()>, Arc<AtomicBool>)>,
+    health: Arc<RunningHealth>,
     config: Node,
     _certificate: Option<acme::Lease>,
+}
+
+impl Running {
+    fn is_alive(&self) -> bool {
+        self.health.is_alive()
+            && self.tasks.is_alive()
+            && self
+                .udp
+                .as_ref()
+                .is_none_or(|(_, task, _)| !task.is_finished())
+    }
 }
 
 #[derive(Default)]
@@ -134,7 +212,7 @@ async fn run(
         ..Default::default()
     };
     let last_sync = Arc::new(Mutex::new(Instant::now()));
-    let listener_healthy = Arc::new(AtomicBool::new(false));
+    let listener_health = ListenerHealth::default();
     let mut state = SyncState::default();
     let (schedule, schedule_rx) = watch::channel(None);
     let stop_reporter = CancellationToken::new();
@@ -143,7 +221,7 @@ async fn run(
         users.clone(),
         schedule_rx,
         stop_reporter.clone(),
-        listener_healthy.clone(),
+        listener_health.clone(),
     ));
     let mut pull_interval = Duration::from_secs(5);
     loop {
@@ -155,21 +233,16 @@ async fn run(
                 &mut accounts,
                 &last_sync,
                 &mut state,
-                &listener_healthy,
+                &listener_health,
+                &schedule,
+                &mut pull_interval,
             ) => result
         };
         state.geodata.release_unused();
         match update {
             Ok(Some((pull, report, threshold))) => {
                 pull_interval = pull;
-                schedule.send_if_modified(|current| {
-                    let next = Some((report, threshold));
-                    if *current == next {
-                        return false;
-                    }
-                    *current = next;
-                    true
-                });
+                update_schedule(&schedule, report, threshold);
             }
             Ok(None) => {}
             Err(error) => log::warn!("{}: {error:#}", binding.name),
@@ -194,17 +267,32 @@ async fn run(
         }
     }
 
-    listener_healthy.store(false, Ordering::Release);
+    listener_health.set(None);
     state.geodata.stop().await;
     if let Some(running) = state.running {
         running.cancellation.cancel();
         running.tasks.join().await;
-        if let Some((_, task)) = running.udp {
+        if let Some((_, task, _)) = running.udp {
             let _ = task.await;
         }
     }
     stop_reporter.cancel();
     let _ = reporter.await;
+}
+
+fn update_schedule(
+    schedule: &watch::Sender<Option<(Duration, u64)>>,
+    report: Duration,
+    threshold: u64,
+) {
+    schedule.send_if_modified(|current| {
+        let next = Some((report, threshold));
+        if *current == next {
+            return false;
+        }
+        *current = next;
+        true
+    });
 }
 
 async fn sync(
@@ -213,7 +301,9 @@ async fn sync(
     accounts: &mut Accounts,
     last_sync: &Arc<Mutex<Instant>>,
     state: &mut SyncState,
-    listener_healthy: &Arc<AtomicBool>,
+    listener_health: &ListenerHealth,
+    schedule: &watch::Sender<Option<(Duration, u64)>>,
+    pull_interval: &mut Duration,
 ) -> Result<Option<(Duration, Duration, u64)>> {
     let SyncState {
         limited,
@@ -267,42 +357,53 @@ async fn sync(
         Ok(Update::Changed {
             value: mut node,
             etag,
-        }) if running.is_some() || user_result.is_ok() => {
-            async {
-                if let Some(lease) = certificate(binding, shared, &node)? {
-                    *waiting_certificate = !lease.is_ready();
-                    *pending_certificate = Some(lease);
-                    if *waiting_certificate {
-                        return Ok(None);
-                    }
-                } else {
-                    *pending_certificate = None;
-                }
-                let minimum = node.online_min_bytes;
-                let intervals = (
-                    node.pull_interval,
-                    node.push_interval,
-                    node.report_min_bytes,
-                );
-                let (router, geo_change) = geodata
-                    .prepare(
-                        node.routing.take(),
-                        &binding.geo_cache,
-                        binding.proxy.clone(),
-                    )
-                    .await?;
-                apply(binding, shared, accounts, last_sync, running, node, router).await?;
-                accounts.users.set_online_min_bytes(minimum);
-                if let Some(change) = geo_change {
-                    geodata.activate(change, &shared.shutdown).await;
-                }
-                *node_tag = etag;
-                *pending_certificate = None;
-                Ok(Some(intervals))
+        }) => {
+            // Once a valid node config has been decoded, seed the reporting
+            // schedule if none is active yet so an initial bind/apply failure
+            // still runs the reporter and reports kernel_status=false.
+            if schedule.borrow().is_none() {
+                *pull_interval = node.pull_interval;
+                update_schedule(schedule, node.push_interval, node.report_min_bytes);
             }
-            .await
+            if running.is_some() || user_result.is_ok() {
+                async {
+                    if let Some(lease) = certificate(binding, shared, &node)? {
+                        *waiting_certificate = !lease.is_ready();
+                        *pending_certificate = Some(lease);
+                        if *waiting_certificate {
+                            return Ok(None);
+                        }
+                    } else {
+                        *pending_certificate = None;
+                    }
+                    let minimum = node.online_min_bytes;
+                    let intervals = (
+                        node.pull_interval,
+                        node.push_interval,
+                        node.report_min_bytes,
+                    );
+                    let (router, geo_change) = geodata
+                        .prepare(
+                            node.routing.take(),
+                            &binding.geo_cache,
+                            binding.proxy.clone(),
+                        )
+                        .await?;
+                    apply(binding, shared, accounts, last_sync, running, node, router).await?;
+                    accounts.users.set_online_min_bytes(minimum);
+                    if let Some(change) = geo_change {
+                        geodata.activate(change, &shared.shutdown).await;
+                    }
+                    *node_tag = etag;
+                    *pending_certificate = None;
+                    Ok(Some(intervals))
+                }
+                .await
+            } else {
+                Ok(None)
+            }
         }
-        Ok(_) => Ok(None),
+        Ok(Update::Unchanged) => Ok(None),
         Err(error) => Err(error.context("node synchronization")),
     };
     if user_result.as_ref().is_ok_and(|changed| *changed)
@@ -333,15 +434,15 @@ async fn sync(
     if let Err(error) = user_result {
         log::warn!("{}: user synchronization: {error:#}", binding.name);
     }
-    match &node_result {
-        Ok(Some(_)) => listener_healthy.store(running.is_some(), Ordering::Release),
-        Ok(None) => {
-            if running.is_none() {
-                listener_healthy.store(false, Ordering::Release);
-            }
-        }
-        Err(_) => listener_healthy.store(false, Ordering::Release),
-    }
+    // Health is strictly determined by the live listener itself, never by
+    // transient /config fetch/decode errors or failed reloads while an old
+    // listener continues serving.
+    listener_health.set(
+        running
+            .as_ref()
+            .filter(|current| current.is_alive())
+            .map(|current| current.health.clone()),
+    );
     node_result
 }
 
@@ -702,6 +803,7 @@ async fn apply(
         staleness: Some((last_sync.clone(), binding.max_staleness)),
     };
     if let Some(current) = running.as_mut()
+        && current.is_alive()
         && current.addr == node.listen
         && matches!(current.config.protocol, NodeProtocol::Naive { .. })
         && state.naive.is_some()
@@ -713,7 +815,8 @@ async fn apply(
         return Ok(());
     }
     if let Some(current) = running.as_mut().filter(|current| {
-        current.addr == node.listen
+        current.is_alive()
+            && current.addr == node.listen
             && SocketKind::for_node(&current.state.borrow()) == SocketKind::for_node(&state)
     }) {
         let udp = if current.udp.is_none() {
@@ -751,8 +854,10 @@ async fn apply(
                 &current.state,
                 shared,
                 &current.cancellation,
+                &current.health,
             ));
-        } else if !has_shadowsocks && let Some((stop, task)) = current.udp.take() {
+        } else if !has_shadowsocks && let Some((stop, task, flag)) = current.udp.take() {
+            current.health.unregister(&flag);
             stop.cancel();
             let _ = task.await;
         }
@@ -771,8 +876,10 @@ async fn apply(
         .update(node.multiplex.clone(), &state.router);
     let (updates, rx) = watch::channel(Arc::new(state));
     let cancellation = shared.shutdown.child_token();
-    let udp = udp.map(|server| spawn_shadowsocks_udp(server, &updates, shared, &cancellation));
-    let tasks = listener_tasks::Tasks::start(listener, rx, shared, &cancellation);
+    let health = RunningHealth::new();
+    let udp =
+        udp.map(|server| spawn_shadowsocks_udp(server, &updates, shared, &cancellation, &health));
+    let tasks = listener_tasks::Tasks::start(listener, rx, shared, &cancellation, &health);
     if let Some(previous) = running.replace(Running {
         addr: node.listen,
         state: updates,
@@ -780,6 +887,7 @@ async fn apply(
         tasks,
         udp,
         cancellation,
+        health,
         config: node,
         _certificate: certificate,
     }) {
@@ -808,13 +916,16 @@ fn spawn_shadowsocks_udp(
     states: &watch::Sender<Arc<NodeState>>,
     shared: &Arc<Shared>,
     cancellation: &CancellationToken,
-) -> (CancellationToken, JoinHandle<()>) {
+    health: &RunningHealth,
+) -> (CancellationToken, JoinHandle<()>, Arc<AtomicBool>) {
     let stop = cancellation.child_token();
-    let task = tokio::spawn(datagrams::serve(
-        server,
-        states.subscribe(),
-        shared.clone(),
-        stop.clone(),
-    ));
-    (stop, task)
+    let (flag, guard) = health.register();
+    let states = states.subscribe();
+    let shared = shared.clone();
+    let task_stop = stop.clone();
+    let task = tokio::spawn(async move {
+        let _guard = guard;
+        datagrams::serve(server, states, shared, task_stop).await;
+    });
+    (stop, task, flag)
 }
