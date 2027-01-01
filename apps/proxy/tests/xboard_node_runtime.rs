@@ -418,7 +418,7 @@ async fn runtime_node_mode_polls_falls_back_and_filters_disabled_nodes() {
     }
     assert_eq!(
         locked.handshakes, 1,
-        "WS-disabled path must wait for the 300s re-detection interval"
+        "WS-disabled path must not repeat handshake within the short runtime test window"
     );
     assert!(locked
         .records

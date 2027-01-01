@@ -1,14 +1,117 @@
-use super::UserSpec;
+use super::{SharedDeviceOpen, SharedDevices, UserSpec};
 use anyhow::{Result, ensure};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::IpAddr,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+const SHARED_DEVICE_RECENT: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+struct SharedDeviceState {
+    active: BTreeMap<u64, BTreeMap<IpAddr, usize>>,
+    recent: BTreeMap<u64, BTreeMap<IpAddr, Instant>>,
+}
+
+impl SharedDeviceState {
+    fn prune_recent(&mut self, now: Instant) {
+        self.recent.retain(|_, devices| {
+            devices.retain(|_, at| now.duration_since(*at) < SHARED_DEVICE_RECENT);
+            !devices.is_empty()
+        });
+    }
+}
+
+/// Process-local cross-node device tracker shared across managed nodes on the
+/// same panel URL. Separates currently active IPs (enforcing `active.len() < limit`)
+/// from a 300-second recent window used only for idle same-IP reconnects.
+#[derive(Default)]
+pub struct SharedDeviceTracker {
+    state: Mutex<SharedDeviceState>,
+}
+
+impl SharedDevices for SharedDeviceTracker {
+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<SharedDeviceOpen> {
+        let mut state = self
+            .state
+            .lock()
+            .expect("shared device tracker lock poisoned");
+        let now = Instant::now();
+        state.prune_recent(now);
+        let was_recent = state
+            .recent
+            .get(&uid)
+            .is_some_and(|devices| devices.contains_key(&ip));
+        let active = state.active.entry(uid).or_default();
+        if let Some(connections) = active.get_mut(&ip) {
+            *connections = connections.saturating_add(1);
+            return Ok(SharedDeviceOpen {
+                existing: true,
+                recent: true,
+            });
+        }
+        ensure!(
+            active.len() < limit,
+            "global device limit reached across local nodes"
+        );
+        active.insert(ip, 1);
+        Ok(SharedDeviceOpen {
+            existing: false,
+            recent: was_recent,
+        })
+    }
+
+    fn close(&self, uid: u64, ip: IpAddr) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("shared device tracker lock poisoned");
+        let now = Instant::now();
+        state.prune_recent(now);
+        let mut empty = false;
+        if let Some(active) = state.active.get_mut(&uid) {
+            if let Some(connections) = active.get_mut(&ip) {
+                if *connections <= 1 {
+                    active.remove(&ip);
+                } else {
+                    *connections -= 1;
+                }
+            }
+            empty = active.is_empty();
+        }
+        if empty {
+            state.active.remove(&uid);
+        }
+        state.recent.entry(uid).or_default().insert(ip, now);
+    }
+
+    fn cancel_open(&self, uid: u64, ip: IpAddr) {
+        let mut state = self
+            .state
+            .lock()
+            .expect("shared device tracker lock poisoned");
+        let mut empty = false;
+        if let Some(active) = state.active.get_mut(&uid) {
+            if let Some(connections) = active.get_mut(&ip) {
+                if *connections <= 1 {
+                    active.remove(&ip);
+                } else {
+                    *connections -= 1;
+                }
+            }
+            empty = active.is_empty();
+        }
+        if empty {
+            state.active.remove(&uid);
+        }
+        // Do not add the rejected IP to recent.
+    }
+}
 
 pub struct DeviceCounts {
     totals: HashMap<u64, usize>,

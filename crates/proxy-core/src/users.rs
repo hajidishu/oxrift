@@ -1,6 +1,6 @@
 mod devices;
 mod reporting;
-pub use devices::DeviceCounts;
+pub use devices::{DeviceCounts, SharedDeviceTracker};
 use devices::Devices;
 
 use std::{

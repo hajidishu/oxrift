@@ -1,108 +1,16 @@
 use std::{
-    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    sync::Arc,
+    time::Duration,
 };
 
-use anyhow::{Result, ensure};
-use proxy_core::users::{DeviceCounts, SharedDeviceOpen, SharedDevices, UserSpec, Users};
+use proxy_core::users::{
+    DeviceCounts, SharedDeviceOpen, SharedDeviceTracker, SharedDevices, UserSpec, Users,
+};
 use uuid::Uuid;
 
-const RECENT_WINDOW: Duration = Duration::from_secs(300);
-
-struct TrackerState {
-    active: HashMap<u64, HashMap<IpAddr, usize>>,
-    recent: HashMap<u64, HashMap<IpAddr, Instant>>,
-}
-
-impl TrackerState {
-    fn prune_recent(&mut self, now: Instant) {
-        self.recent.retain(|_, devices| {
-            devices.retain(|_, at| now.duration_since(*at) < RECENT_WINDOW);
-            !devices.is_empty()
-        });
-    }
-}
-
-struct Tracker {
-    state: Mutex<TrackerState>,
-}
-
-impl Tracker {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(TrackerState {
-                active: HashMap::new(),
-                recent: HashMap::new(),
-            }),
-        })
-    }
-}
-
-impl SharedDevices for Tracker {
-    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<SharedDeviceOpen> {
-        let mut state = self.state.lock().unwrap();
-        let now = Instant::now();
-        state.prune_recent(now);
-        let was_recent = state
-            .recent
-            .get(&uid)
-            .is_some_and(|devices| devices.contains_key(&ip));
-        let active = state.active.entry(uid).or_default();
-        if let Some(connections) = active.get_mut(&ip) {
-            *connections += 1;
-            return Ok(SharedDeviceOpen {
-                existing: true,
-                recent: true,
-            });
-        }
-        ensure!(active.len() < limit, "shared device limit reached");
-        active.insert(ip, 1);
-        Ok(SharedDeviceOpen {
-            existing: false,
-            recent: was_recent,
-        })
-    }
-
-    fn close(&self, uid: u64, ip: IpAddr) {
-        let mut state = self.state.lock().unwrap();
-        let now = Instant::now();
-        state.prune_recent(now);
-        let mut empty = false;
-        if let Some(active) = state.active.get_mut(&uid) {
-            if let Some(connections) = active.get_mut(&ip) {
-                if *connections <= 1 {
-                    active.remove(&ip);
-                } else {
-                    *connections -= 1;
-                }
-            }
-            empty = active.is_empty();
-        }
-        if empty {
-            state.active.remove(&uid);
-        }
-        state.recent.entry(uid).or_default().insert(ip, now);
-    }
-
-    fn cancel_open(&self, uid: u64, ip: IpAddr) {
-        let mut state = self.state.lock().unwrap();
-        let mut empty = false;
-        if let Some(active) = state.active.get_mut(&uid) {
-            if let Some(connections) = active.get_mut(&ip) {
-                if *connections <= 1 {
-                    active.remove(&ip);
-                } else {
-                    *connections -= 1;
-                }
-            }
-            empty = active.is_empty();
-        }
-        if empty {
-            state.active.remove(&uid);
-        }
-    }
+fn production_tracker() -> Arc<SharedDeviceTracker> {
+    Arc::new(SharedDeviceTracker::default())
 }
 
 fn spec(uid: u64, uuid: Uuid, speed_limit: u32, device_limit: usize) -> UserSpec {
@@ -257,7 +165,7 @@ fn revoked_user_connections_are_not_counted_as_active() {
 
 #[test]
 fn shared_devices_deduplicate_and_enforce_limit_across_nodes() {
-    let tracker = Tracker::new();
+    let tracker = production_tracker();
     let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
     let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
     let uuid = user_uuid();
@@ -283,7 +191,7 @@ fn shared_devices_deduplicate_and_enforce_limit_across_nodes() {
 
 #[test]
 fn shared_device_open_reports_active_and_recent_state() {
-    let tracker = Tracker::new();
+    let tracker = production_tracker();
     assert_eq!(
         tracker.open(7, ip(1), 1).unwrap(),
         SharedDeviceOpen {
@@ -318,7 +226,7 @@ fn shared_device_open_reports_active_and_recent_state() {
 // in the same process) is allowed while panel alivelist still reports 1.
 #[test]
 fn h1_same_ip_idle_reconnect_allowed_on_same_and_second_node() {
-    let tracker = Tracker::new();
+    let tracker = production_tracker();
     let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
     let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
     let uuid = user_uuid();
@@ -345,7 +253,7 @@ fn h1_same_ip_idle_reconnect_allowed_on_same_and_second_node() {
 // or alivelist == 1 with a different IP not in recent).
 #[test]
 fn h1_true_second_device_rejected() {
-    let tracker = Tracker::new();
+    let tracker = production_tracker();
     let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
     let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
     let uuid = user_uuid();
@@ -379,7 +287,7 @@ fn h1_true_second_device_rejected() {
 // stale alivelist == 1, then succeeds after offline clear lowers alivelist to 0.
 #[test]
 fn h1_offline_switch_ip_rejected_until_panel_clears() {
-    let tracker = Tracker::new();
+    let tracker = production_tracker();
     let node = Users::managed(false).with_shared_devices(Some(tracker.clone()));
     let uuid = user_uuid();
     node.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
@@ -402,7 +310,7 @@ fn h1_offline_switch_ip_rejected_until_panel_clears() {
 // switched/new IP until the panel alivelist drops to 0.
 #[test]
 fn h1_cross_process_reconnect_rejected_until_alivelist_clears() {
-    let tracker_a = Tracker::new();
+    let tracker_a = production_tracker();
     let node_a = Users::managed(false).with_shared_devices(Some(tracker_a));
     let uuid = user_uuid();
     node_a.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
@@ -410,7 +318,7 @@ fn h1_cross_process_reconnect_rejected_until_alivelist_clears() {
     drop(first);
 
     // Fresh process: new Users + new SharedDeviceTracker, panel still says 1.
-    let tracker_b = Tracker::new();
+    let tracker_b = production_tracker();
     let node_b = Users::managed(false).with_shared_devices(Some(tracker_b));
     node_b.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
     node_b.update_device_counts(counts(&[(7, 1)]));
