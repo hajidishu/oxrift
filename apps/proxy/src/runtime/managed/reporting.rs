@@ -51,6 +51,7 @@ pub(super) async fn run(
         if let Err(error) = binding.adapter.online(binding.id, &online).await {
             log::warn!("{}: online report: {error:#}", binding.name);
         }
+        let active_users = online.len() as u64;
         if let Some(sampler) = &mut status_sampler {
             match sampler.sample().await {
                 Ok(sample) => {
@@ -60,13 +61,12 @@ pub(super) async fn run(
                         swap: sample.swap.unwrap_or_default(),
                         disk: sample.disk.unwrap_or_default(),
                     };
-                    let users = users.active_specs().len() as u64;
-                    let metrics = NodeMetrics {
-                        uptime: started.elapsed().as_secs(),
-                        active_users: users,
-                        total_users: users,
-                        kernel_status: true,
-                    };
+                    let total_users = users.active_specs().len() as u64;
+                    let metrics = node_metrics(
+                        active_users,
+                        total_users,
+                        started.elapsed().as_secs(),
+                    );
                     if let Err(error) = binding.adapter.node_status(binding.id, &status, &metrics).await {
                         log::warn!("{}: node status report: {error:#}", binding.name);
                     }
@@ -88,6 +88,15 @@ pub(super) async fn run(
         .await
     {
         log::warn!("{}: save traffic at shutdown: {error:#}", binding.name);
+    }
+}
+
+fn node_metrics(active_users: u64, total_users: u64, uptime: u64) -> NodeMetrics {
+    NodeMetrics {
+        uptime,
+        active_users,
+        total_users,
+        kernel_status: true,
     }
 }
 
@@ -332,4 +341,18 @@ pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::node_metrics;
+
+    #[test]
+    fn node_metrics_distinguishes_active_and_total_users() {
+        let metrics = node_metrics(2, 5, 42);
+        assert_eq!(metrics.uptime, 42);
+        assert_eq!(metrics.active_users, 2);
+        assert_eq!(metrics.total_users, 5);
+        assert!(metrics.kernel_status);
+    }
 }
