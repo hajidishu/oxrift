@@ -92,12 +92,13 @@ for platform in "${platforms[@]}"; do
     if [[ ! "$out_dir/$asset" -ef "$input_dir/$asset" ]]; then
         cp "$input_dir/$asset" "$out_dir/$asset"
     fi
-    archive="$out_dir/packages/oxrift-xboard-${version}-${platform}.tar.gz"
+    archive_rel="packages/oxrift-xboard-${version}-${platform}.tar.gz"
+    archive="$out_dir/$archive_rel"
     tar -czf "$archive" -C "$stage" .
     rm -rf -- "$stage"
     {
         printf '%s\n' "$version" > "$out_dir/VERSION"
-        (cd "$out_dir" && sha256sum "$asset" "$archive")
+        (cd "$out_dir" && sha256sum "$asset" "$archive_rel")
     } > "$out_dir/SHA256SUMS.$platform"
     packaged+=("$archive")
 done
