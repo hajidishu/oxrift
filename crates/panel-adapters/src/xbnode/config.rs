@@ -197,6 +197,7 @@ impl Certificate {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Multiplex {
     #[serde(default)]
     enabled: bool,
@@ -204,13 +205,24 @@ struct Multiplex {
     #[serde(default)]
     padding: bool,
     max_streams: Option<usize>,
+    min_streams: Option<usize>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    max_connections: Option<Value>,
     brutal: Option<Brutal>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Brutal {
     #[serde(default)]
     enabled: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    up_mbps: Option<Value>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    down_mbps: Option<Value>,
 }
 
 impl NodeResponse {
@@ -471,6 +483,10 @@ impl NodeResponse {
 
 impl Multiplex {
     fn decode(self) -> Result<MultiplexInbound> {
+        ensure!(
+            self.min_streams.is_none(),
+            "Xboard multiplex.min_streams is not supported"
+        );
         ensure!(
             !self.brutal.is_some_and(|settings| settings.enabled),
             "Xboard multiplex Brutal is not supported"
@@ -789,7 +805,26 @@ mod tests {
         assert!(decode(config.clone()).await.is_err());
         config["multiplex"] = json!({"enabled": true, "protocol": "yamux", "max_connections": 4});
         assert!(decode(config.clone()).await.is_err());
-        config["multiplex"] = json!({"enabled": true, "protocol": "unknown"});
+        config["multiplex"] = json!({
+            "enabled": true,
+            "protocol": "yamux",
+            "max_connections": null,
+            "min_streams": 2,
+            "padding": false,
+            "brutal": {"enabled": false, "up_mbps": 0, "down_mbps": 0}
+        });
+        let error = decode_error(config.clone()).await;
+        assert!(error.contains("Xboard multiplex.min_streams is not supported"), "{error}");
+        config["multiplex"] = json!({
+            "enabled": true,
+            "protocol": "yamux",
+            "max_connections": null,
+            "min_streams": null,
+            "padding": false,
+            "brutal": {"enabled": false, "up_mbps": 10, "down_mbps": 10}
+        });
+        assert!(decode(config.clone()).await.is_ok());
+        config["multiplex"] = json!({"enabled": true, "protocol": "yamux", "unknown_field": true});
         assert!(decode(config).await.is_err());
     }
 

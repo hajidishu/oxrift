@@ -15,22 +15,11 @@ use tokio_tungstenite::{
     },
 };
 
-use super::{Xboard, decode};
+use super::{HandshakeIntervals, Xboard, decode};
 
 const HANDSHAKE: &str = "api/v2/server/handshake";
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
-
-struct InvalidateDevicesOnDrop<'a> {
-    panel: &'a Xboard,
-    node_id: u64,
-}
-
-impl Drop for InvalidateDevicesOnDrop<'_> {
-    fn drop(&mut self) {
-        self.panel.invalidate_devices(self.node_id);
-    }
-}
 
 #[derive(Clone, Copy)]
 pub enum XboardEvent {
@@ -81,7 +70,8 @@ impl Xboard {
             response.status()
         );
         let handshake: Handshake = decode(response).await?;
-        let _ = self.apply_handshake_settings(&handshake.settings)?;
+        // Machine mode keeps the upstream v0.0.7 behavior: handshake settings
+        // are ignored entirely and malformed values never abort the watch.
         let Some(url) = handshake
             .websocket
             .ws_url
@@ -203,10 +193,6 @@ impl Xboard {
             self.is_node(),
             "Xboard node WebSocket requires node mode"
         );
-        let _invalidate_on_return = InvalidateDevicesOnDrop {
-            panel: self,
-            node_id,
-        };
         let response = self
             .client
             .post(self.base.join(HANDSHAKE)?)
@@ -221,9 +207,7 @@ impl Xboard {
             response.status()
         );
         let handshake: Handshake = decode(response).await?;
-        if self.apply_handshake_settings(&handshake.settings)? {
-            notify(XboardEvent::Ready);
-        }
+        let _ = self.apply_node_handshake_settings(node_id, &handshake.settings);
         let Some(url) = handshake
             .websocket
             .ws_url
@@ -334,25 +318,47 @@ impl Xboard {
         Ok(true)
     }
 
-    fn apply_handshake_settings(&self, settings: &Value) -> Result<bool> {
-        if settings.is_null() || settings.as_array().is_some_and(Vec::is_empty) {
-            return Ok(false);
-        }
-        let object = settings
-            .as_object()
-            .context("invalid Xboard handshake settings")?;
-        let interval = |name: &str| -> Result<Option<u64>> {
-            match object.get(name) {
-                None | Some(Value::Null) => Ok(None),
-                Some(value) => value
-                    .as_u64()
-                    .map(Some)
-                    .ok_or_else(|| anyhow::anyhow!("invalid Xboard handshake {name}")),
+    fn apply_node_handshake_settings(&self, node_id: u64, settings: &Value) -> bool {
+        let current = self.handshake_intervals(node_id);
+        let next = match settings {
+            Value::Null => HandshakeIntervals::default(),
+            Value::Array(values) if values.is_empty() => HandshakeIntervals::default(),
+            Value::Object(object) => {
+                let mut next = current;
+                let parse = |name: &str, field: &mut Option<u64>| match object.get(name) {
+                    None | Some(Value::Null) => {}
+                    Some(value) => match value.as_u64() {
+                        Some(0) => *field = None,
+                        Some(seconds) if (1..=86400).contains(&seconds) => {
+                            if std::time::Instant::now()
+                                .checked_add(Duration::from_secs(seconds))
+                                .is_some()
+                            {
+                                *field = Some(seconds);
+                            } else {
+                                log::warn!(
+                                    "Xboard handshake {name}={seconds} cannot be represented on this platform; ignoring"
+                                );
+                            }
+                        }
+                        Some(seconds) => log::warn!(
+                            "Xboard handshake {name}={seconds} is outside 1..=86400 seconds; ignoring"
+                        ),
+                        None => log::warn!(
+                            "Xboard handshake {name} has an invalid value/type; ignoring"
+                        ),
+                    },
+                };
+                parse("pull_interval", &mut next.pull);
+                parse("push_interval", &mut next.push);
+                next
+            }
+            _ => {
+                log::warn!("Xboard handshake settings is not an object; ignoring");
+                return false;
             }
         };
-        let pull = interval("pull_interval")?;
-        let push = interval("push_interval")?;
-        Ok(self.set_handshake_intervals(pull, push))
+        self.set_handshake_intervals(node_id, next)
     }
 
     fn websocket_url(&self, url: &str) -> Result<Url> {

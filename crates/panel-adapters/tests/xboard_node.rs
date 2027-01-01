@@ -49,6 +49,8 @@ struct MockState {
     config_etag: String,
     users_etag: String,
     config_status: u16,
+    alivelist_delays: HashMap<u64, Duration>,
+    fail_next_reports: usize,
     ws_auth_node_id: Option<u64>,
     ws_auth_success_data: Option<Value>,
     ws_steps: Vec<WsStep>,
@@ -66,6 +68,8 @@ impl Default for MockState {
             config_etag: "etag-config-1".into(),
             users_etag: "etag-users-1".into(),
             config_status: 200,
+            alivelist_delays: HashMap::new(),
+            fail_next_reports: 0,
             ws_auth_node_id: None,
             ws_auth_success_data: None,
             ws_steps: Vec::new(),
@@ -125,6 +129,22 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<Mutex<MockState>>) 
         .is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
     if request.method == "GET" && request.path == "/ws" && upgrade {
         return handle_websocket(stream, state, request).await;
+    }
+    if request.method == "GET" && request.path == "/api/v1/server/UniProxy/alivelist" {
+        let node_id = request
+            .query
+            .get("node_id")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let delay = state
+            .lock()
+            .unwrap()
+            .alivelist_delays
+            .get(&node_id)
+            .copied();
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
     }
     let (status, body, headers) = respond(&state, &request);
     let payload = if status == 304 {
@@ -201,7 +221,14 @@ fn respond(state: &Arc<Mutex<MockState>>, request: &RequestRecord) -> (u16, Valu
                 vec![("ETag".into(), format!("\"{}\"", state.users_etag))],
             )
         }
-        ("POST", "/api/v2/server/report") => (200, json!({"data": true}), vec![]),
+        ("POST", "/api/v2/server/report") => {
+            if state.fail_next_reports > 0 {
+                state.fail_next_reports -= 1;
+                (500, json!({"message": "report failed"}), vec![])
+            } else {
+                (200, json!({"data": true}), vec![])
+            }
+        }
         ("GET", "/api/v1/server/UniProxy/alivelist") => {
             let alive: serde_json::Map<String, Value> = state
                 .alive
@@ -514,9 +541,11 @@ async fn node_mode_uses_global_token_and_node_id_for_every_endpoint() {
         uptime: 42,
         active_users: 2,
         total_users: 2,
+        active_connections: 3,
+        total_connections: 5,
         kernel_status: true,
     };
-    Panel::node_status(&xboard, 12, &status, &metrics)
+    Panel::node_status(&xboard, 12, Some(&status), &metrics)
         .await
         .unwrap();
 
@@ -565,6 +594,8 @@ async fn node_mode_uses_global_token_and_node_id_for_every_endpoint() {
             && body.pointer("/status/disk/used").and_then(Value::as_u64) == Some(5000)
             && body.pointer("/metrics/uptime").and_then(Value::as_u64) == Some(42)
             && body.pointer("/metrics/active_users").and_then(Value::as_u64) == Some(2)
+            && body.pointer("/metrics/active_connections").and_then(Value::as_u64) == Some(3)
+            && body.pointer("/metrics/total_connections").and_then(Value::as_u64) == Some(5)
             && body.pointer("/metrics/kernel_status").and_then(Value::as_bool) == Some(true)
     }));
 }
@@ -926,4 +957,362 @@ async fn machine_mode_skips_strict_node_validation_and_accepts_empty_objects() {
         Err(error) => format!("{error:#}"),
     };
     assert!(error.contains("unsupported Xboard node config field"));
+}
+
+fn online_bodies(state: &Arc<Mutex<MockState>>, node_id: u64) -> Vec<Value> {
+    report_bodies(state)
+        .into_iter()
+        .filter(|body| body.get("online").is_some() || body.get("alive").is_some())
+        .filter(|body| body.get("node_id").and_then(Value::as_u64) == Some(node_id))
+        .collect()
+}
+
+fn alivelist_count(state: &Arc<Mutex<MockState>>, node_id: u64) -> usize {
+    requests(state)
+        .into_iter()
+        .filter(|request| request.path == "/api/v1/server/UniProxy/alivelist")
+        .filter(|request| {
+            request
+                .query
+                .get("node_id")
+                .and_then(|value| value.parse::<u64>().ok())
+                == Some(node_id)
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn node_mode_online_clears_offline_users_and_retries_failed_clear() {
+    let (state, base) = start_with_node().await;
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let ip7: IpAddr = "203.0.113.7".parse().unwrap();
+    let ip8: IpAddr = "203.0.113.8".parse().unwrap();
+    let both = BTreeMap::from([(7u64, vec![ip7]), (8, vec![ip8])]);
+    Panel::online(&xboard, 12, &both).await.unwrap();
+    let only7 = BTreeMap::from([(7u64, vec![ip7])]);
+    Panel::online(&xboard, 12, &only7).await.unwrap();
+    let empty = BTreeMap::new();
+    Panel::online(&xboard, 12, &empty).await.unwrap();
+    let bodies = online_bodies(&state, 12);
+    assert_eq!(bodies.len(), 3);
+    assert_eq!(bodies[0].get("online"), Some(&json!({"7": 1, "8": 1})));
+    assert_eq!(bodies[1].get("online"), Some(&json!({"7": 1, "8": 0})));
+    assert_eq!(bodies[1].get("alive"), Some(&json!({"7": ["203.0.113.7"], "8": []})));
+    assert_eq!(bodies[2].get("online"), Some(&json!({"7": 0})));
+    assert_eq!(bodies[2].get("alive"), Some(&json!({"7": []})));
+
+    // Failed offline clear keeps the uid pending for the next attempt.
+    Panel::online(&xboard, 12, &only7).await.unwrap();
+    state.lock().unwrap().fail_next_reports = 1;
+    let first_clear = Panel::online(&xboard, 12, &empty).await;
+    assert!(first_clear.is_err());
+    Panel::online(&xboard, 12, &empty).await.unwrap();
+    let bodies = online_bodies(&state, 12);
+    let last_two: Vec<_> = bodies.iter().rev().take(2).collect();
+    assert_eq!(last_two[0].get("online"), Some(&json!({"7": 0})));
+    assert_eq!(last_two[1].get("online"), Some(&json!({"7": 0})));
+    // After the successful clear no extra clear is emitted.
+    let before = online_bodies(&state, 12).len();
+    Panel::online(&xboard, 12, &empty).await.unwrap();
+    assert_eq!(online_bodies(&state, 12).len(), before + 1);
+    assert_eq!(
+        online_bodies(&state, 12).last().unwrap().get("alive"),
+        Some(&json!({}))
+    );
+}
+
+#[tokio::test]
+async fn offline_clear_success_invalidates_alivelist_cache() {
+    let (state, base) = start_with_node().await;
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let _ = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .unwrap()
+        .await
+        .unwrap();
+    let _ = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(alivelist_count(&state, 12), 1);
+    let online = BTreeMap::from([(7u64, vec!["203.0.113.7".parse::<IpAddr>().unwrap()])]);
+    Panel::online(&xboard, 12, &online).await.unwrap();
+    assert_eq!(alivelist_count(&state, 12), 1);
+    Panel::online(&xboard, 12, &BTreeMap::new()).await.unwrap();
+    let _ = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(alivelist_count(&state, 12), 2);
+}
+
+#[tokio::test]
+async fn node_status_can_omit_status_while_always_sending_metrics() {
+    let (state, base) = start_with_node().await;
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let metrics = NodeMetrics {
+        uptime: 7,
+        active_users: 1,
+        total_users: 2,
+        active_connections: 3,
+        total_connections: 4,
+        kernel_status: false,
+    };
+    Panel::node_status(&xboard, 12, None, &metrics).await.unwrap();
+    let body = report_bodies(&state).into_iter().last().unwrap();
+    assert!(body.get("status").is_none());
+    assert_eq!(body.pointer("/metrics/kernel_status").and_then(Value::as_bool), Some(false));
+    assert_eq!(body.pointer("/metrics/active_connections").and_then(Value::as_u64), Some(3));
+    assert_eq!(body.pointer("/metrics/total_connections").and_then(Value::as_u64), Some(4));
+}
+
+#[tokio::test]
+async fn handshake_settings_are_lenient_per_node_and_clearable() {
+    let (state, base) = start_with_node().await;
+    let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
+    {
+        let mut locked = state.lock().unwrap();
+        locked.configs.insert(13, vless_fixture());
+        locked.ws_steps = vec![WsStep::Close];
+    }
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    // Per-node isolation.
+    state.lock().unwrap().handshake = json!({
+        "websocket": {"enabled": true, "ws_url": ws_url},
+        "settings": {"pull_interval": 7, "push_interval": 5}
+    });
+    assert!(xboard.watch_node(12, |_| {}).await.unwrap());
+    state.lock().unwrap().handshake = json!({
+        "websocket": {"enabled": true, "ws_url": ws_url},
+        "settings": {"pull_interval": 11, "push_interval": 9}
+    });
+    assert!(xboard.watch_node(13, |_| {}).await.unwrap());
+    let node12 = match Panel::node(&xboard, 12, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected node 12"),
+    };
+    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected node 13"),
+    };
+    assert_eq!(node12.pull_interval, Duration::from_secs(7));
+    assert_eq!(node12.push_interval, Duration::from_secs(5));
+    assert_eq!(node13.pull_interval, Duration::from_secs(11));
+    assert_eq!(node13.push_interval, Duration::from_secs(9));
+
+    // Omitting settings clears the previous override for that node only, and
+    // forces a fresh config read instead of being swallowed by a 304.
+    state.lock().unwrap().handshake = json!({"websocket": {"enabled": true, "ws_url": ws_url}});
+    assert!(xboard.watch_node(12, |_| {}).await.unwrap());
+    let node12 = match Panel::node(&xboard, 12, Some("\"etag-config-1\"")).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("cleared settings must bypass ETag"),
+    };
+    assert_eq!(node12.pull_interval, Duration::from_secs(60));
+    assert_eq!(node12.push_interval, Duration::from_secs(60));
+    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected node 13"),
+    };
+    assert_eq!(node13.pull_interval, Duration::from_secs(11));
+    assert_eq!(node13.push_interval, Duration::from_secs(9));
+
+    // Explicit zero clears fields too.
+    state.lock().unwrap().handshake = json!({
+        "websocket": {"enabled": true, "ws_url": ws_url},
+        "settings": {"pull_interval": 3, "push_interval": 4}
+    });
+    assert!(xboard.watch_node(13, |_| {}).await.unwrap());
+    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected node 13"),
+    };
+    assert_eq!(node13.pull_interval, Duration::from_secs(3));
+    assert_eq!(node13.push_interval, Duration::from_secs(4));
+    state.lock().unwrap().handshake = json!({
+        "websocket": {"enabled": true, "ws_url": ws_url},
+        "settings": {"pull_interval": 0, "push_interval": 0}
+    });
+    assert!(xboard.watch_node(13, |_| {}).await.unwrap());
+    let node13 = match Panel::node(&xboard, 13, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected node 13"),
+    };
+    assert_eq!(node13.pull_interval, Duration::from_secs(60));
+    assert_eq!(node13.push_interval, Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn abnormal_handshake_settings_warn_but_never_abort_ws() {
+    let (state, base) = start_with_node().await;
+    let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
+    let bad = vec![
+        json!("broken"),
+        json!({"pull_interval": -5, "push_interval": 10}),
+        json!({"pull_interval": u64::MAX, "push_interval": 10}),
+        json!([1, 2]),
+    ];
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    for settings in &bad {
+        state.lock().unwrap().handshake = json!({
+            "websocket": {"enabled": true, "ws_url": ws_url},
+            "settings": settings
+        });
+        state.lock().unwrap().ws_steps = vec![WsStep::Close];
+        assert!(xboard.watch_node(12, |_| {}).await.unwrap());
+    }
+    let node = match Panel::node(&xboard, 12, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected node"),
+    };
+    assert_eq!(node.pull_interval, Duration::from_secs(60));
+    assert_eq!(node.push_interval, Duration::from_secs(10));
+
+    // Machine watch ignores abnormal settings completely (upstream behavior).
+    let machine = Xboard::new(
+        &base,
+        7,
+        "machine-token-value".into(),
+        BTreeMap::new(),
+        None,
+    )
+    .unwrap();
+    for settings in &bad {
+        {
+            let mut locked = state.lock().unwrap();
+            locked.handshake = json!({
+                "websocket": {"enabled": true, "ws_url": ws_url},
+                "settings": settings
+            });
+            locked.ws_auth_success_data = Some(json!({"machine_id": 7}));
+            locked.ws_steps = vec![WsStep::Close];
+        }
+        assert!(machine.watch(|_| {}).await.unwrap());
+    }
+    // Even valid machine-mode handshake settings are ignored.
+    state.lock().unwrap().handshake = json!({
+        "websocket": {"enabled": true, "ws_url": ws_url},
+        "settings": {"pull_interval": 7, "push_interval": 5}
+    });
+    assert!(machine.watch(|_| {}).await.unwrap());
+    let node = match Panel::node(&machine, 12, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected machine node"),
+    };
+    assert_eq!(node.pull_interval, Duration::from_secs(60));
+    assert_eq!(node.push_interval, Duration::from_secs(60));
+}
+
+#[tokio::test]
+async fn alivelist_requests_are_locked_per_node_not_globally() {
+    let (state, base) = start_with_node().await;
+    state
+        .lock()
+        .unwrap()
+        .alivelist_delays
+        .insert(12, Duration::from_millis(900));
+    let xboard = Arc::new(
+        Xboard::node(
+            &base,
+            "secret-token-value".into(),
+            BTreeMap::new(),
+            None,
+            node_options(),
+        )
+        .unwrap(),
+    );
+    let p12 = xboard.clone();
+    let task12 = tokio::spawn(async move {
+        p12.device_counts(12, Duration::from_secs(60))
+            .unwrap()
+            .await
+            .map(|_| ())
+    });
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let started = tokio::time::Instant::now();
+    let _ = xboard
+        .device_counts(13, Duration::from_secs(60))
+        .unwrap()
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "node 13 alivelist was blocked by node 12: {elapsed:?}"
+    );
+    assert!(!task12.is_finished(), "node 12 delayed request should still be in flight");
+    assert!(task12.await.unwrap().is_ok());
+    assert_eq!(alivelist_count(&state, 12), 1);
+    assert_eq!(alivelist_count(&state, 13), 1);
+}
+
+#[tokio::test]
+async fn node_mode_does_not_report_short_connections() {
+    let (_state, base) = start_with_node().await;
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    assert!(!xboard.report_short_connections());
+}
+
+#[tokio::test]
+async fn node_mode_decodes_null_or_missing_device_limit_as_unlimited() {
+    let (state, base) = start_with_node().await;
+    state.lock().unwrap().users_override = Some(json!({"users": [
+        {"id": 7, "uuid": "11111111-2222-4333-8444-555555555555", "speed_limit": 0, "device_limit": null},
+        {"id": 8, "uuid": "11111111-2222-4333-8444-666666666666", "speed_limit": 0}
+    ]}));
+    let xboard = Xboard::node(
+        &base,
+        "secret-token-value".into(),
+        BTreeMap::new(),
+        None,
+        node_options(),
+    )
+    .unwrap();
+    let users = match Panel::users(&xboard, 12, None).await.unwrap() {
+        Update::Changed { value, .. } => value,
+        Update::Unchanged => panic!("expected users"),
+    };
+    assert_eq!(users.specs.len(), 2);
+    assert!(users.specs.iter().all(|spec| spec.device_limit == 0));
 }

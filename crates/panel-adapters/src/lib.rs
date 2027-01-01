@@ -170,7 +170,7 @@ pub trait Panel: Send + Sync {
     fn node_status<'a>(
         &'a self,
         _id: u64,
-        _status: &'a NodeStatus,
+        _status: Option<&'a NodeStatus>,
         _metrics: &'a NodeMetrics,
     ) -> PanelFuture<'a, ()> {
         Box::pin(async { Ok(()) })

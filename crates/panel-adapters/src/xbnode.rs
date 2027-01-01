@@ -6,10 +6,7 @@ pub use websocket::XboardEvent;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -67,10 +64,16 @@ impl XboardAuth {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct HandshakeIntervals {
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(super) struct HandshakeIntervals {
     pull: Option<u64>,
     push: Option<u64>,
+}
+
+#[derive(Default)]
+struct HandshakeEntry {
+    intervals: HandshakeIntervals,
+    changed: bool,
 }
 
 struct DeviceCache {
@@ -86,11 +89,10 @@ pub struct Xboard {
     client: Client,
     pulls: Semaphore,
     options: XboardNodeOptions,
-    handshake: Mutex<HandshakeIntervals>,
-    handshake_epoch: AtomicU64,
-    applied_epochs: Mutex<HashMap<u64, u64>>,
-    devices: tokio::sync::Mutex<HashMap<u64, DeviceCache>>,
+    handshake: Mutex<HashMap<u64, HandshakeEntry>>,
+    devices: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<DeviceCache>>>>,
     device_dirty: Mutex<HashSet<u64>>,
+    reported_online: Mutex<HashMap<u64, Vec<u64>>>,
 }
 
 pub enum MachineNodes {
@@ -147,6 +149,8 @@ pub struct NodeMetrics {
     pub uptime: u64,
     pub active_users: u64,
     pub total_users: u64,
+    pub active_connections: u64,
+    pub total_connections: u64,
     pub kernel_status: bool,
 }
 
@@ -180,7 +184,8 @@ struct Online<'a> {
 
 #[derive(Serialize)]
 struct StatusReport<'a> {
-    status: &'a NodeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'a NodeStatus>,
     metrics: &'a NodeMetrics,
 }
 
@@ -262,11 +267,10 @@ impl Xboard {
             client: builder.build()?,
             pulls: Semaphore::new(16),
             options,
-            handshake: Mutex::new(HandshakeIntervals::default()),
-            handshake_epoch: AtomicU64::new(0),
-            applied_epochs: Mutex::new(HashMap::new()),
-            devices: tokio::sync::Mutex::new(HashMap::new()),
+            handshake: Mutex::new(HashMap::new()),
+            devices: Mutex::new(HashMap::new()),
             device_dirty: Mutex::default(),
+            reported_online: Mutex::default(),
         })
     }
 
@@ -285,56 +289,42 @@ impl Xboard {
         }
     }
 
-    pub(super) fn set_handshake_intervals(&self, pull: Option<u64>, push: Option<u64>) -> bool {
-        let pull = pull.filter(|value| *value > 0);
-        let push = push.filter(|value| *value > 0);
-        if pull.is_none() && push.is_none() {
-            return false;
-        }
-        let mut state = self
+    pub(super) fn set_handshake_intervals(&self, node_id: u64, intervals: HandshakeIntervals) -> bool {
+        let mut map = self
             .handshake
             .lock()
             .expect("Xboard handshake settings lock poisoned");
-        let next = HandshakeIntervals {
-            pull: pull.or(state.pull),
-            push: push.or(state.push),
-        };
-        if state.pull != next.pull || state.push != next.push {
-            *state = next;
-            self.handshake_epoch.fetch_add(1, Ordering::Release);
+        let entry = map.entry(node_id).or_default();
+        if entry.intervals != intervals {
+            entry.intervals = intervals;
+            entry.changed = true;
             return true;
         }
         false
     }
 
-    fn handshake_intervals(&self) -> HandshakeIntervals {
-        *self
-            .handshake
+    fn handshake_intervals(&self, node_id: u64) -> HandshakeIntervals {
+        self.handshake
             .lock()
             .expect("Xboard handshake settings lock poisoned")
+            .get(&node_id)
+            .map(|entry| entry.intervals)
+            .unwrap_or_default()
     }
 
     fn take_handshake_change(&self, node_id: u64) -> bool {
-        if self.handshake_epoch.load(Ordering::Acquire) == 0 {
-            return false;
-        }
-        let epoch = self.handshake_epoch.load(Ordering::Acquire);
-        let mut applied = self
-            .applied_epochs
+        self.handshake
             .lock()
-            .expect("Xboard handshake epoch lock poisoned");
-        if applied.get(&node_id).copied() == Some(epoch) {
-            return false;
-        }
-        applied.insert(node_id, epoch);
-        true
+            .expect("Xboard handshake settings lock poisoned")
+            .get_mut(&node_id)
+            .is_some_and(|entry| std::mem::take(&mut entry.changed))
     }
 
     pub(super) fn is_node(&self) -> bool {
         self.auth.is_node()
     }
 
-    pub(super) fn invalidate_devices(&self, node_id: u64) {
+    pub fn invalidate_devices(&self, node_id: u64) {
         self.device_dirty
             .lock()
             .expect("Xboard device dirty lock poisoned")
@@ -411,7 +401,7 @@ impl Xboard {
     pub async fn node_status(
         &self,
         node_id: u64,
-        status: &NodeStatus,
+        status: Option<&NodeStatus>,
         metrics: &NodeMetrics,
     ) -> Result<()> {
         ensure!(
@@ -437,11 +427,18 @@ impl Xboard {
             .lock()
             .expect("Xboard device dirty lock poisoned")
             .remove(&id);
-        let mut cache = self.devices.lock().await;
-        let entry = cache.entry(id).or_insert_with(|| DeviceCache {
-            failed: None,
-            last: None,
-        });
+        let node_cache = {
+            let mut map = self.devices.lock().expect("Xboard device cache lock poisoned");
+            map.entry(id)
+                .or_insert_with(|| {
+                    Arc::new(tokio::sync::Mutex::new(DeviceCache {
+                        failed: None,
+                        last: None,
+                    }))
+                })
+                .clone()
+        };
+        let mut entry = node_cache.lock().await;
         if !dirty {
             if let Some((at, counts)) = &entry.last
                 && at.elapsed() < interval
@@ -585,7 +582,7 @@ impl Panel for Xboard {
                         .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
                     let certificate = self.certificates.get(&id.to_string());
                     let mut node = response.decode(certificate, self.auth.is_node()).await?;
-                    let intervals = self.handshake_intervals();
+                    let intervals = self.handshake_intervals(id);
                     if let Some(seconds) = intervals.pull {
                         node.pull_interval = Duration::from_secs(seconds);
                     }
@@ -620,10 +617,63 @@ impl Panel for Xboard {
 
     fn online<'a>(&'a self, id: u64, alive: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()> {
         Box::pin(async move {
-            let online = alive.iter().map(|(&id, ips)| (id, ips.len())).collect();
-            self.post(Some(id), REPORT, Online { alive, online })
+            if !self.auth.is_node() {
+                let online = alive.iter().map(|(&uid, ips)| (uid, ips.len())).collect();
+                return self
+                    .post(Some(id), REPORT, Online { alive, online })
+                    .await
+                    .map_err(report_error);
+            }
+            let mut report_alive = alive.clone();
+            let mut report_online: BTreeMap<u64, usize> = alive
+                .iter()
+                .map(|(&uid, ips)| (uid, ips.len()))
+                .collect();
+            let current: Vec<u64> = alive.keys().copied().collect();
+            let mut cleared = false;
+            {
+                let mut history = self
+                    .reported_online
+                    .lock()
+                    .expect("Xboard online history lock poisoned");
+                let previous = history.entry(id).or_default();
+                for &uid in previous.iter() {
+                    if !report_alive.contains_key(&uid) {
+                        report_alive.insert(uid, Vec::new());
+                        report_online.insert(uid, 0);
+                        cleared = true;
+                    }
+                }
+                // Include current users in the ambiguous-delivery history
+                // before POST so a failed/unconfirmed report still retries the
+                // offline clear when they disappear later.
+                let mut pending = previous.clone();
+                pending.extend(current.iter().copied());
+                pending.sort_unstable();
+                pending.dedup();
+                *previous = pending;
+            }
+            let result = self
+                .post(
+                    Some(id),
+                    REPORT,
+                    Online {
+                        alive: &report_alive,
+                        online: report_online,
+                    },
+                )
                 .await
-                .map_err(report_error)
+                .map_err(report_error);
+            if result.is_ok() {
+                self.reported_online
+                    .lock()
+                    .expect("Xboard online history lock poisoned")
+                    .insert(id, current);
+                if cleared {
+                    self.invalidate_devices(id);
+                }
+            }
+            result
         })
     }
 
@@ -645,7 +695,7 @@ impl Panel for Xboard {
     fn node_status<'a>(
         &'a self,
         id: u64,
-        status: &'a NodeStatus,
+        status: Option<&'a NodeStatus>,
         metrics: &'a NodeMetrics,
     ) -> PanelFuture<'a, ()> {
         Box::pin(async move { Xboard::node_status(self, id, status, metrics).await })
