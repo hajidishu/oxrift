@@ -16,10 +16,10 @@ index 2d8b548..2ca063b 100644
            tag="v${version#oxrift }"
 diff --git a/.github/workflows/xboard-sync.yml b/.github/workflows/xboard-sync.yml
 new file mode 100644
-index 0000000..7f537e2
+index 0000000..aea9d3d
 --- /dev/null
 +++ b/.github/workflows/xboard-sync.yml
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,193 @@
 +name: Xboard custom sync and release gate
 +
 +# Detects the latest official stable Oxrift release, merges it into the
@@ -70,14 +70,19 @@ index 0000000..7f537e2
 +      - name: Set up Rust
 +        run: rustup toolchain install "$RUST_VERSION" --profile minimal
 +      - name: Sync upstream stable release
++        env:
++          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref }}
++          INPUT_REVISION: ${{ inputs.revision }}
 +        run: |
 +          git config user.name 'oxrift-xboard sync bot'
 +          git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
 +          args=(--merge-only --version-out version.env)
-+          if [[ -n "${{ inputs.upstream_ref }}" ]]; then args+=(--upstream-ref "${{ inputs.upstream_ref }}"); fi
-+          if [[ -n "${{ inputs.revision }}" ]]; then args+=(--revision "${{ inputs.revision }}"); fi
++          if [[ -n "$INPUT_UPSTREAM_REF" ]]; then args+=(--upstream-ref "$INPUT_UPSTREAM_REF"); fi
++          if [[ -n "$INPUT_REVISION" ]]; then args+=(--revision "$INPUT_REVISION"); fi
 +          bash scripts/sync-upstream.sh "${args[@]}"
 +          cat version.env >> "$GITHUB_ENV"
++          mkdir -p dist
++          cp version.env dist/version.env
 +      - name: Regression tests
 +        run: cargo +"$RUST_VERSION" test --locked --workspace
 +      - name: Build Linux AMD64 custom release
@@ -105,14 +110,19 @@ index 0000000..7f537e2
 +      - name: Set up Rust
 +        run: rustup toolchain install "$RUST_VERSION" --profile minimal
 +      - name: Sync upstream stable release
++        env:
++          INPUT_UPSTREAM_REF: ${{ inputs.upstream_ref }}
++          INPUT_REVISION: ${{ inputs.revision }}
 +        run: |
 +          git config user.name 'oxrift-xboard sync bot'
 +          git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
 +          args=(--merge-only --version-out version.env)
-+          if [[ -n "${{ inputs.upstream_ref }}" ]]; then args+=(--upstream-ref "${{ inputs.upstream_ref }}"); fi
-+          if [[ -n "${{ inputs.revision }}" ]]; then args+=(--revision "${{ inputs.revision }}"); fi
++          if [[ -n "$INPUT_UPSTREAM_REF" ]]; then args+=(--upstream-ref "$INPUT_UPSTREAM_REF"); fi
++          if [[ -n "$INPUT_REVISION" ]]; then args+=(--revision "$INPUT_REVISION"); fi
 +          bash scripts/sync-upstream.sh "${args[@]}"
 +          cat version.env >> "$GITHUB_ENV"
++          mkdir -p dist
++          cp version.env dist/version.env
 +      - name: Build Linux ARM64 custom release
 +        run: |
 +          bash scripts/build-release.sh --version "$CUSTOM_VERSION" --target aarch64-unknown-linux-gnu --out-dir dist
@@ -129,50 +139,75 @@ index 0000000..7f537e2
 +    steps:
 +      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 +        with:
++          fetch-depth: 0
 +          persist-credentials: false
 +      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
 +        with:
 +          name: linux-amd64
-+          path: artifacts/linux-amd64
++          path: ${{ runner.temp }}/xboard-artifacts/linux-amd64
 +      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
 +        with:
 +          name: linux-arm64
-+          path: artifacts/linux-arm64
-+      - name: Package custom -xb.N release bundle
++          path: ${{ runner.temp }}/xboard-artifacts/linux-arm64
++      - name: Validate artifacts, merge upstream tree, and package custom -xb.N release
++        env:
++          ARTIFACT_ROOT: ${{ runner.temp }}/xboard-artifacts
 +        run: |
 +          set -euo pipefail
-+          version_amd64=$(tr -d '\r\n' < artifacts/linux-amd64/VERSION)
-+          version_arm64=$(tr -d '\r\n' < artifacts/linux-arm64/VERSION)
++          amd64="$ARTIFACT_ROOT/linux-amd64"
++          arm64="$ARTIFACT_ROOT/linux-arm64"
++          test -s "$amd64/VERSION" || { echo "Missing linux-amd64 VERSION" >&2; exit 1; }
++          test -s "$arm64/VERSION" || { echo "Missing linux-arm64 VERSION" >&2; exit 1; }
++          test -s "$amd64/version.env" || { echo "Missing linux-amd64 version.env (UPSTREAM_TAG)" >&2; exit 1; }
++          test -s "$arm64/version.env" || { echo "Missing linux-arm64 version.env (UPSTREAM_TAG)" >&2; exit 1; }
++          version_amd64=$(tr -d '\r\n' < "$amd64/VERSION")
++          version_arm64=$(tr -d '\r\n' < "$arm64/VERSION")
++          upstream_amd64=$(sed -n 's/^UPSTREAM_TAG=//p' "$amd64/version.env" | tr -d '\r\n')
++          upstream_arm64=$(sed -n 's/^UPSTREAM_TAG=//p' "$arm64/version.env" | tr -d '\r\n')
 +          if [[ "$version_amd64" != "$version_arm64" ]]; then
-+            echo "Version mismatch between Linux AMD64 ($version_amd64) and ARM64 ($version_arm64)" >&2
++            echo "VERSION mismatch between Linux AMD64 ($version_amd64) and ARM64 ($version_arm64)" >&2
++            exit 1
++          fi
++          if [[ -z "$upstream_amd64" || "$upstream_amd64" != "$upstream_arm64" ]]; then
++            echo "UPSTREAM_TAG mismatch between Linux AMD64 ($upstream_amd64) and ARM64 ($upstream_arm64)" >&2
 +            exit 1
 +          fi
 +          if [[ ! "$version_amd64" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]; then
 +            echo "Refusing to package non-custom version: $version_amd64" >&2
 +            exit 1
 +          fi
-+          mkdir -p bundle
-+          cp artifacts/linux-amd64/oxrift-linux-amd64 bundle/
-+          cp artifacts/linux-amd64/oxrift-linux-amd64.sha256 bundle/
-+          cp artifacts/linux-amd64/oxrift-linux-amd64.version bundle/
-+          cp artifacts/linux-amd64/oxrift-linux-amd64.platform bundle/
-+          cp artifacts/linux-arm64/oxrift-linux-arm64 bundle/
-+          cp artifacts/linux-arm64/oxrift-linux-arm64.sha256 bundle/
-+          cp artifacts/linux-arm64/oxrift-linux-arm64.version bundle/
-+          cp artifacts/linux-arm64/oxrift-linux-arm64.platform bundle/
++          if [[ ! "$upstream_amd64" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
++            echo "Invalid UPSTREAM_TAG: $upstream_amd64" >&2
++            exit 1
++          fi
++          git config user.name 'oxrift-xboard sync bot'
++          git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
++          # Re-create the same upstream merge in the clean release-gate
++          # checkout so packaged scripts/docs come from the merged tree.
++          bash scripts/sync-upstream.sh --merge-only --upstream-ref "$upstream_amd64"
++          mkdir -p bundle release
++          for artifact in "$amd64" "$arm64"; do
++            cp "$artifact"/oxrift-linux-* bundle/
++          done
 +          printf '%s\n' "$version_amd64" > bundle/VERSION
 +          bash scripts/package-release.sh --version "$version_amd64" --input-dir bundle --out-dir release --require-linux
++          test -s release/SHA256SUMS
 +          {
 +            echo "## Oxrift Xboard custom release gate passed"
 +            echo ""
 +            echo "- Version: \`$version_amd64\`"
-+            echo "- Tag: \`v$version_amd64\`"
++            echo "- Upstream tag: \`$upstream_amd64\`"
 +            echo "- Platforms: Linux AMD64, Linux ARM64"
 +            echo "- Artifacts: \`release/\` uploaded as workflow artifact"
 +            echo ""
 +            echo "No git push, release publication, or deployment was performed by this workflow."
 +            echo "A maintainer must review and publish the artifacts manually."
 +          } >> "$GITHUB_STEP_SUMMARY"
++      - name: Verify release checksums
++        run: |
++          set -euo pipefail
++          test -s release/SHA256SUMS
++          (cd release && sha256sum -c SHA256SUMS)
 +      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
 +        with:
 +          name: oxrift-xboard-custom-release
@@ -439,7 +474,7 @@ index 18ce4c0..3546291 100644
      let mut accounts = Accounts {
          users: users.clone(),
 diff --git a/apps/proxy/src/runtime/managed/reporting.rs b/apps/proxy/src/runtime/managed/reporting.rs
-index 3d91870..ea8a4ef 100644
+index 3d91870..d0a253d 100644
 --- a/apps/proxy/src/runtime/managed/reporting.rs
 +++ b/apps/proxy/src/runtime/managed/reporting.rs
 @@ -7,13 +7,13 @@ use std::{
@@ -475,6 +510,7 @@ index 3d91870..ea8a4ef 100644
          if let Err(error) = binding.adapter.online(binding.id, &online).await {
              log::warn!("{}: online report: {error:#}", binding.name);
          }
++        let active_users = online.len() as u64;
 +        if let Some(sampler) = &mut status_sampler {
 +            match sampler.sample().await {
 +                Ok(sample) => {
@@ -484,13 +520,12 @@ index 3d91870..ea8a4ef 100644
 +                        swap: sample.swap.unwrap_or_default(),
 +                        disk: sample.disk.unwrap_or_default(),
 +                    };
-+                    let users = users.active_specs().len() as u64;
-+                    let metrics = NodeMetrics {
-+                        uptime: started.elapsed().as_secs(),
-+                        active_users: users,
-+                        total_users: users,
-+                        kernel_status: true,
-+                    };
++                    let total_users = users.active_specs().len() as u64;
++                    let metrics = node_metrics(
++                        active_users,
++                        total_users,
++                        started.elapsed().as_secs(),
++                    );
 +                    if let Err(error) = binding.adapter.node_status(binding.id, &status, &metrics).await {
 +                        log::warn!("{}: node status report: {error:#}", binding.name);
 +                    }
@@ -505,6 +540,40 @@ index 3d91870..ea8a4ef 100644
      }
  
      if schedule.borrow().is_some()
+@@ -58,6 +91,15 @@ pub(super) async fn run(
+     }
+ }
+ 
++fn node_metrics(active_users: u64, total_users: u64, uptime: u64) -> NodeMetrics {
++    NodeMetrics {
++        uptime,
++        active_users,
++        total_users,
++        kernel_status: true,
++    }
++}
++
+ async fn wait_for_report(settings: Option<(Duration, u64)>) -> u64 {
+     if let Some((interval, threshold)) = settings {
+         sleep(interval).await;
+@@ -300,3 +342,17 @@ pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
+     let _ = path;
+     Ok(())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::node_metrics;
++
++    #[test]
++    fn node_metrics_distinguishes_active_and_total_users() {
++        let metrics = node_metrics(2, 5, 42);
++        assert_eq!(metrics.uptime, 42);
++        assert_eq!(metrics.active_users, 2);
++        assert_eq!(metrics.total_users, 5);
++        assert!(metrics.kernel_status);
++    }
++}
 diff --git a/apps/proxy/src/runtime/managed/sources.rs b/apps/proxy/src/runtime/managed/sources.rs
 index 99c3ca2..6af67a3 100644
 --- a/apps/proxy/src/runtime/managed/sources.rs
@@ -647,7 +716,7 @@ index 99c3ca2..6af67a3 100644
              tasks.push(tokio::spawn(server.run(shared.clone())));
          }
 diff --git a/apps/proxy/src/runtime/managed/xbnode.rs b/apps/proxy/src/runtime/managed/xbnode.rs
-index 9e414a8..e7d77a7 100644
+index 9e414a8..480a07e 100644
 --- a/apps/proxy/src/runtime/managed/xbnode.rs
 +++ b/apps/proxy/src/runtime/managed/xbnode.rs
 @@ -1,8 +1,10 @@
@@ -678,7 +747,7 @@ index 9e414a8..e7d77a7 100644
 +        uid: u64,
 +        ip: std::net::IpAddr,
 +        limit: usize,
-+    ) -> anyhow::Result<()> {
++    ) -> anyhow::Result<bool> {
 +        let mut users = self
 +            .users
 +            .lock()
@@ -686,14 +755,14 @@ index 9e414a8..e7d77a7 100644
 +        let devices = users.entry(uid).or_default();
 +        if let Some(connections) = devices.get_mut(&ip) {
 +            *connections = connections.saturating_add(1);
-+            return Ok(());
++            return Ok(true);
 +        }
 +        anyhow::ensure!(
 +            devices.len() < limit,
 +            "global device limit reached across local nodes"
 +        );
 +        devices.insert(ip, 1);
-+        Ok(())
++        Ok(false)
 +    }
 +
 +    fn close(&self, uid: u64, ip: std::net::IpAddr) {
@@ -1426,7 +1495,7 @@ index 99bee7d..93c7ecb 100644
      congestion_control: Option<String>,
      quic_congestion_control: Option<String>,
 diff --git a/crates/panel-adapters/src/xbnode.rs b/crates/panel-adapters/src/xbnode.rs
-index f5de70b..216cf7a 100644
+index f5de70b..e6fac32 100644
 --- a/crates/panel-adapters/src/xbnode.rs
 +++ b/crates/panel-adapters/src/xbnode.rs
 @@ -4,15 +4,21 @@ mod websocket;
@@ -1454,7 +1523,7 @@ index f5de70b..216cf7a 100644
  use tokio::sync::Semaphore;
  
  use crate::{
-@@ -27,14 +33,63 @@ const MACHINE_STATUS: &str = "api/v2/server/machine/status";
+@@ -27,14 +33,64 @@ const MACHINE_STATUS: &str = "api/v2/server/machine/status";
  const CONFIG: &str = "api/v2/server/config";
  const USERS: &str = "api/v2/server/user";
  const REPORT: &str = "api/v2/server/report";
@@ -1516,10 +1585,11 @@ index f5de70b..216cf7a 100644
 +    handshake_epoch: AtomicU64,
 +    applied_epochs: Mutex<HashMap<u64, u64>>,
 +    devices: tokio::sync::Mutex<HashMap<u64, DeviceCache>>,
++    device_dirty: Mutex<HashSet<u64>>,
  }
  
  pub enum MachineNodes {
-@@ -57,6 +112,11 @@ struct MachineNode {
+@@ -57,6 +113,11 @@ struct MachineNode {
      id: u64,
  }
  
@@ -1531,7 +1601,7 @@ index f5de70b..216cf7a 100644
  #[derive(Clone, Copy, Serialize)]
  pub struct MachineStatus {
      pub cpu: f64,
-@@ -67,15 +127,32 @@ pub struct MachineStatus {
+@@ -67,15 +128,32 @@ pub struct MachineStatus {
      pub disk: Option<Usage>,
  }
  
@@ -1566,7 +1636,7 @@ index f5de70b..216cf7a 100644
      token: &'a str,
      #[serde(skip_serializing_if = "Option::is_none")]
      node_id: Option<u64>,
-@@ -100,6 +177,12 @@ struct Online<'a> {
+@@ -100,6 +178,12 @@ struct Online<'a> {
      online: BTreeMap<u64, usize>,
  }
  
@@ -1579,7 +1649,7 @@ index f5de70b..216cf7a 100644
  #[derive(Deserialize)]
  struct Acknowledgement {
      data: bool,
-@@ -112,6 +195,42 @@ impl Xboard {
+@@ -112,6 +196,42 @@ impl Xboard {
          token: String,
          certificates: BTreeMap<String, PanelCertificateFiles>,
          proxy: Option<Proxy>,
@@ -1622,7 +1692,7 @@ index f5de70b..216cf7a 100644
      ) -> Result<Self> {
          let base =
              Url::parse(&format!("{}/", url.trim_end_matches('/'))).context("invalid Xboard URL")?;
-@@ -126,8 +245,7 @@ impl Xboard {
+@@ -126,8 +246,7 @@ impl Xboard {
                  && base.fragment().is_none(),
              "Xboard URL contains authentication or extra components"
          );
@@ -1632,7 +1702,7 @@ index f5de70b..216cf7a 100644
          let mut builder = Client::builder()
              .redirect(reqwest::redirect::Policy::none())
              .retry(reqwest::retry::never())
-@@ -137,11 +255,16 @@ impl Xboard {
+@@ -137,11 +256,17 @@ impl Xboard {
          }
          Ok(Self {
              base,
@@ -1647,10 +1717,11 @@ index f5de70b..216cf7a 100644
 +            handshake_epoch: AtomicU64::new(0),
 +            applied_epochs: Mutex::new(HashMap::new()),
 +            devices: tokio::sync::Mutex::new(HashMap::new()),
++            device_dirty: Mutex::default(),
          })
      }
  
-@@ -151,13 +274,76 @@ impl Xboard {
+@@ -151,13 +276,83 @@ impl Xboard {
  
      fn auth(&self, node_id: Option<u64>) -> Auth<'_> {
          Auth {
@@ -1713,6 +1784,13 @@ index f5de70b..216cf7a 100644
 +        self.auth.is_node()
 +    }
 +
++    pub(super) fn invalidate_devices(&self, node_id: u64) {
++        self.device_dirty
++            .lock()
++            .expect("Xboard device dirty lock poisoned")
++            .insert(node_id);
++    }
++
 +    pub(super) fn machine_id(&self) -> Option<u64> {
 +        match self.auth {
 +            XboardAuth::Machine(id) => Some(id),
@@ -1728,7 +1806,7 @@ index f5de70b..216cf7a 100644
          let response = self
              .client
              .post(self.base.join(MACHINE_NODES)?)
-@@ -204,11 +390,71 @@ impl Xboard {
+@@ -204,11 +399,78 @@ impl Xboard {
      }
  
      pub async fn machine_status(&self, status: MachineStatus) -> Result<()> {
@@ -1765,21 +1843,28 @@ index f5de70b..216cf7a 100644
 +        id: u64,
 +        interval: Duration,
 +    ) -> Result<Arc<DeviceCounts>> {
++        let dirty = self
++            .device_dirty
++            .lock()
++            .expect("Xboard device dirty lock poisoned")
++            .remove(&id);
 +        let mut cache = self.devices.lock().await;
 +        let entry = cache.entry(id).or_insert_with(|| DeviceCache {
 +            failed: None,
 +            last: None,
 +        });
-+        if let Some((at, counts)) = &entry.last
-+            && at.elapsed() < interval
-+        {
-+            return Ok(counts.clone());
-+        }
-+        if entry
-+            .failed
-+            .is_some_and(|at| at.elapsed() < interval.min(Duration::from_secs(10)))
-+        {
-+            bail!("device list refresh temporarily unavailable");
++        if !dirty {
++            if let Some((at, counts)) = &entry.last
++                && at.elapsed() < interval
++            {
++                return Ok(counts.clone());
++            }
++            if entry
++                .failed
++                .is_some_and(|at| at.elapsed() < interval.min(Duration::from_secs(10)))
++            {
++                bail!("device list refresh temporarily unavailable");
++            }
 +        }
 +        let result = self.get::<AliveList>(id, ALIVELIST, None).await;
 +        let value = match result {
@@ -1800,7 +1885,7 @@ index f5de70b..216cf7a 100644
      async fn get<T: DeserializeOwned + Send + 'static>(
          &self,
          node: u64,
-@@ -311,14 +557,24 @@ impl Xboard {
+@@ -311,14 +573,26 @@ impl Xboard {
  impl Panel for Xboard {
      fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
          Box::pin(async move {
@@ -1810,7 +1895,9 @@ index f5de70b..216cf7a 100644
 +            match self.get::<Value>(id, CONFIG, etag).await? {
                  Update::Unchanged => Ok(Update::Unchanged),
                  Update::Changed { value, etag } => {
-+                    config::validate_node_fields(&value)?;
++                    if self.auth.is_node() {
++                        config::validate_node_fields(&value)?;
++                    }
 +                    let response: config::NodeResponse = serde_json::from_value(value)
 +                        .map_err(|_| anyhow::anyhow!("invalid Xboard node configuration"))?;
                      let certificate = self.certificates.get(&id.to_string());
@@ -1830,7 +1917,7 @@ index f5de70b..216cf7a 100644
                  }
              }
          })
-@@ -352,6 +608,30 @@ impl Panel for Xboard {
+@@ -352,6 +626,30 @@ impl Panel for Xboard {
                  .map_err(report_error)
          })
      }
@@ -1862,7 +1949,7 @@ index f5de70b..216cf7a 100644
  
  fn report_error(error: TrafficError) -> anyhow::Error {
 diff --git a/crates/panel-adapters/src/xbnode/config.rs b/crates/panel-adapters/src/xbnode/config.rs
-index a3b3b26..e37c9eb 100644
+index a3b3b26..75412b4 100644
 --- a/crates/panel-adapters/src/xbnode/config.rs
 +++ b/crates/panel-adapters/src/xbnode/config.rs
 @@ -10,6 +10,112 @@ use crate::{
@@ -2034,7 +2121,18 @@ index a3b3b26..e37c9eb 100644
          for (name, rules) in [
              ("routes", &self.routes),
              ("custom_routes", &self.custom_routes),
-@@ -111,6 +245,13 @@ impl NodeResponse {
+@@ -85,7 +219,9 @@ impl NodeResponse {
+             ("custom_outbounds", &self.custom_outbounds),
+         ] {
+             ensure!(
+-                rules.is_null() || rules.as_array().is_some_and(Vec::is_empty),
++                rules.is_null()
++                    || rules.as_array().is_some_and(Vec::is_empty)
++                    || rules.as_object().is_some_and(|map| map.is_empty()),
+                 "Xboard {name} is not supported; use oxrift_routing"
+             );
+         }
+@@ -111,6 +247,13 @@ impl NodeResponse {
                  .is_none_or(|name| matches!(name, "" | "none")),
              "Xboard Shadowsocks plugins are not supported"
          );
@@ -2048,7 +2146,7 @@ index a3b3b26..e37c9eb 100644
          match self.settings.protocol.as_str() {
              "hysteria" | "hysteria2" => {
                  ensure!(
-@@ -155,6 +296,10 @@ impl NodeResponse {
+@@ -155,6 +298,10 @@ impl NodeResponse {
                  != Some(true),
              "Xboard ECH is not supported"
          );
@@ -2059,7 +2157,7 @@ index a3b3b26..e37c9eb 100644
          ensure!(
              !matches!(self.settings.network.as_deref(), Some("tcp" | "raw"))
                  || self
-@@ -190,8 +335,15 @@ impl NodeResponse {
+@@ -190,8 +337,15 @@ impl NodeResponse {
              .filter(|settings| settings.enabled)
              .map(Multiplex::decode)
              .transpose()?;
@@ -2076,7 +2174,7 @@ index a3b3b26..e37c9eb 100644
              decryption,
              multiplex,
              routing: self.oxrift_routing,
-@@ -282,6 +434,10 @@ impl NodeResponse {
+@@ -282,6 +436,10 @@ impl NodeResponse {
                  })
              }
              mode @ ("http" | "dns") => {
@@ -2087,7 +2185,7 @@ index a3b3b26..e37c9eb 100644
                  let domain = [
                      config.domain.as_deref(),
                      self.server_name.as_deref(),
-@@ -303,6 +459,13 @@ impl NodeResponse {
+@@ -303,6 +461,13 @@ impl NodeResponse {
                  )
              }
              "file" | "none" => {
@@ -2101,7 +2199,7 @@ index a3b3b26..e37c9eb 100644
                  bail!(
                      "Xboard TLS cert mode {} requires a local tls_certificates entry",
                      config.mode()
-@@ -319,6 +482,10 @@ impl Multiplex {
+@@ -319,6 +484,10 @@ impl Multiplex {
              !self.brutal.is_some_and(|settings| settings.enabled),
              "Xboard multiplex Brutal is not supported"
          );
@@ -2112,7 +2210,7 @@ index a3b3b26..e37c9eb 100644
          let protocols = match self.protocol.as_deref() {
              None | Some("") => None,
              Some("h2mux") => Some(vec![MultiplexProtocol::H2mux]),
-@@ -334,3 +501,386 @@ impl Multiplex {
+@@ -334,3 +503,397 @@ impl Multiplex {
          })
      }
  }
@@ -2420,6 +2518,17 @@ index a3b3b26..e37c9eb 100644
 +    }
 +
 +    #[tokio::test]
++    async fn accepts_empty_objects_for_legacy_route_fields() {
++        let mut config = base("vless", 443);
++        config["routes"] = json!({});
++        config["custom_outbounds"] = json!({});
++        config["custom_routes"] = json!({});
++        config["custom_route_rules"] = json!({});
++        let node = decode(config).await.unwrap();
++        assert!(matches!(node.protocol, NodeProtocol::Vless { .. }));
++    }
++
++    #[tokio::test]
 +    async fn rejects_unsupported_routing_ech_proxy_and_unknown_fields() {
 +        let cases: Vec<(Value, &str)> = vec![
 +            ({
@@ -2500,7 +2609,7 @@ index a3b3b26..e37c9eb 100644
 +    }
 +}
 diff --git a/crates/panel-adapters/src/xbnode/websocket.rs b/crates/panel-adapters/src/xbnode/websocket.rs
-index 6068b71..c29a4f8 100644
+index 6068b71..a796abe 100644
 --- a/crates/panel-adapters/src/xbnode/websocket.rs
 +++ b/crates/panel-adapters/src/xbnode/websocket.rs
 @@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
@@ -2511,7 +2620,25 @@ index 6068b71..c29a4f8 100644
  use tokio::time::timeout;
  use tokio_tungstenite::{
      WebSocketStream,
-@@ -30,6 +31,8 @@ pub enum XboardEvent {
+@@ -20,6 +21,17 @@ const HANDSHAKE: &str = "api/v2/server/handshake";
+ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+ const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+ 
++struct InvalidateDevicesOnDrop<'a> {
++    panel: &'a Xboard,
++    node_id: u64,
++}
++
++impl Drop for InvalidateDevicesOnDrop<'_> {
++    fn drop(&mut self) {
++        self.panel.invalidate_devices(self.node_id);
++    }
++}
++
+ #[derive(Clone, Copy)]
+ pub enum XboardEvent {
+     Ready,
+@@ -30,6 +42,8 @@ pub enum XboardEvent {
  #[derive(Deserialize)]
  struct Handshake {
      websocket: WebSocket,
@@ -2520,7 +2647,7 @@ index 6068b71..c29a4f8 100644
  }
  
  #[derive(Deserialize)]
-@@ -67,6 +70,7 @@ impl Xboard {
+@@ -67,6 +81,7 @@ impl Xboard {
              response.status()
          );
          let handshake: Handshake = decode(response).await?;
@@ -2528,7 +2655,7 @@ index 6068b71..c29a4f8 100644
          let Some(url) = handshake
              .websocket
              .ws_url
-@@ -140,7 +144,7 @@ impl Xboard {
+@@ -140,7 +155,7 @@ impl Xboard {
                      if !authorized {
                          ensure!(
                              frame.event == "auth.success"
@@ -2537,7 +2664,7 @@ index 6068b71..c29a4f8 100644
                              "Xboard WebSocket did not authenticate this machine"
                          );
                          authorized = true;
-@@ -175,6 +179,164 @@ impl Xboard {
+@@ -175,6 +190,171 @@ impl Xboard {
          Ok(true)
      }
  
@@ -2554,6 +2681,10 @@ index 6068b71..c29a4f8 100644
 +            self.is_node(),
 +            "Xboard node WebSocket requires node mode"
 +        );
++        let _invalidate_on_return = InvalidateDevicesOnDrop {
++            panel: self,
++            node_id,
++        };
 +        let response = self
 +            .client
 +            .post(self.base.join(HANDSHAKE)?)
@@ -2644,13 +2775,11 @@ index 6068b71..c29a4f8 100644
 +                    if !authorized {
 +                        ensure!(
 +                            frame.event == "auth.success"
-+                                && frame
-+                                    .data
-+                                    .node_id
-+                                    .is_none_or(|id| id == node_id),
++                                && frame.data.node_id == Some(node_id),
 +                            "Xboard WebSocket did not authenticate this node"
 +                        );
 +                        authorized = true;
++                        self.invalidate_devices(node_id);
 +                        notify(XboardEvent::Ready);
 +                        continue;
 +                    }
@@ -2661,8 +2790,13 @@ index 6068b71..c29a4f8 100644
 +                        )
 +                        .await
 +                        .context("Xboard WebSocket pong timed out")??,
-+                        "sync.config" | "sync.users" | "sync.user.delta" | "sync.nodes"
-+                        | "sync.devices" => notify(XboardEvent::Node(node_id)),
++                        "sync.devices" => {
++                            self.invalidate_devices(node_id);
++                            notify(XboardEvent::Node(node_id));
++                        }
++                        "sync.config" | "sync.users" | "sync.user.delta" | "sync.nodes" => {
++                            notify(XboardEvent::Node(node_id));
++                        }
 +                        "error" => bail!("Xboard WebSocket reported an error"),
 +                        _ => {}
 +                    }
@@ -2704,10 +2838,10 @@ index 6068b71..c29a4f8 100644
          let scheme = match url.scheme() {
 diff --git a/crates/panel-adapters/tests/xboard_node.rs b/crates/panel-adapters/tests/xboard_node.rs
 new file mode 100644
-index 0000000..4fd9fb0
+index 0000000..160283f
 --- /dev/null
 +++ b/crates/panel-adapters/tests/xboard_node.rs
-@@ -0,0 +1,778 @@
+@@ -0,0 +1,929 @@
 +use std::{
 +    collections::{BTreeMap, HashMap},
 +    net::IpAddr,
@@ -2760,6 +2894,7 @@ index 0000000..4fd9fb0
 +    users_etag: String,
 +    config_status: u16,
 +    ws_auth_node_id: Option<u64>,
++    ws_auth_success_data: Option<Value>,
 +    ws_steps: Vec<WsStep>,
 +    requests: Vec<RequestRecord>,
 +    ws_client_messages: Vec<Value>,
@@ -2776,6 +2911,7 @@ index 0000000..4fd9fb0
 +            users_etag: "etag-users-1".into(),
 +            config_status: 200,
 +            ws_auth_node_id: None,
++            ws_auth_success_data: None,
 +            ws_steps: Vec::new(),
 +            requests: Vec::new(),
 +            ws_client_messages: Vec::new(),
@@ -2937,12 +3073,16 @@ index 0000000..4fd9fb0
 +        .get("node_id")
 +        .and_then(|value| value.parse::<u64>().ok())
 +        .unwrap_or(0);
-+    let auth_node_id;
++    let auth_data;
 +    let steps;
 +    {
 +        let mut state = state.lock().unwrap();
 +        state.requests.push(request.clone());
-+        auth_node_id = state.ws_auth_node_id.unwrap_or(node_id);
++        let auth_node_id = state.ws_auth_node_id.unwrap_or(node_id);
++        auth_data = state
++            .ws_auth_success_data
++            .clone()
++            .unwrap_or_else(|| json!({"node_id": auth_node_id}));
 +        steps = state.ws_steps.clone();
 +    }
 +    let key = request
@@ -2959,7 +3099,7 @@ index 0000000..4fd9fb0
 +    let config = WebSocketConfig::default().max_message_size(Some(16 * 1024 * 1024));
 +    let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
 +    ws.send(Message::Text(
-+        json!({"event": "auth.success", "data": {"node_id": auth_node_id}})
++        json!({"event": "auth.success", "data": auth_data})
 +            .to_string()
 +            .into(),
 +    ))
@@ -3486,6 +3626,151 @@ index 0000000..4fd9fb0
 +    assert_eq!(updated.specs.len(), 1);
 +    assert_eq!(updated.specs[0].uid, 8);
 +}
++
++#[tokio::test]
++async fn sync_devices_event_invalidates_alivelist_cache() {
++    let (state, base) = start_with_node().await;
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let _first = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .expect("device sync enabled")
++        .await
++        .unwrap();
++    let _cached = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .expect("device sync enabled")
++        .await
++        .unwrap();
++    let count_alivelist = |state: &Arc<Mutex<MockState>>| {
++        requests(state)
++            .into_iter()
++            .filter(|request| request.path == "/api/v1/server/UniProxy/alivelist")
++            .count()
++    };
++    assert_eq!(count_alivelist(&state), 1, "second call within TTL must be cached");
++    {
++        let mut locked = state.lock().unwrap();
++        let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
++        locked.handshake = json!({"websocket": {"enabled": true, "ws_url": ws_url}});
++        locked.ws_steps = vec![
++            WsStep::Send(json!({"event": "sync.devices", "data": {"node_id": 12, "users": {"7": ["203.0.113.9"]}}})),
++            WsStep::Close,
++        ];
++    }
++    let connected = timeout(
++        Duration::from_secs(10),
++        xboard.watch_node(12, |_| {}),
++    )
++    .await
++    .unwrap()
++    .unwrap();
++    assert!(connected);
++    let _refreshed = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .expect("device sync enabled")
++        .await
++        .unwrap();
++    assert_eq!(
++        count_alivelist(&state),
++        2,
++        "sync.devices must bypass the alivelist TTL cache"
++    );
++    let _cached_again = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .expect("device sync enabled")
++        .await
++        .unwrap();
++    assert_eq!(
++        count_alivelist(&state),
++        2,
++        "dirty flag must be consumed after the forced refresh"
++    );
++}
++
++#[tokio::test]
++async fn websocket_auth_success_without_node_id_is_rejected() {
++    let (state, base) = start_with_node().await;
++    {
++        let mut locked = state.lock().unwrap();
++        let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
++        locked.handshake = json!({"websocket": {"enabled": true, "ws_url": ws_url}});
++        locked.ws_auth_success_data = Some(json!({}));
++        locked.ws_steps = vec![WsStep::Close];
++    }
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let error = xboard.watch_node(12, |_| {}).await.unwrap_err();
++    assert!(format!("{error:#}").contains("authenticate this node"));
++}
++
++#[tokio::test]
++async fn machine_mode_skips_strict_node_validation_and_accepts_empty_objects() {
++    let (state, base) = start_with_node().await;
++    {
++        let mut locked = state.lock().unwrap();
++        locked.configs.insert(
++            12,
++            json!({
++                "protocol": "vless",
++                "listen_ip": "127.0.0.1",
++                "server_port": 18443,
++                "network": "tcp",
++                "networkSettings": {},
++                "tls": 0,
++                "flow": "",
++                "routes": {},
++                "custom_outbounds": {},
++                "custom_routes": {},
++                "custom_route_rules": {},
++                "future_upstream_field": {"policy": "unknown"},
++                "base_config": {"pull_interval": 60, "push_interval": 60}
++            }),
++        );
++    }
++    let machine = Xboard::new(
++        &base,
++        7,
++        "machine-token-value".into(),
++        BTreeMap::new(),
++        None,
++    )
++    .unwrap();
++    let node = match Panel::node(&machine, 12, None).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("expected node config"),
++    };
++    assert!(matches!(node.protocol, NodeProtocol::Vless { .. }));
++    let machine_request = requests(&state)
++        .into_iter()
++        .find(|request| request.path == "/api/v2/server/config")
++        .unwrap();
++    assert_eq!(machine_request.query.get("machine_id").map(String::as_str), Some("7"));
++
++    // The same payload in node mode is rejected because strict unknown-field
++    // validation applies to node mode.
++    let node_panel = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let error = match Panel::node(&node_panel, 12, None).await {
++        Ok(_) => panic!("expected strict node-mode validation error"),
++        Err(error) => format!("{error:#}"),
++    };
++    assert!(error.contains("unsupported Xboard node config field"));
++}
 diff --git a/crates/proxy-config/src/load.rs b/crates/proxy-config/src/load.rs
 index daec218..fd36703 100644
 --- a/crates/proxy-config/src/load.rs
@@ -3885,10 +4170,10 @@ index 0000000..fc0c53c
 +    assert_eq!(panel.device_sync, Some(false));
 +}
 diff --git a/crates/proxy-core/src/users.rs b/crates/proxy-core/src/users.rs
-index 6c49179..fb69586 100644
+index 6c49179..4d083b8 100644
 --- a/crates/proxy-core/src/users.rs
 +++ b/crates/proxy-core/src/users.rs
-@@ -36,12 +36,21 @@ pub trait DeviceAdmission: Send + Sync {
+@@ -36,12 +36,23 @@ pub trait DeviceAdmission: Send + Sync {
      fn admit(&self, uid: u64, ip: IpAddr) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
  }
  
@@ -3896,7 +4181,9 @@ index 6c49179..fb69586 100644
 +/// process. It enforces one device limit across those bindings even before the
 +/// panel's own device state propagates between nodes.
 +pub trait SharedDevices: Send + Sync {
-+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<()>;
++    /// Returns whether the IP was already active in the shared registry before
++    /// this connection opened.
++    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<bool>;
 +    fn close(&self, uid: u64, ip: IpAddr);
 +}
 +
@@ -3910,7 +4197,7 @@ index 6c49179..fb69586 100644
      counts: ArcSwapOption<DeviceCounts>,
  }
  
-@@ -115,6 +124,7 @@ pub struct Session {
+@@ -115,6 +126,7 @@ pub struct Session {
      ip: IpAddr,
      device_bytes: OnceLock<Arc<AtomicU64>>,
      reports: Option<Arc<Reports>>,
@@ -3918,7 +4205,7 @@ index 6c49179..fb69586 100644
  }
  
  impl Users {
-@@ -140,6 +150,11 @@ impl Users {
+@@ -140,6 +152,11 @@ impl Users {
          self
      }
  
@@ -3930,22 +4217,23 @@ index 6c49179..fb69586 100644
      pub fn replace(&self, specs: Vec<UserSpec>) -> Result<()> {
          let _refresh = self.refresh.lock().expect("user refresh lock poisoned");
          let previous = self.active.load_full();
-@@ -219,11 +234,22 @@ impl Users {
+@@ -219,11 +236,23 @@ impl Users {
          ensure!(!user.removed.is_cancelled(), "user removed");
          let cap = user.spec.device_limit;
          let ip = ip.to_canonical();
 +        let shared = (cap != 0)
 +            .then(|| self.shared_devices.clone())
 +            .flatten();
++        let mut shared_existing = false;
 +        if let Some(shared) = &shared {
-+            shared.open(user.spec.uid, ip, cap)?;
++            shared_existing = shared.open(user.spec.uid, ip, cap)?;
 +        }
          if cap != 0 || self.reports.is_some() {
              let mut devices = user.devices.lock().expect("device lock poisoned");
              let first = devices.is_empty();
              let counts = (cap != 0).then(|| self.counts.load_full()).flatten();
 -            devices.open(ip, user.spec, counts.as_deref())?;
-+            if let Err(error) = devices.open(ip, user.spec, counts.as_deref()) {
++            if let Err(error) = devices.open(ip, user.spec, counts.as_deref(), shared_existing) {
 +                if let Some(shared) = &shared {
 +                    shared.close(user.spec.uid, ip);
 +                }
@@ -3954,7 +4242,7 @@ index 6c49179..fb69586 100644
              if first && let Some(reports) = &self.reports {
                  reports.connected(&user);
              }
-@@ -233,6 +259,7 @@ impl Users {
+@@ -233,6 +262,7 @@ impl Users {
              ip,
              device_bytes: Default::default(),
              reports: self.reports.clone(),
@@ -3962,7 +4250,7 @@ index 6c49179..fb69586 100644
          })
      }
  
-@@ -378,5 +405,8 @@ impl Drop for Session {
+@@ -378,5 +408,8 @@ impl Drop for Session {
          {
              reports.disconnected(&self.user);
          }
@@ -3971,12 +4259,35 @@ index 6c49179..fb69586 100644
 +        }
      }
  }
+diff --git a/crates/proxy-core/src/users/devices.rs b/crates/proxy-core/src/users/devices.rs
+index 9d306b1..3531028 100644
+--- a/crates/proxy-core/src/users/devices.rs
++++ b/crates/proxy-core/src/users/devices.rs
+@@ -57,6 +57,7 @@ impl Devices {
+         ip: IpAddr,
+         spec: UserSpec,
+         counts: Option<&DeviceCounts>,
++        shared_existing: bool,
+     ) -> Result<()> {
+         if spec.device_limit != 0 {
+             let existing = self.entries.get(&ip);
+@@ -66,7 +67,9 @@ impl Devices {
+             );
+             // The panel total includes this node. Never add the local total to it.
+             ensure!(
+-                existing.is_some() || !counts.is_some_and(|c| c.full(spec)),
++                existing.is_some()
++                    || shared_existing
++                    || !counts.is_some_and(|c| c.full(spec)),
+                 "global device limit reached"
+             );
+         }
 diff --git a/crates/proxy-core/tests/users_devices.rs b/crates/proxy-core/tests/users_devices.rs
 new file mode 100644
-index 0000000..aebd1f8
+index 0000000..2c41189
 --- /dev/null
 +++ b/crates/proxy-core/tests/users_devices.rs
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,200 @@
 +use std::{
 +    collections::HashMap,
 +    net::{IpAddr, Ipv4Addr},
@@ -3984,7 +4295,7 @@ index 0000000..aebd1f8
 +};
 +
 +use anyhow::{Result, ensure};
-+use proxy_core::users::{SharedDevices, UserSpec, Users};
++use proxy_core::users::{DeviceCounts, SharedDevices, UserSpec, Users};
 +use uuid::Uuid;
 +
 +struct Tracker {
@@ -3997,19 +4308,28 @@ index 0000000..aebd1f8
 +            users: Mutex::new(HashMap::new()),
 +        })
 +    }
++
++    fn seed(&self, uid: u64, ip: IpAddr) {
++        self.users
++            .lock()
++            .unwrap()
++            .entry(uid)
++            .or_default()
++            .insert(ip, 1);
++    }
 +}
 +
 +impl SharedDevices for Tracker {
-+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<()> {
++    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<bool> {
 +        let mut users = self.users.lock().unwrap();
 +        let devices = users.entry(uid).or_default();
 +        if let Some(connections) = devices.get_mut(&ip) {
 +            *connections += 1;
-+            return Ok(());
++            return Ok(true);
 +        }
 +        ensure!(devices.len() < limit, "shared device limit reached");
 +        devices.insert(ip, 1);
-+        Ok(())
++        Ok(false)
 +    }
 +
 +    fn close(&self, uid: u64, ip: IpAddr) {
@@ -4115,6 +4435,59 @@ index 0000000..aebd1f8
 +    let a4 = node_a.connect(uuid, ip(4)).unwrap();
 +    drop(a4);
 +}
++
++#[test]
++fn shared_device_open_reports_whether_ip_was_already_active() {
++    let tracker = Tracker::new();
++    assert!(!tracker.open(7, ip(1), 1).unwrap());
++    assert!(tracker.open(7, ip(1), 1).unwrap());
++    assert!(tracker.open(7, ip(2), 1).is_err());
++    tracker.close(7, ip(1));
++    tracker.close(7, ip(1));
++    assert!(!tracker.open(7, ip(2), 1).unwrap());
++}
++
++#[test]
++fn panel_full_counts_allows_same_ip_across_nodes() {
++    let tracker = Tracker::new();
++    let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
++    let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
++    let uuid = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
++    let snapshot = vec![spec(7, uuid, 0, 1)];
++    node_a.replace(snapshot.clone()).unwrap();
++    node_b.replace(snapshot.clone()).unwrap();
++    let counts = Arc::new(DeviceCounts::new(
++        HashMap::from([(7, 1)]),
++        std::time::Duration::from_secs(120),
++    ));
++    node_a.update_device_counts(counts.clone());
++    node_b.update_device_counts(counts);
++    // The shared registry already knows this IP (for example from the other
++    // node's active session) while the panel's alivelist count is at the limit.
++    tracker.seed(7, ip(1));
++    let a = node_a
++        .connect(uuid, ip(1))
++        .expect("node_a same IP must bypass full global count");
++    let b = node_b
++        .connect(uuid, ip(1))
++        .expect("node_b same IP must bypass full global count");
++    assert!(
++        node_b.connect(uuid, ip(2)).is_err(),
++        "a new IP must still be rejected at the device limit"
++    );
++    drop(a);
++    drop(b);
++
++    // A brand-new shared registry with panel counts already full must still
++    // reject a new IP even though the local node has capacity.
++    let node_c = Users::managed(false).with_shared_devices(Some(Tracker::new()));
++    node_c.replace(vec![spec(7, uuid, 0, 2)]).unwrap();
++    node_c.update_device_counts(Arc::new(DeviceCounts::new(
++        HashMap::from([(7, 2)]),
++        std::time::Duration::from_secs(120),
++    )));
++    assert!(node_c.connect(uuid, ip(5)).is_err());
++}
 diff --git a/docs/.vitepress/config.mts b/docs/.vitepress/config.mts
 index 859ac14..82716c8 100644
 --- a/docs/.vitepress/config.mts
@@ -4141,7 +4514,7 @@ index 1db7f98..d8cfc35 100644
  
 diff --git a/docs/xboard-node.md b/docs/xboard-node.md
 new file mode 100644
-index 0000000..07f2ef8
+index 0000000..62d185e
 --- /dev/null
 +++ b/docs/xboard-node.md
 @@ -0,0 +1,300 @@
@@ -4181,8 +4554,8 @@ index 0000000..07f2ef8
 +| --- | --- | --- | --- |
 +| WebSocket 实时同步 | 开启 | `websocket: false` | 面板关闭 WS 或握手失败时自动走 HTTP 轮询；断线/重连后立即做一次 REST 全量补偿，配合 ETag/304 避免遗漏和重复应用 |
 +| 握手周期设置 | 自动 | 面板不下发即忽略 | 解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；非 0 时覆盖节点配置周期 |
-+| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享本地设备计数（同一 IP 跨节点只占一个名额）；同时从 `/api/v1/server/UniProxy/alivelist` 拉取面板全局设备数，二者共同限制。面板不支持时记录警告并保留本地限制 |
-+| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；报告 CPU、内存、交换分区、磁盘（Linux/Windows 采样）、uptime、用户数与 `kernel_status` |
++| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享本地设备计数（同一 IP 跨节点只占一个名额）；同时从 `/api/v1/server/UniProxy/alivelist` 拉取面板全局设备数，二者共同限制。同一共享 IP 已活跃时即使面板全局计数已达上限仍放行；新 IP 在全局计数已满时仍被拒绝。收到 WS `sync.devices`、`auth.success` 或 WS 断线返回前会使该节点 `alivelist` 缓存失效，下一次刷新立即请求并绕过 TTL 与失败退避；面板不支持时记录警告并保留本地限制 |
++| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；报告 CPU、内存、交换分区、磁盘（Linux/Windows 采样）、uptime、`active_users`（本周期在线用户数，即 `online` 映射的用户数）、`total_users`（当前面板用户列表中的用户规格总数）与 `kernel_status` |
 +
 +增强版能力区分：**基础版**（配置/用户/流量/在线 IP/限速/多节点）为必选；WS、全局设备数同步、节点指标为可选，均支持面板或本地关闭后的轮询/本地限制降级。
 +
@@ -4190,7 +4563,7 @@ index 0000000..07f2ef8
 +
 +- 握手：`POST /api/v2/server/handshake`，JSON body `{token, node_id}`；
 +- 连接：`GET ws_url?token=...&node_id=...`（不带 `machine_id`）；
-+- 鉴权确认：`auth.success` 的 `data.node_id` 必须匹配当前节点；
++- 鉴权确认：严格要求 `auth.success` 的 `data.node_id == 当前节点 ID`（缺失或不匹配均拒绝连接并回退轮询）；
 +- 事件：`sync.config`、`sync.users`、`sync.user.delta`、`sync.nodes`、`sync.devices` 作为唤醒信号触发一次带鉴权的 REST 同步（复用 Oxrift 现有机器模式的安全模型：实际状态始终由严格解码的 REST 响应应用）；`ping` 回 `pong`；
 +- 重连：失败指数退避（2s→60s），面板 WS 关闭时每 60 秒重新探测（`Ok(false)` 路径）。
 +
@@ -4266,7 +4639,7 @@ index 0000000..07f2ef8
 +
 +- 升级：重复执行安装命令并指定/发现新的 `vX.Y.Z-xb.N` 版本；或 `oxriftctl update [vX.Y.Z-xb.N]`。安装前若已存在配置/程序，会先自动备份到 `/etc/oxrift/backups/<UTC时间>-pre-install-XXXXXX/`。
 +- 手动备份：`oxriftctl backup`，保存 `oxrift.yaml`（含所有面板绑定、节点列表、`disabled_node_ids`、`tls_certificates` 路径）、`oxrift` 二进制、`oxriftctl`、systemd unit 与版本信息；备份不包含私钥文件本体（配置中仅保留路径）。
-+- 回滚：`oxriftctl rollback [备份目录名]`，默认选择最近一份备份，恢复配置、二进制、管理脚本与 unit，执行配置校验并重启服务。回滚前请确认目标备份。
++- 回滚：`oxriftctl rollback [备份目录名]`，默认选择最近一份备份，恢复配置、二进制、管理脚本与 unit。回滚会先把备份中的 `oxrift.yaml` 与 `oxrift` 暂存到临时文件，并用暂存的内核执行 `check --config` 预校验；预校验失败时报错并清理临时文件，不覆盖线上配置与二进制。回滚前请确认目标备份。
 +- 卸载：`oxriftctl uninstall`（1 取消、2 卸载保留配置/备份和缓存、3 删除整个配置目录）；保留配置时挂载的 `/etc/oxrift` 与备份目录仍在，可用于恢复。
 +
 +### 3.3 本地停用与解绑命令
@@ -4309,7 +4682,7 @@ index 0000000..07f2ef8
 +
 +**不开发高级路由、DNS、Geo（geodata）策略**；以下不支持项遇到时明确报错，不静默忽略或降级：
 +
-+- 旧 Xboard `routes`、`custom_outbounds`、`custom_routes`、`custom_route_rules` 任一非空 → 报错（提示使用 Oxrift 原生的 `oxrift_routing`，而 Xboard `d826a3b` 不会下发它）；
++- 旧 Xboard `routes`、`custom_outbounds`、`custom_routes`、`custom_route_rules` 除 `null`、`[]` 外也兼容 PHP 空数组序列化为空对象 `{}`；任一非空 → 报错（提示使用 Oxrift 原生的 `oxrift_routing`，而 Xboard `d826a3b` 不会下发它）。`mode: machine` 保持上游兼容行为，不启用 node 模式的严格未知字段校验；
 +- ECH（`tls_settings.ech.enabled=true` 或 `ech=true`）→ 报错；
 +- PROXY protocol（顶层 `accept_proxy_protocol` 或 `networkSettings.acceptProxyProtocol`）→ 报错；
 +- TCP 头部混淆（`networkSettings.header.type` 非空/非 none）→ 报错；
@@ -4355,9 +4728,9 @@ index 0000000..07f2ef8
 +2. 执行 `git merge --no-ff --no-commit` 合并上游 tag；发生冲突时立即 `git merge --abort`，列出冲突文件，以退出码 10 中止，**不生成任何定制包**，并提示人工处理。
 +3. 合并后校验定制改动标记；缺失则回退合并、退出码 11。
 +4. 读取工作区 `Cargo.toml` 版本，默认取该版本下一个未使用的 `-xb.N`（或 `--revision` 指定），输出版本信息。
-+5. 运行回归测试（默认 `cargo test --locked --workspace`，可用 `OXRIFT_SYNC_TEST_CMD` 覆盖）；失败退出码 20，不打包。
-+6. 调用 `scripts/build-release.sh` 构建当前主机目标（CI 中按 Linux AMD64/ARM64 分别构建）；失败退出码 21，不打包。
-+7. 只有上述全部通过，才调用 `scripts/package-release.sh` 生成带 `-xb.N` 后缀的 tar.gz 包、`VERSION`、`SHA256SUMS.<platform>`、`release-manifest.json` 并放在 `dist/`（默认 `dist/`，可 `--out-dir` 覆盖）。
++5. 运行回归测试（默认 `cargo test --locked --workspace`，可用 `OXRIFT_SYNC_TEST_CMD` 覆盖）；失败退出码 20，不打包；若本次运行创建了上游合并提交，会在 stderr 提示可运行 `git reset --hard HEAD~1` 回退或修复后重试。
++6. 调用 `scripts/build-release.sh` 构建当前主机目标（CI 中按 Linux AMD64/ARM64 分别构建）；失败退出码 21，不打包；同样在创建过合并提交时提示 `git reset --hard HEAD~1` 回退或修复后重试。
++7. 只有上述全部通过，才调用 `scripts/package-release.sh` 生成带 `-xb.N` 后缀的 tar.gz 包、`VERSION`、分平台 `SHA256SUMS.<platform>`、汇总 `SHA256SUMS`（覆盖所有 `oxrift-<platform>` 二进制、`packages/oxrift-xboard-<version>-<platform>.tar.gz` 与 `install.sh`，可直接 `sha256sum -c SHA256SUMS`）、`release-manifest.json` 并放在 `dist/`（默认 `dist/`，可 `--out-dir` 覆盖）。
 +8. 脚本**不执行 git push、不创建远程、不创建 GitHub Release、不上传制品、不部署**。
 +
 +### 5.3 GitHub Actions 配置
@@ -4365,10 +4738,10 @@ index 0000000..07f2ef8
 +`.github/workflows/xboard-sync.yml`：
 +
 +- 触发：每周定时、`workflow_dispatch`（可填 `upstream_ref` / `revision`）、推送 `custom/xboard-node` 分支；
-+- `linux-amd64`（`ubuntu-24.04`）与 `linux-arm64`（`ubuntu-24.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版，任一 job 冲突/失败都会使 release-gate 不执行；
++- `linux-amd64`（`ubuntu-24.04`）与 `linux-arm64`（`ubuntu-24.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版，任一 job 冲突/失败都会使 release-gate 不执行；workflow_dispatch 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，不在 `run:` 中内联 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`）复制到 `dist/version.env` 随平台 artifact 上传；
 +- `linux-amd64` job 运行完整 `cargo test --locked --workspace`；
 +- 两个 job 用 `scripts/build-release.sh` 以 `-xb.N` 版本环境变量 `OXRIFT_CUSTOM_VERSION` 构建 release 二进制，校验 `--version` 输出，产物名分别为 `oxrift-linux-amd64`、`oxrift-linux-arm64`；
-+- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：校验两端 `VERSION` 一致且带 `-xb.N` 后缀，再运行 `package-release.sh --require-linux` 生成定制发布包并作为 workflow artifact 上传；
++- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：`checkout` 使用 `fetch-depth: 0`，校验两端 `VERSION` 与 `version.env` 中的 `UPSTREAM_TAG` 一致且格式正确，先在干净检出中运行 `sync-upstream.sh --merge-only --upstream-ref "$upstream_tag"` 重建同一上游合并提交，确保打包的 `install.sh`/`README.md`/`LICENSE`/`docs/xboard-node.md` 来自合并后的树，再运行 `package-release.sh --require-linux` 生成定制发布包，上传前校验 `release/SHA256SUMS` 存在并通过 `sha256sum -c`；
 +- 工作流**不推送代码、不发布 Release、不部署**；需要在人工复核后手动发布。
 +
 +## 6. 测试与验证方式
@@ -4413,7 +4786,7 @@ index 0000000..07f2ef8
 +bash scripts/drills/install_drill.sh
 +```
 +
-+脚本在临时根目录（`OXRIFT_ROOT`）中以本地 `file://` 发布目录演练：node 模式隐藏/环境密钥安装、保留已有配置的升级、备份、回滚恢复配置与程序；同时验证拒绝非 `-xb.N` 原版版本。演练产物和日志位于临时目录，不写系统目录。
++脚本在临时根目录（`OXRIFT_ROOT`）中以本地 `file://` 发布目录演练：发布目录由 `scripts/build-release.sh` + `scripts/package-release.sh` 实际生成（使用 packager 产出的汇总 `SHA256SUMS` 并先做 `sha256sum -c` 校验，不再手工生成摘要），覆盖 node 模式隐藏/环境密钥安装、保留已有配置的升级、备份、回滚恢复配置与程序、损坏备份的回滚预校验不覆盖线上文件、管理脚本停用/启用/解绑/更新以及拒绝非 `-xb.N` 原版版本。演练产物和日志位于临时目录，不写系统目录。
 +
 +上游同步成功/冲突演练：
 +
@@ -4421,7 +4794,7 @@ index 0000000..07f2ef8
 +bash scripts/drills/upstream_sync_drill.sh
 +```
 +
-+脚本在临时 git 仓库中模拟官方上游稳定 tag（`v0.0.8`）：非冲突改动 → 同步成功并打包 `0.0.8-xb.1`；冲突改动 → 退出码 10、列出冲突文件、不生成包；测试失败 → 退出码 20、不生成包。不访问真实远端，不 push。
++脚本在临时 git 仓库中模拟官方上游稳定 tag（`v0.0.8`）：非冲突改动 → 同步成功并打包 `0.0.8-xb.1`，断言 `dist/SHA256SUMS` 存在且 `sha256sum -c` 通过；冲突改动 → 退出码 10、列出冲突文件、不生成包；测试失败 → 退出码 20、不生成包并提示 `git reset --hard HEAD~1`；构建失败 → 退出码 21、不生成包并提示同样回退方式。不访问真实远端，不 push。
 +
 +## 7. 未验证项与已知限制
 +
@@ -4537,10 +4910,10 @@ index 0000000..2efc018
 +printf 'built %s (%s) for %s\n' "$asset" "$profile" "$version"
 diff --git a/scripts/drills/install_drill.sh b/scripts/drills/install_drill.sh
 new file mode 100755
-index 0000000..85b9013
+index 0000000..401d97e
 --- /dev/null
 +++ b/scripts/drills/install_drill.sh
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,151 @@
 +#!/usr/bin/env bash
 +# Local install/upgrade/backup/rollback drill for Xboard node mode in an
 +# isolated OXRIFT_ROOT temp directory. Uses a local file:// release directory
@@ -4564,21 +4937,15 @@ index 0000000..85b9013
 +    local version=$1
 +    local out=$work/release-build-$version
 +    rm -rf "$out"
-+    log "building host dev binary for v$version"
++    log "building and packaging host dev binary for v$version via package-release.sh"
 +    bash scripts/build-release.sh --version "$version" --profile dev --out-dir "$out" >/dev/null
-+    local platform asset
-+    platform=$(tr -d '\r\n' < "$out/PLATFORM")
-+    case $platform in
-+        linux-amd64) asset=oxrift-linux-amd64 ;;
-+        linux-arm64) asset=oxrift-linux-arm64 ;;
-+        macos-amd64) asset=oxrift-macos-amd64 ;;
-+        macos-arm64) asset=oxrift-macos-arm64 ;;
-+        *) fail "unexpected host platform $platform" ;;
-+    esac
++    bash scripts/package-release.sh --version "$version" --input-dir "$out" --out-dir "$out" >/dev/null
++    [[ -s $out/SHA256SUMS ]] || fail 'package-release did not produce aggregate SHA256SUMS'
++    (cd "$out" && sha256sum -c SHA256SUMS >/dev/null) || fail 'package-release aggregate SHA256SUMS verification failed'
 +    local dir="$release/releases/download/v$version"
 +    mkdir -p "$dir"
-+    install -m 0755 "$out/$asset" "$dir/$asset"
-+    (cd "$dir" && sha256sum "$asset" > SHA256SUMS)
++    cp -R "$out"/. "$dir"/
++    (cd "$dir" && sha256sum -c SHA256SUMS >/dev/null) || fail 'release directory SHA256SUMS verification failed'
 +    printf '%s\n' "$dir"
 +}
 +
@@ -4672,6 +5039,22 @@ index 0000000..85b9013
 +"$binary" check --config "$config" >/dev/null || fail 'rollback config check failed'
 +log "rollback verified (v$v1 restored, config preserved/restored)"
 +
++# 5b. Rollback pre-validation must reject a bad backup before overwriting files.
++log "testing rollback pre-validation rejects corrupt backup"
++live_config_hash=$(sha256sum "$config" | awk '{print $1}')
++live_version=$("$binary" --version)
++bad_backup="$root/etc/oxrift/backups/bad-rollback-config"
++mkdir -p "$bad_backup"
++sed 's/schema_version: 2/schema_version: 999/' "$config" > "$bad_backup/oxrift.yaml"
++cp -p "$binary" "$bad_backup/oxrift"
++if env "${common[@]}" "$manager" rollback bad-rollback-config >"$work/bad-rollback.log" 2>&1; then
++    fail 'corrupt backup rollback unexpectedly succeeded'
++fi
++grep -q '回滚预校验失败' "$work/bad-rollback.log" || fail 'missing rollback pre-validation error'
++[[ "$(sha256sum "$config" | awk '{print $1}')" == "$live_config_hash" ]] || fail 'corrupt rollback modified live config'
++[[ "$("$binary" --version)" == "$live_version" ]] || fail 'corrupt rollback replaced live binary'
++log "rollback pre-validation rejected corrupt backup without overwriting live files"
++
 +# 6. Manager update action upgrades to the next custom version.
 +log "testing manager update to v$v2"
 +env "${common[@]}" "$manager" update "v$v2" >"$work/update.log" 2>&1 \
@@ -4755,10 +5138,10 @@ index 0000000..89974a2
 +sys.exit(status)
 diff --git a/scripts/drills/upstream_sync_drill.sh b/scripts/drills/upstream_sync_drill.sh
 new file mode 100755
-index 0000000..5f65109
+index 0000000..4b225dd
 --- /dev/null
 +++ b/scripts/drills/upstream_sync_drill.sh
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,183 @@
 +#!/usr/bin/env bash
 +# Isolated git drill for scripts/sync-upstream.sh:
 +#   - success: non-conflicting fake upstream v0.0.8 + tests + build + package
@@ -4878,9 +5261,13 @@ index 0000000..5f65109
 +[[ -f "$work/success/docs/xboard-node.md" ]] || fail 'custom docs missing after merge'
 +package_count=$(ls "$work/success/dist/packages"/oxrift-xboard-0.0.8-xb.1-*.tar.gz 2>/dev/null | wc -l | tr -d ' ')
 +[[ $package_count -ge 1 ]] || fail 'no versioned -xb.1 package was created'
++[[ -s "$work/success/dist/SHA256SUMS" ]] || fail 'missing aggregate dist/SHA256SUMS'
++grep -q 'oxrift-xboard-0.0.8-xb.1-' "$work/success/dist/SHA256SUMS" || fail 'aggregate SHA256SUMS does not cover the release archive'
++grep -q 'install.sh' "$work/success/dist/SHA256SUMS" || fail 'aggregate SHA256SUMS does not cover install.sh'
++(cd "$work/success/dist" && sha256sum -c SHA256SUMS >/dev/null) || fail 'dist/SHA256SUMS verification failed'
 +head_commit=$(git -C "$work/success" log -1 --pretty=%s)
 +[[ $head_commit == "chore: merge upstream stable v0.0.8" ]] || fail "unexpected merge commit: $head_commit"
-+log "success scenario PASSED (package count=$package_count)"
++log "success scenario PASSED (package count=$package_count, SHA256SUMS verified)"
 +
 +# 2. Conflict: merge conflict must abort, exit 10, list file, no package.
 +log "conflict scenario: overlapping upstream schema change"
@@ -4915,6 +5302,7 @@ index 0000000..5f65109
 +set -e
 +[[ $test_status -eq 20 ]] || { cat "$work/test-fail.log" >&2; fail "expected test failure exit 20, got $test_status"; }
 +grep -q '回归测试失败' "$work/test-fail.log" || fail 'missing test failure message'
++grep -q 'git reset --hard HEAD~1' "$work/test-fail.log" || fail 'missing merge rollback hint after test failure'
 +[[ ! -e "$work/test-fail/dist/packages" ]] || fail 'test failure generated a package'
 +log "test-failure scenario PASSED (exit 20, no package)"
 +
@@ -4932,6 +5320,7 @@ index 0000000..5f65109
 +set -e
 +[[ $build_status -eq 21 ]] || { cat "$work/build-fail.log" >&2; fail "expected build failure exit 21, got $build_status"; }
 +grep -q '构建失败' "$work/build-fail.log" || fail 'missing build failure message'
++grep -q 'git reset --hard HEAD~1' "$work/build-fail.log" || fail 'missing merge rollback hint after build failure'
 +[[ ! -e "$work/build-fail/dist/packages" ]] || fail 'build failure generated a package'
 +log "build-failure scenario PASSED (exit 21, no package)"
 +
@@ -4939,10 +5328,10 @@ index 0000000..5f65109
 diff --git a/scripts/install.sh b/scripts/install.sh
 old mode 100644
 new mode 100755
-index ae7fb7d..dd58793
+index ae7fb7d..6939952
 --- a/scripts/install.sh
 +++ b/scripts/install.sh
-@@ -13,49 +13,208 @@ api_key=
+@@ -13,49 +13,231 @@ api_key=
  panel_name=
  ids=
  id_option=
@@ -4982,7 +5371,7 @@ index ae7fb7d..dd58793
 +        "$binary" --version 2>/dev/null || true
 +    fi
 +}
-+
+ 
 +restart_service() {
 +    if ((local_mode)); then
 +        printf '本地演练模式：跳过 systemctl restart oxrift.service。\n'
@@ -4993,7 +5382,7 @@ index ae7fb7d..dd58793
 +    systemctl restart oxrift.service
 +    systemctl is-active --quiet oxrift.service
 +}
- 
++
 +backup_state() {
 +    local label=${1:-manual} stamp dir
 +    stamp=$(date -u +%Y%m%dT%H%M%SZ)
@@ -5009,34 +5398,57 @@ index ae7fb7d..dd58793
 +
 +restore_backup() {
 +    local source=$1
++    local staged_config= staged_binary= staged_manager= staged_unit=
++    local check_bin= check_cfg=
 +    [[ -d $source ]] || fail "找不到备份目录：$source"
 +    if [[ -f $source/oxrift.yaml ]]; then
 +        install -d -m 0700 "$config_dir"
-+        local staged
-+        staged=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-+        cp -p "$source/oxrift.yaml" "$staged"
-+        mv -f "$staged" "$config"
++        staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
++        cp -p "$source/oxrift.yaml" "$staged_config"
 +    fi
 +    if [[ -f $source/oxrift ]]; then
 +        install -d "${binary%/*}"
-+        local staged_binary
 +        staged_binary=$(mktemp "${binary}.XXXXXXXX")
 +        install -m 0755 "$source/oxrift" "$staged_binary"
-+        mv -f "$staged_binary" "$binary"
 +    fi
 +    if [[ -f $source/oxriftctl ]]; then
 +        install -d "${manager%/*}"
-+        local staged_manager
 +        staged_manager=$(mktemp "${manager}.XXXXXXXX")
 +        install -m 0755 "$source/oxriftctl" "$staged_manager"
-+        mv -f "$staged_manager" "$manager"
 +    fi
 +    if [[ -f $source/oxrift.service ]]; then
 +        install -d "${unit%/*}"
-+        install -m 0644 "$source/oxrift.service" "$unit"
++        staged_unit=$(mktemp "${unit}.XXXXXXXX")
++        install -m 0644 "$source/oxrift.service" "$staged_unit"
 +    fi
-+    if [[ -f $source/oxrift.yaml ]]; then
-+        "$binary" check --config "$config" || fail '回滚后的配置校验失败。'
++    if [[ -n $staged_binary ]]; then
++        check_bin=$staged_binary
++    elif [[ -x $binary ]]; then
++        check_bin=$binary
++    fi
++    if [[ -n $staged_config ]]; then
++        check_cfg=$staged_config
++    elif [[ -f $config ]]; then
++        check_cfg=$config
++    fi
++    if [[ -n $check_cfg ]]; then
++        [[ -n $check_bin ]] || fail '回滚预校验失败：找不到可用于校验的二进制。'
++        if ! "$check_bin" check --config "$check_cfg"; then
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            fail '回滚预校验失败：备份中的配置无法通过内核检查，未覆盖线上文件。'
++        fi
++    fi
++    if [[ -n $staged_config ]]; then
++        mv -f "$staged_config" "$config"
++    fi
++    if [[ -n $staged_binary ]]; then
++        mv -f "$staged_binary" "$binary"
++    fi
++    if [[ -n $staged_manager ]]; then
++        mv -f "$staged_manager" "$manager"
++    fi
++    if [[ -n $staged_unit ]]; then
++        mv -f "$staged_unit" "$unit"
 +    fi
 +    if [[ -f $unit && ! -L $unit ]] && (( ! local_mode )); then
 +        systemctl daemon-reload
@@ -5165,7 +5577,7 @@ index ae7fb7d..dd58793
          uninstall)
              printf '是否卸载 Oxrift？\n'
              printf '\033[1;32m1. 不卸载\033[0m\n'
-@@ -66,13 +225,21 @@ manage() {
+@@ -66,13 +248,21 @@ manage() {
                  echo '已取消卸载。'
                  exit 0
              fi
@@ -5192,7 +5604,7 @@ index ae7fb7d..dd58793
                  echo '已卸载 Oxrift 并删除配置和缓存。'
              else
                  echo "已卸载 Oxrift，配置和缓存保留在 $config_dir。"
-@@ -82,10 +249,12 @@ manage() {
+@@ -82,10 +272,12 @@ manage() {
      esac
  }
  
@@ -5208,7 +5620,7 @@ index ae7fb7d..dd58793
  fi
  
  while (($#)); do
-@@ -104,8 +273,9 @@ while (($#)); do
+@@ -104,8 +296,9 @@ while (($#)); do
              shift 2
              ;;
          -h|--help)
@@ -5220,7 +5632,7 @@ index ae7fb7d..dd58793
              exit 0 ;;
          -*) fail "未知选项：$1" ;;
          *) [[ -z $version ]] || fail '版本参数错误。'
-@@ -117,12 +287,32 @@ done
+@@ -117,12 +310,32 @@ done
  case $panel_interface in
      '') [[ -z $api_host$api_key$ids$panel_name ]] || fail '请填写 --interface。' ;;
      v2node) [[ $id_option == --node-id ]] || fail 'V2Node 需要 --node-id。' ;;
@@ -5255,7 +5667,7 @@ index ae7fb7d..dd58793
      [[ $api_host$api_key != *[[:cntrl:]]* ]] || fail '地址和密钥不能包含控制字符。'
      [[ -z $panel_name || $panel_name =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || fail '请使用字母或下划线开头的名称，可含数字和短横线。'
      [[ $ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'ID 必须是正整数，多个 ID 用英文逗号分隔。'
-@@ -155,19 +345,30 @@ dependencies() {
+@@ -155,19 +368,30 @@ dependencies() {
      fi
  }
  
@@ -5299,7 +5711,7 @@ index ae7fb7d..dd58793
  
  work_dir=$(mktemp -d)
  staged_binary=
-@@ -185,42 +386,56 @@ cleanup() {
+@@ -185,42 +409,56 @@ cleanup() {
  }
  trap cleanup EXIT
  
@@ -5367,7 +5779,7 @@ index ae7fb7d..dd58793
  config_to_check=$config
  if [[ ! -e $config || -n $panel_interface ]]; then
      staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-@@ -233,7 +448,7 @@ if [[ ! -e $config || -n $panel_interface ]]; then
+@@ -233,7 +471,7 @@ if [[ ! -e $config || -n $panel_interface ]]; then
          printf '%s' "$api_key" | "$download" config add --config "$staged_config" \
              --interface "$panel_interface" --api-host "$api_host" "$id_option" "$ids" \
              --name "${panel_name:-panel}" --api-key-stdin \
@@ -5376,7 +5788,7 @@ index ae7fb7d..dd58793
      fi
      config_to_check=$staged_config
  fi
-@@ -241,25 +456,26 @@ fi
+@@ -241,25 +479,26 @@ fi
  install -d "${binary%/*}"
  staged_binary=$(mktemp "${binary}.XXXXXXXX")
  install -m 0755 "$download" "$staged_binary"
@@ -5410,7 +5822,7 @@ index ae7fb7d..dd58793
  cat > "$work_dir/oxrift.service" <<'UNIT'
  [Unit]
  Description=Oxrift proxy core
-@@ -280,24 +496,34 @@ NoNewPrivileges=yes
+@@ -280,24 +519,34 @@ NoNewPrivileges=yes
  [Install]
  WantedBy=multi-user.target
  UNIT
@@ -5463,10 +5875,10 @@ index ae7fb7d..dd58793
 +printf 'Oxrift %s 已安装%s。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$( ((local_mode)) && echo '（本地演练模式，未启动 systemd）' || echo '并启动' )" "$config"
 diff --git a/scripts/package-release.sh b/scripts/package-release.sh
 new file mode 100755
-index 0000000..f2787f1
+index 0000000..9015f86
 --- /dev/null
 +++ b/scripts/package-release.sh
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,135 @@
 +#!/usr/bin/env bash
 +# Package already-built release assets into versioned -xb.N artifacts.
 +# Gate: refuses to package if any requested platform asset is missing,
@@ -5572,6 +5984,20 @@ index 0000000..f2787f1
 +    packaged+=("$archive")
 +done
 +cp "$root/scripts/install.sh" "$out_dir/install.sh"
++: > "$out_dir/SHA256SUMS"
++for platform in "${platforms[@]}"; do
++    case $platform in
++        linux-amd64) asset=oxrift-linux-amd64 ;;
++        linux-arm64) asset=oxrift-linux-arm64 ;;
++        macos-amd64) asset=oxrift-macos-amd64 ;;
++        macos-arm64) asset=oxrift-macos-arm64 ;;
++    esac
++    archive_rel="packages/oxrift-xboard-${version}-${platform}.tar.gz"
++    [[ -s $out_dir/$asset ]] || fail "missing packaged asset $out_dir/$asset"
++    [[ -s $out_dir/$archive_rel ]] || fail "missing packaged archive $out_dir/$archive_rel"
++    (cd "$out_dir" && sha256sum "$asset" "$archive_rel") >> "$out_dir/SHA256SUMS"
++done
++(cd "$out_dir" && sha256sum install.sh) >> "$out_dir/SHA256SUMS"
 +{
 +    printf '{"version":"%s","tag":"v%s","assets":[' "$version" "$version"
 +    first=1
@@ -5590,10 +6016,10 @@ index 0000000..f2787f1
 +printf 'packaged version %s: %s\n' "$version" "${packaged[*]}"
 diff --git a/scripts/sync-upstream.sh b/scripts/sync-upstream.sh
 new file mode 100755
-index 0000000..feffea1
+index 0000000..90ddc6f
 --- /dev/null
 +++ b/scripts/sync-upstream.sh
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,194 @@
 +#!/usr/bin/env bash
 +# Detect the latest official stable Oxrift tag, merge it into the current
 +# custom branch while preserving custom commits, run regression tests and a
@@ -5697,6 +6123,7 @@ index 0000000..feffea1
 +    fi
 +fi
 +merge_target=$(git rev-parse "refs/tags/$upstream_ref^{commit}")
++created_merge=0
 +
 +if git merge-base --is-ancestor "$merge_target" HEAD; then
 +    log "HEAD already contains upstream $upstream_ref"
@@ -5720,6 +6147,7 @@ index 0000000..feffea1
 +        exit 11
 +    fi
 +    git commit -m "chore: merge upstream stable $upstream_ref" -m "Preserves Oxrift Xboard node-mode customizations."
++    created_merge=1
 +fi
 +
 +base_version=$(awk '
@@ -5767,11 +6195,17 @@ index 0000000..feffea1
 +log "running regression tests: $tests_cmd"
 +if ! bash -c "$tests_cmd"; then
 +    printf '回归测试失败：已阻止生成定制版本 %s 与发布，请修复后重试。\n' "$custom_version" >&2
++    if (( created_merge )); then
++        printf '本次运行已创建上游合并提交；如需回退请在仓库运行：git reset --hard HEAD~1\n' >&2
++    fi
 +    exit 20
 +fi
 +log "building host release binary for $custom_version (profile $build_profile)"
 +if ! bash scripts/build-release.sh --version "$custom_version" --profile "$build_profile" --out-dir "$out_dir"; then
 +    printf '构建失败：已阻止生成定制版本 %s 与发布，请修复后重试。\n' "$custom_version" >&2
++    if (( created_merge )); then
++        printf '本次运行已创建上游合并提交；如需回退请在仓库运行：git reset --hard HEAD~1\n' >&2
++    fi
 +    exit 21
 +fi
 +log "packaging custom release artifacts"
