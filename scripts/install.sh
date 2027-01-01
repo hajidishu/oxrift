@@ -13,49 +13,208 @@ api_key=
 panel_name=
 ids=
 id_option=
-config_dir=/etc/oxrift
-config="$config_dir/oxrift.yaml"
-unit=/etc/systemd/system/oxrift.service
-binary=/usr/local/bin/oxrift
-manager=/usr/local/bin/oxriftctl
+root=${OXRIFT_ROOT:-}
+local_mode=0
+if [[ -n $root ]]; then
+    local_mode=1
+    config_dir=${OXRIFT_CONFIG_DIR:-$root/etc/oxrift}
+    config="$config_dir/oxrift.yaml"
+    unit=${OXRIFT_UNIT:-$root/etc/systemd/system/oxrift.service}
+    binary=${OXRIFT_BINARY:-$root/usr/local/bin/oxrift}
+    manager=${OXRIFT_MANAGER:-$root/usr/local/bin/oxriftctl}
+    lock_file=${OXRIFT_LOCK:-$root/run/lock/oxrift-install.lock}
+else
+    config_dir=${OXRIFT_CONFIG_DIR:-/etc/oxrift}
+    config="$config_dir/oxrift.yaml"
+    unit=${OXRIFT_UNIT:-/etc/systemd/system/oxrift.service}
+    binary=${OXRIFT_BINARY:-/usr/local/bin/oxrift}
+    manager=${OXRIFT_MANAGER:-/usr/local/bin/oxriftctl}
+    lock_file=${OXRIFT_LOCK:-/run/lock/oxrift-install.lock}
+fi
+backup_root="$config_dir/backups"
+repository=${OXRIFT_REPOSITORY:-https://github.com/hajidishu/oxrift}
+api_key_from_env=${OXRIFT_API_KEY+x}
 
+is_custom_version() {
+    [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]
+}
+
+current_version() {
+    if [[ -x $binary ]]; then
+        "$binary" --version 2>/dev/null || true
+    fi
+}
+
+restart_service() {
+    if ((local_mode)); then
+        printf '本地演练模式：跳过 systemctl restart oxrift.service。\n'
+        return 0
+    fi
+    systemctl daemon-reload
+    systemctl enable oxrift.service
+    systemctl restart oxrift.service
+    systemctl is-active --quiet oxrift.service
+}
+
+backup_state() {
+    local label=${1:-manual} stamp dir
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
+    mkdir -p "$backup_root"
+    dir=$(mktemp -d "$backup_root/${stamp}-${label}-XXXXXX")
+    if [[ -f $config ]]; then cp -p "$config" "$dir/oxrift.yaml"; fi
+    if [[ -f $binary ]]; then cp -p "$binary" "$dir/oxrift"; fi
+    if [[ -f $manager ]]; then cp -p "$manager" "$dir/oxriftctl"; fi
+    if [[ -f $unit ]]; then cp -p "$unit" "$dir/oxrift.service"; fi
+    current_version > "$dir/version"
+    printf '%s\n' "$dir"
+}
+
+restore_backup() {
+    local source=$1
+    [[ -d $source ]] || fail "找不到备份目录：$source"
+    if [[ -f $source/oxrift.yaml ]]; then
+        install -d -m 0700 "$config_dir"
+        local staged
+        staged=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
+        cp -p "$source/oxrift.yaml" "$staged"
+        mv -f "$staged" "$config"
+    fi
+    if [[ -f $source/oxrift ]]; then
+        install -d "${binary%/*}"
+        local staged_binary
+        staged_binary=$(mktemp "${binary}.XXXXXXXX")
+        install -m 0755 "$source/oxrift" "$staged_binary"
+        mv -f "$staged_binary" "$binary"
+    fi
+    if [[ -f $source/oxriftctl ]]; then
+        install -d "${manager%/*}"
+        local staged_manager
+        staged_manager=$(mktemp "${manager}.XXXXXXXX")
+        install -m 0755 "$source/oxriftctl" "$staged_manager"
+        mv -f "$staged_manager" "$manager"
+    fi
+    if [[ -f $source/oxrift.service ]]; then
+        install -d "${unit%/*}"
+        install -m 0644 "$source/oxrift.service" "$unit"
+    fi
+    if [[ -f $source/oxrift.yaml ]]; then
+        "$binary" check --config "$config" || fail '回滚后的配置校验失败。'
+    fi
+    if [[ -f $unit && ! -L $unit ]] && (( ! local_mode )); then
+        systemctl daemon-reload
+    fi
+    restart_service
+    printf '已回滚到备份：%s\n' "$source"
+}
+
+latest_backup() {
+    [[ -d $backup_root ]] || fail "没有可用的备份目录：$backup_root"
+    local latest
+    latest=$(ls -1dt "$backup_root"/*/ 2>/dev/null | head -n 1 || true)
+    [[ -n $latest ]] || fail "没有可用的备份：$backup_root"
+    printf '%s' "${latest%/}"
+}
+
+resolve_backup() {
+    local name=${1:-}
+    if [[ -z $name ]]; then
+        latest_backup
+    elif [[ -d $name ]]; then
+        printf '%s' "$name"
+    elif [[ -d $backup_root/$name ]]; then
+        printf '%s' "$backup_root/$name"
+    else
+        fail "找不到备份：$name"
+    fi
+}
 
 manage() {
     local action=${1:-menu} choice
     if (($#)); then shift; fi
     if [[ $action == menu ]]; then
-        local -a actions=(edit start stop restart status log enable disable check update version uninstall exit)
-        local -a labels=('编辑配置并重启' '启动' '停止' '重启' '查看状态' '查看日志' '开启开机自启' '关闭开机自启' '检查配置' '更新内核' '查看版本' '卸载 Oxrift' '退出')
+        local -a actions=(edit start stop restart status log enable disable check update version backup rollback uninstall exit)
+        local -a labels=('编辑配置并重启' '启动' '停止' '重启' '查看状态' '查看日志' '开启开机自启' '关闭开机自启' '检查配置' '更新内核/升级' '查看版本' '备份配置与程序' '回滚到上一份备份' '卸载 Oxrift' '退出')
         local i color
         printf '\033[1;36mOxrift 管理\033[0m\n'
         for i in "${!actions[@]}"; do
             case ${actions[i]} in
                 stop|uninstall) color=31 ;;
-                edit|restart|update) color=33 ;;
+                edit|restart|update|rollback) color=33 ;;
                 status|log|check|version|exit) color=36 ;;
                 *) color=32 ;;
             esac
             printf '\033[1;%sm%2d. %s\033[0m\n' "$color" "$i" "${labels[i]}"
         done
         read -rp '请选择操作：' choice
-        [[ $choice =~ ^([0-9]|1[0-2])$ ]] || fail '无效的选项。'
+        [[ $choice =~ ^([0-9]|1[0-4])$ ]] || fail '无效的选项。'
         action=${actions[choice]}
     fi
     case $action in
         exit) exit 0 ;;
         help|-h|--help)
-            echo 'oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z]|uninstall]'
+            echo 'oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]'
             exit 0 ;;
         version) exec "$binary" --version ;;
-        start|stop|restart|status|enable|disable) exec systemctl "$action" oxrift.service ;;
-        log|logs) exec journalctl -u oxrift.service -n 100 -f ;;
+        start|stop|restart|status|enable|disable)
+            if ((local_mode)); then
+                echo "本地演练模式：跳过 systemctl $action oxrift.service。"
+                exit 0
+            fi
+            exec systemctl "$action" oxrift.service ;;
+        log|logs)
+            if ((local_mode)); then
+                echo '本地演练模式：没有 systemd journal。'
+                exit 0
+            fi
+            exec journalctl -u oxrift.service -n 100 -f ;;
         check) exec "$binary" check --config "$config" ;;
-        update) [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z]' ;;
+        backup)
+            [[ $# -eq 0 ]] || fail '用法：oxriftctl backup'
+            local path
+            path=$(backup_state manual)
+            printf '备份已创建：%s\n' "$path"
+            exit 0 ;;
+        rollback)
+            [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl rollback [备份名]'
+            exec 9>"$lock_file"
+            command -v flock >/dev/null && flock 9 || true
+            local target
+            target=$(resolve_backup "${1:-}")
+            restore_backup "$target"
+            exit 0 ;;
+        disable-node|enable-node)
+            [[ $# -eq 2 && -n $1 && -n $2 ]] || fail "用法：oxriftctl $action 绑定名 节点ID"
+            [[ -f $config ]] || fail "配置文件不存在：$config"
+            local backup
+            backup=$(backup_state "$action") || true
+            printf '修改前已备份到：%s\n' "$backup"
+            if [[ $action == disable-node ]]; then
+                "$binary" config disable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地停用节点失败。'
+            else
+                "$binary" config enable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地启用节点失败。'
+            fi
+            restart_service
+            exit 0 ;;
+        unbind)
+            [[ $# -eq 1 && -n $1 ]] || fail '用法：oxriftctl unbind 绑定名'
+            [[ -f $config ]] || fail "配置文件不存在：$config"
+            local backup
+            backup=$(backup_state "unbind") || true
+            printf '修改前已备份到：%s\n' "$backup"
+            "$binary" config unbind --config "$config" --name "$1" || fail '解绑面板失败。'
+            restart_service
+            exit 0 ;;
+        update)
+            [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z-xb.N]'
+            local target=${1:-}
+            [[ -x $manager ]] || fail "找不到管理脚本：$manager"
+            exec env OXRIFT_AS_INSTALLER=1 bash "$manager" ${target:+"$target"} ;;
         edit)
             local editor
             editor=$(command -v vim || command -v vi) || fail '请安装 vim 或 vi。'
             "$editor" "$config"
-            exec systemctl restart oxrift.service ;;
+            restart_service
+            exit 0 ;;
         uninstall)
             printf '是否卸载 Oxrift？\n'
             printf '\033[1;32m1. 不卸载\033[0m\n'
@@ -66,13 +225,21 @@ manage() {
                 echo '已取消卸载。'
                 exit 0
             fi
-            exec 9>/run/lock/oxrift-install.lock
-            flock -n 9 || fail '安装或更新正在进行中。'
-            systemctl disable --now oxrift.service
+            exec 9>"$lock_file"
+            if command -v flock >/dev/null; then flock -n 9 || fail '安装或更新正在进行中。'; fi
+            if (( ! local_mode )); then
+                systemctl disable --now oxrift.service
+            fi
             rm -f -- "$unit" "$binary" "$manager"
-            systemctl daemon-reload
+            if (( ! local_mode )); then
+                systemctl daemon-reload
+            fi
             if [[ $choice == 3 ]]; then
-                rm -rf --one-file-system -- "$config_dir"
+                if [[ $(uname -s) == Linux ]]; then
+                    rm -rf --one-file-system -- "$config_dir"
+                else
+                    rm -rf -- "$config_dir"
+                fi
                 echo '已卸载 Oxrift 并删除配置和缓存。'
             else
                 echo "已卸载 Oxrift，配置和缓存保留在 $config_dir。"
@@ -82,10 +249,12 @@ manage() {
     esac
 }
 
-if [[ ${0##*/} == oxriftctl ]]; then
-    [[ $EUID -eq 0 || ${1:-} =~ ^(help|--help|-h|version|status)$ ]] || fail '请用 root 用户运行。'
+if [[ ${0##*/} == oxriftctl && -z ${OXRIFT_AS_INSTALLER:-} ]]; then
+    if (( ! local_mode )); then
+        [[ $EUID -eq 0 || ${1:-} =~ ^(help|--help|-h|version|status)$ ]] || fail '请用 root 用户运行。'
+    fi
     manage "$@"
-    if (($#)); then shift; fi
+    exit 0
 fi
 
 while (($#)); do
@@ -104,8 +273,9 @@ while (($#)); do
             shift 2
             ;;
         -h|--help)
-            echo 'bash install.sh [vX.Y.Z] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
-            echo 'v2node --node-id 12,13 | xbnode --machine-id 7 | ppanel --server-id 3,4'
+            echo 'bash install.sh [vX.Y.Z-xb.N] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
+            echo 'v2node --node-id 12,13 | xbnode --node-id 12,13（普通节点） | xbnode --machine-id 7（机器模式） | ppanel --server-id 3,4'
+            echo '未传 --api-key 时会在终端隐藏输入；也可用环境变量 OXRIFT_API_KEY。'
             exit 0 ;;
         -*) fail "未知选项：$1" ;;
         *) [[ -z $version ]] || fail '版本参数错误。'
@@ -117,12 +287,32 @@ done
 case $panel_interface in
     '') [[ -z $api_host$api_key$ids$panel_name ]] || fail '请填写 --interface。' ;;
     v2node) [[ $id_option == --node-id ]] || fail 'V2Node 需要 --node-id。' ;;
-    xbnode) [[ $id_option == --machine-id && $ids != *,* ]] || fail 'XBNode 需要单个 --machine-id。' ;;
+    xbnode) [[ $id_option == --node-id || ( $id_option == --machine-id && $ids != *,* ) ]] || fail 'XBNode 普通节点需要 --node-id（可多个），机器模式需要单个 --machine-id。' ;;
     ppanel) [[ $id_option == --server-id ]] || fail 'PPanel 需要 --server-id。' ;;
     *) fail '支持 v2node、xbnode 和 ppanel。' ;;
 esac
 if [[ -n $panel_interface ]]; then
-    [[ -n $api_host && -n $api_key ]] || fail '请提供 --api-host 和 --api-key。'
+    if [[ -z $api_key && -n ${OXRIFT_API_KEY+x} ]]; then
+        api_key=$OXRIFT_API_KEY
+    fi
+    if [[ -z $api_key && -z $api_host ]]; then
+        fail '请提供 --api-host 和 --api-key。'
+    fi
+    if [[ -z $api_key ]]; then
+        [[ -n $api_host && -n $ids ]] || fail '请提供 --api-host、ID 和 --api-key。'
+        if [[ -r /dev/tty ]]; then
+            IFS= read -rsp '请输入面板通讯密钥（输入不回显）：' api_key </dev/tty || true
+            printf '\n' >&2
+        elif [[ -t 0 ]]; then
+            IFS= read -rsp '请输入面板通讯密钥（输入不回显）：' api_key || true
+            printf '\n' >&2
+        else
+            fail '请提供 --api-key 或 OXRIFT_API_KEY；隐藏输入需要交互终端。'
+        fi
+        [[ -n $api_key ]] || fail '未输入通讯密钥。'
+    fi
+    [[ -n $api_host ]] || fail '请提供 --api-host。'
+    [[ -n $ids ]] || fail '请提供 ID 参数。'
     [[ $api_host$api_key != *[[:cntrl:]]* ]] || fail '地址和密钥不能包含控制字符。'
     [[ -z $panel_name || $panel_name =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || fail '请使用字母或下划线开头的名称，可含数字和短横线。'
     [[ $ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'ID 必须是正整数，多个 ID 用英文逗号分隔。'
@@ -155,19 +345,30 @@ dependencies() {
     fi
 }
 
-[[ $EUID -eq 0 ]] || fail '请用 root 用户运行。'
-[[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail '需要运行 systemd 的 Linux 系统。'
-
-case $(uname -m) in
-    x86_64) asset=oxrift-linux-amd64 ;;
-    aarch64) asset=oxrift-linux-arm64 ;;
-    *) fail '支持 x86_64 和 aarch64。' ;;
-esac
-
-dependencies
-for command in curl sha256sum systemctl flock awk; do
-    command -v "$command" >/dev/null || fail "缺少命令 $command。"
-done
+if (( ! local_mode )); then
+    [[ $EUID -eq 0 ]] || fail '请用 root 用户运行。'
+    [[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail '需要运行 systemd 的 Linux 系统。'
+    case $(uname -m) in
+        x86_64) asset=oxrift-linux-amd64 ;;
+        aarch64) asset=oxrift-linux-arm64 ;;
+        *) fail '支持 x86_64 和 aarch64。' ;;
+    esac
+    dependencies
+    for command in curl sha256sum systemctl flock awk; do
+        command -v "$command" >/dev/null || fail "缺少命令 $command。"
+    done
+else
+    case $(uname -s):$(uname -m) in
+        Linux:x86_64|Linux:amd64) asset=oxrift-linux-amd64 ;;
+        Linux:aarch64|Linux:arm64) asset=oxrift-linux-arm64 ;;
+        Darwin:x86_64) asset=oxrift-macos-amd64 ;;
+        Darwin:arm64) asset=oxrift-macos-arm64 ;;
+        *) fail '支持 Linux/Darwin 的 x86_64 和 arm64。' ;;
+    esac
+    for command in curl sha256sum awk; do
+        command -v "$command" >/dev/null || fail "缺少命令 $command。"
+    done
+fi
 
 work_dir=$(mktemp -d)
 staged_binary=
@@ -185,42 +386,56 @@ cleanup() {
 }
 trap cleanup EXIT
 
-exec 9>/run/lock/oxrift-install.lock
-flock 9
+mkdir -p "${lock_file%/*}"
+exec 9>"$lock_file"
+if command -v flock >/dev/null; then flock 9; fi
 
 [[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
 
-repository=https://github.com/hajidishu/oxrift
 if [[ -z $version ]]; then
-    latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest")
+    latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest") ||
+        fail '无法查询最新版本，请显式指定版本（如 v0.0.7-xb.1）或设置 OXRIFT_REPOSITORY。'
     version=${latest##*/}
 fi
-[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '版本格式应为 v0.0.1。'
+[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-xb\.[0-9]+)?$ ]] || fail '版本格式应为 v0.0.1 或 v0.0.1-xb.1。'
+if ! is_custom_version "$version" && [[ ${OXRIFT_ALLOW_UPSTREAM:-0} != 1 ]]; then
+    fail "拒绝安装非定制版本 $version，避免误装原版或覆盖定制版。请设置 OXRIFT_REPOSITORY 指向带 -xb.N 定制版本的发布源，或显式指定定制版本；如确需安装原版请设置 OXRIFT_ALLOW_UPSTREAM=1。"
+fi
 release_url="$repository/releases/download/$version"
 
-curl -fsSL --retry 3 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
+curl -fsSL --retry 3 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS" || fail '无法下载 SHA256SUMS。'
 expected=$(awk -v asset="$asset" '$2 == asset { print $1 }' "$work_dir/SHA256SUMS")
-if [[ -z $expected && $version == v0.0.1 ]]; then
+if [[ -z $expected && $version == v0.0.1* ]]; then
     command -v tar >/dev/null || fail '安装旧版压缩包需要 tar。'
     asset+=.tar.gz
     expected=$(awk -v asset="$asset" '$2 == asset { print $1 }' "$work_dir/SHA256SUMS")
 fi
 [[ $expected =~ ^[0-9a-f]{64}$ ]] || fail "找不到 $asset 的 SHA-256。"
 download="$work_dir/$asset"
-curl -fsSL --retry 3 "$release_url/$asset" -o "$download"
-(cd "$work_dir" && printf '%s  %s\n' "$expected" "$asset" | sha256sum --check --status) \
-    || fail '下载文件的 SHA-256 校验失败。'
+curl -fsSL --retry 3 "$release_url/$asset" -o "$download" || fail "无法下载 $asset。"
+actual=$(sha256sum "$download" | awk '{print $1}')
+[[ $actual == "$expected" ]] || fail '下载文件的 SHA-256 校验失败。'
 if [[ $asset == *.tar.gz ]]; then
     tar --no-same-owner -xzf "$download" -C "$work_dir" oxrift
     download="$work_dir/oxrift"
 else
     chmod u+x "$download"
 fi
-[[ $("$download" --version) == "oxrift ${version#v}" ]] || fail '无法运行当前版本的二进制文件。'
+expected_version=${version#v}
+[[ $("$download" --version) == "oxrift $expected_version" ]] || fail '无法运行当前版本的二进制文件或版本与目标不一致。'
+if is_custom_version "$version" && [[ $("$download" --version) != *-xb.* ]]; then
+    fail '定制版本二进制缺少 -xb 后缀标识。'
+fi
 
 if [[ ! -d $config_dir ]]; then
     install -d -m 0700 "$config_dir"
 fi
+backup_path=
+if [[ -f $config || -f $binary || -f $manager || -f $unit ]]; then
+    backup_path=$(backup_state pre-install)
+    printf '已备份现有安装：%s\n' "$backup_path"
+fi
+
 config_to_check=$config
 if [[ ! -e $config || -n $panel_interface ]]; then
     staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
@@ -233,7 +448,7 @@ if [[ ! -e $config || -n $panel_interface ]]; then
         printf '%s' "$api_key" | "$download" config add --config "$staged_config" \
             --interface "$panel_interface" --api-host "$api_host" "$id_option" "$ids" \
             --name "${panel_name:-panel}" --api-key-stdin \
-            || fail '无法追加面板，请检查配置并确认目标版本支持 config add。'
+            || fail '无法追加面板，请检查配置并确认目标版本支持 config add（xbnode --node-id 为定制版功能）。'
     fi
     config_to_check=$staged_config
 fi
@@ -241,25 +456,26 @@ fi
 install -d "${binary%/*}"
 staged_binary=$(mktemp "${binary}.XXXXXXXX")
 install -m 0755 "$download" "$staged_binary"
-"$staged_binary" check --config "$config_to_check"
+"$staged_binary" check --config "$config_to_check" || fail '内核配置校验失败。'
 if [[ ! $0 -ef $manager ]]; then
     staged_manager=$(mktemp "${manager}.XXXXXXXX")
-    install -m 0755 -- "$0" "$staged_manager"
+    install -m 0755 "$0" "$staged_manager"
 fi
 if [[ -n $staged_config ]]; then
     if ! cmp -s "$staged_config" "$config"; then
         if [[ -f $config && -f $unit ]] && grep -qE '^User=[^[:space:]]+' "$unit"; then
-            chown --reference="$config" "$staged_config"
-            chmod --reference="$config" "$staged_config"
+            chown --reference="$config" "$staged_config" 2>/dev/null || true
+            chmod --reference="$config" "$staged_config" 2>/dev/null || true
         fi
-        mv -fT -- "$staged_config" "$config"
+        mv -f "$staged_config" "$config"
     fi
 fi
-mv -fT -- "$staged_binary" "$binary"
+mv -f "$staged_binary" "$binary"
 if [[ -n $staged_manager ]]; then
-    mv -fT -- "$staged_manager" "$manager"
+    mv -f "$staged_manager" "$manager"
 fi
 
+install -d "${unit%/*}"
 cat > "$work_dir/oxrift.service" <<'UNIT'
 [Unit]
 Description=Oxrift proxy core
@@ -280,24 +496,34 @@ NoNewPrivileges=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
+if [[ -n $root ]]; then
+    sed -i.bak \
+        -e "s|WorkingDirectory=/etc/oxrift|WorkingDirectory=$config_dir|" \
+        -e "s|/usr/local/bin/oxrift run --config /etc/oxrift/oxrift.yaml|$binary run --config $config|" \
+        "$work_dir/oxrift.service"
+    rm -f "$work_dir/oxrift.service.bak"
+fi
 # Migrate only the original installer unit. Leave administrator units alone.
-if [[ ! -L $unit ]] && { [[ ! -e $unit ]] || cmp -s "$unit" <(sed '/^Type=exec$/a User=oxrift\nGroup=oxrift' "$work_dir/oxrift.service"); }; then
-    if [[ -e $unit ]]; then
-        systemctl stop oxrift.service
-        if [[ -d $config_dir/.oxrift-cache && ! -L $config_dir/.oxrift-cache ]]; then
-            chown -hR root:root "$config_dir/.oxrift-cache"
+if (( ! local_mode )); then
+    if [[ ! -L $unit ]] && { [[ ! -e $unit ]] || cmp -s "$unit" <(sed '/^Type=exec$/a User=oxrift\nGroup=oxrift' "$work_dir/oxrift.service"); }; then
+        if [[ -e $unit ]]; then
+            systemctl stop oxrift.service
+            if [[ -d $config_dir/.oxrift-cache && ! -L $config_dir/.oxrift-cache ]]; then
+                chown -hR root:root "$config_dir/.oxrift-cache"
+            fi
+            chmod 0700 "$config_dir"
+            if [[ ! -L $config ]]; then
+                chown root:root "$config"
+                chmod 0600 "$config"
+            fi
         fi
-        chmod 0700 "$config_dir"
-        if [[ ! -L $config ]]; then
-            chown root:root "$config"
-            chmod 0600 "$config"
-        fi
+        install -m 0644 "$work_dir/oxrift.service" "$unit"
     fi
-    install -m 0644 "$work_dir/oxrift.service" "$unit"
+else
+    if [[ ! -e $unit ]]; then
+        install -m 0644 "$work_dir/oxrift.service" "$unit"
+    fi
 fi
 
-systemctl daemon-reload
-systemctl enable oxrift.service
-systemctl restart oxrift.service
-systemctl is-active --quiet oxrift.service
-printf 'Oxrift %s 已安装并启动。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$config"
+restart_service
+printf 'Oxrift %s 已安装%s。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$( ((local_mode)) && echo '（本地演练模式，未启动 systemd）' || echo '并启动' )" "$config"

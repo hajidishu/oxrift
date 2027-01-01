@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Local install/upgrade/backup/rollback drill for Xboard node mode in an
+# isolated OXRIFT_ROOT temp directory. Uses a local file:// release directory
+# and a host-built binary; does not touch system directories or network.
+set -euo pipefail
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$repo"
+log() { printf '[install-drill] %s\n' "$*"; }
+fail() { printf '[install-drill] FAILED: %s\n' "$*" >&2; exit 1; }
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/oxrift-install-drill-XXXXXX")
+root="$work/root"
+release="$work/release"
+dist="$work/dist"
+mkdir -p "$root" "$release" "$dist"
+cleanup() { rm -rf -- "$work"; }
+trap cleanup EXIT
+
+package_release() {
+    local version=$1
+    local out=$work/release-build-$version
+    rm -rf "$out"
+    log "building host dev binary for v$version"
+    bash scripts/build-release.sh --version "$version" --profile dev --out-dir "$out" >/dev/null
+    local platform asset
+    platform=$(tr -d '\r\n' < "$out/PLATFORM")
+    case $platform in
+        linux-amd64) asset=oxrift-linux-amd64 ;;
+        linux-arm64) asset=oxrift-linux-arm64 ;;
+        macos-amd64) asset=oxrift-macos-amd64 ;;
+        macos-arm64) asset=oxrift-macos-arm64 ;;
+        *) fail "unexpected host platform $platform" ;;
+    esac
+    local dir="$release/releases/download/v$version"
+    mkdir -p "$dir"
+    install -m 0755 "$out/$asset" "$dir/$asset"
+    (cd "$dir" && sha256sum "$asset" > SHA256SUMS)
+    printf '%s\n' "$dir"
+}
+
+log "work directory: $work"
+v1=0.0.7-xb.1
+v2=0.0.7-xb.2
+dir1=$(package_release "$v1")
+package_release "$v2" >/dev/null
+
+common=(OXRIFT_ROOT="$root" OXRIFT_REPOSITORY="file://$release")
+secret='drill-hidden-token-value'
+
+# 1. Reject non-custom upstream version to prevent overwriting custom installs.
+log "checking non-custom version rejection"
+if env "${common[@]}" OXRIFT_ALLOW_UPSTREAM=0 \
+    bash scripts/install.sh v0.0.7 --interface xbnode --api-host https://panel.example.com \
+    --node-id 12,13 --name xboard_local --api-key "$secret" >"$work/reject.log" 2>&1; then
+    fail 'non-custom version was not rejected'
+fi
+grep -q '拒绝安装非定制版本' "$work/reject.log" || fail 'missing non-custom rejection message'
+log "non-custom version rejected as expected"
+
+# 2. First install with hidden interactive key input via pty.
+log "installing v$v1 with hidden key input (pty)"
+set +e
+env "${common[@]}" DRILL_INPUT="$secret" \
+    python3 scripts/drills/pty_hidden_input.py bash scripts/install.sh "v$v1" \
+    --interface xbnode --api-host https://panel.example.com --node-id 12,13 --name xboard_local \
+    >"$work/pty-install.log" 2>&1
+pty_status=$?
+set -e
+[[ $pty_status -eq 0 ]] || { cat "$work/pty-install.log" >&2; fail "pty install failed with $pty_status"; }
+if grep -Fq "$secret" "$work/pty-install.log"; then
+    fail 'hidden key input echoed the secret to the terminal output'
+fi
+log "hidden key input did not echo the secret"
+
+config="$root/etc/oxrift/oxrift.yaml"
+binary="$root/usr/local/bin/oxrift"
+manager="$root/usr/local/bin/oxriftctl"
+[[ "$($binary --version)" == "oxrift $v1" ]] || fail 'installed binary version mismatch'
+grep -Fx '    interface: xbnode' "$config" >/dev/null || fail 'missing xbnode interface in config'
+grep -Fx '    mode: node' "$config" >/dev/null || fail 'missing mode: node in config'
+grep -Fx '    node_ids: [12, 13]' "$config" >/dev/null || fail 'missing node_ids in config'
+grep -Fq "$secret" "$config" || fail 'token missing from config'
+"$binary" check --config "$config" >/dev/null || fail 'installed config check failed'
+log "first install verified (config retains node mode settings)"
+
+# 3. Upgrade to v2 while adding another panel binding.
+log "upgrading to v$v2 with an added binding"
+upgrade_log="$work/upgrade.log"
+env "${common[@]}" OXRIFT_API_KEY="$secret" bash scripts/install.sh "v$v2" \
+    --interface xbnode --api-host https://panel.example.com --node-id 14 --name extra \
+    >"$upgrade_log" 2>&1 || { cat "$upgrade_log" >&2; fail 'upgrade failed'; }
+[[ "$($binary --version)" == "oxrift $v2" ]] || fail 'upgrade binary version mismatch'
+grep -Fx '    node_ids: [12, 13]' "$config" >/dev/null || fail 'upgrade lost original binding'
+grep -Fq '"extra":' "$config" || fail 'upgrade did not add extra binding'
+backup_path=$(grep -oE "$root/etc/oxrift/backups/[^ ]+" "$upgrade_log" | tail -n 1)
+[[ -n $backup_path && -d $backup_path ]] || fail 'upgrade did not create a pre-install backup'
+[[ -f $backup_path/oxrift.yaml && -f $backup_path/oxrift ]] || fail 'backup is missing config or binary'
+[[ "$("$backup_path/oxrift" --version)" == "oxrift $v1" ]] || fail 'backup binary is not the previous version'
+log "upgrade verified, backup at $backup_path"
+
+# 4. Manager commands: hidden local disable/enable, backup, unbind.
+log "testing manager disable-node/enable-node/backup/unbind"
+env "${common[@]}" "$manager" disable-node xboard_local 13 >"$work/disable.log" 2>&1 \
+    || { cat "$work/disable.log" >&2; fail 'disable-node failed'; }
+grep -Fq 'disabled_node_ids:' "$config" && grep -Fq -- '- 13' "$config" || fail 'disable-node did not update config'
+env "${common[@]}" "$manager" enable-node xboard_local 13 >"$work/enable.log" 2>&1 \
+    || { cat "$work/enable.log" >&2; fail 'enable-node failed'; }
+if grep -Fq 'disabled_node_ids' "$config"; then fail 'enable-node did not clear disabled ids'; fi
+cmp_before=$(sha256sum "$config" | awk '{print $1}')
+env "${common[@]}" "$manager" backup >"$work/manual-backup.log" 2>&1 \
+    || { cat "$work/manual-backup.log" >&2; fail 'manual backup failed'; }
+manual_backup=$(grep -oE "$root/etc/oxrift/backups/[^ ]+" "$work/manual-backup.log" | tail -n 1)
+[[ -d $manual_backup ]] || fail 'manual backup directory missing'
+[[ "$(sha256sum "$config" | awk '{print $1}')" == "$cmp_before" ]] || fail 'backup modified live config'
+env "${common[@]}" "$manager" unbind extra >"$work/unbind.log" 2>&1 \
+    || { cat "$work/unbind.log" >&2; fail 'unbind failed'; }
+if grep -Fq 'extra:' "$config"; then fail 'unbind did not remove extra binding'; fi
+log "manager commands verified"
+
+# 5. Rollback restores previous version and configuration.
+log "rolling back to pre-upgrade backup"
+env "${common[@]}" "$manager" rollback "$(basename "$backup_path")" >"$work/rollback.log" 2>&1 \
+    || { cat "$work/rollback.log" >&2; fail 'rollback failed'; }
+[[ "$($binary --version)" == "oxrift $v1" ]] || fail 'rollback did not restore previous binary version'
+grep -Fx '    node_ids: [12, 13]' "$config" >/dev/null || fail 'rollback lost original config'
+grep -Fq "$secret" "$config" || fail 'rollback lost token config'
+if grep -Fq 'extra:' "$config"; then fail 'rollback did not restore config snapshot'; fi
+"$binary" check --config "$config" >/dev/null || fail 'rollback config check failed'
+log "rollback verified (v$v1 restored, config preserved/restored)"
+
+# 6. Manager update action upgrades to the next custom version.
+log "testing manager update to v$v2"
+env "${common[@]}" "$manager" update "v$v2" >"$work/update.log" 2>&1 \
+    || { cat "$work/update.log" >&2; fail 'manager update failed'; }
+[[ "$($binary --version)" == "oxrift $v2" ]] || fail 'manager update did not install v2'
+grep -Fx '    node_ids: [12, 13]' "$config" >/dev/null || fail 'manager update lost node config'
+grep -Fq "$secret" "$config" || fail 'manager update lost token config'
+log "manager update verified"
+
+log "install/upgrade/backup/rollback drill PASSED"

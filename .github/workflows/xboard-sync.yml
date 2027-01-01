@@ -1,0 +1,157 @@
+name: Xboard custom sync and release gate
+
+# Detects the latest official stable Oxrift release, merges it into the
+# custom Xboard branch, runs regression tests, builds Linux AMD64 + ARM64,
+# and only when every gate passes packages a versioned -xb.N release bundle.
+# It never pushes commits/tags, creates remotes, publishes releases, or deploys.
+
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Official stable tag to sync (vX.Y.Z); empty detects latest stable release tag'
+        required: false
+        default: ''
+      revision:
+        description: 'Custom -xb.N revision number; empty selects next unused revision'
+        required: false
+        default: ''
+  push:
+    branches: [custom/xboard-node]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xboard-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_VERSION: '1.92.0'
+  AWS_LC_SYS_PREBUILT_NASM: '1'
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev
+      - name: Set up Rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: Sync upstream stable release
+        run: |
+          git config user.name 'oxrift-xboard sync bot'
+          git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
+          args=(--merge-only --version-out version.env)
+          if [[ -n "${{ inputs.upstream_ref }}" ]]; then args+=(--upstream-ref "${{ inputs.upstream_ref }}"); fi
+          if [[ -n "${{ inputs.revision }}" ]]; then args+=(--revision "${{ inputs.revision }}"); fi
+          bash scripts/sync-upstream.sh "${args[@]}"
+          cat version.env >> "$GITHUB_ENV"
+      - name: Regression tests
+        run: cargo +"$RUST_VERSION" test --locked --workspace
+      - name: Build Linux AMD64 custom release
+        run: |
+          bash -n scripts/install.sh scripts/sync-upstream.sh scripts/build-release.sh scripts/package-release.sh
+          bash scripts/build-release.sh --version "$CUSTOM_VERSION" --target x86_64-unknown-linux-gnu --out-dir dist
+          test "$(./dist/oxrift-linux-amd64 --version)" = "oxrift $CUSTOM_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-amd64
+          path: dist/
+          if-no-files-found: error
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake clang libclang-dev
+      - name: Set up Rust
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: Sync upstream stable release
+        run: |
+          git config user.name 'oxrift-xboard sync bot'
+          git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
+          args=(--merge-only --version-out version.env)
+          if [[ -n "${{ inputs.upstream_ref }}" ]]; then args+=(--upstream-ref "${{ inputs.upstream_ref }}"); fi
+          if [[ -n "${{ inputs.revision }}" ]]; then args+=(--revision "${{ inputs.revision }}"); fi
+          bash scripts/sync-upstream.sh "${args[@]}"
+          cat version.env >> "$GITHUB_ENV"
+      - name: Build Linux ARM64 custom release
+        run: |
+          bash scripts/build-release.sh --version "$CUSTOM_VERSION" --target aarch64-unknown-linux-gnu --out-dir dist
+          test "$(./dist/oxrift-linux-arm64 --version)" = "oxrift $CUSTOM_VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-arm64
+          path: dist/
+          if-no-files-found: error
+
+  release-gate:
+    needs: [linux-amd64, linux-arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: linux-amd64
+          path: artifacts/linux-amd64
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: linux-arm64
+          path: artifacts/linux-arm64
+      - name: Package custom -xb.N release bundle
+        run: |
+          set -euo pipefail
+          version_amd64=$(tr -d '\r\n' < artifacts/linux-amd64/VERSION)
+          version_arm64=$(tr -d '\r\n' < artifacts/linux-arm64/VERSION)
+          if [[ "$version_amd64" != "$version_arm64" ]]; then
+            echo "Version mismatch between Linux AMD64 ($version_amd64) and ARM64 ($version_arm64)" >&2
+            exit 1
+          fi
+          if [[ ! "$version_amd64" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]; then
+            echo "Refusing to package non-custom version: $version_amd64" >&2
+            exit 1
+          fi
+          mkdir -p bundle
+          cp artifacts/linux-amd64/oxrift-linux-amd64 bundle/
+          cp artifacts/linux-amd64/oxrift-linux-amd64.sha256 bundle/
+          cp artifacts/linux-amd64/oxrift-linux-amd64.version bundle/
+          cp artifacts/linux-amd64/oxrift-linux-amd64.platform bundle/
+          cp artifacts/linux-arm64/oxrift-linux-arm64 bundle/
+          cp artifacts/linux-arm64/oxrift-linux-arm64.sha256 bundle/
+          cp artifacts/linux-arm64/oxrift-linux-arm64.version bundle/
+          cp artifacts/linux-arm64/oxrift-linux-arm64.platform bundle/
+          printf '%s\n' "$version_amd64" > bundle/VERSION
+          bash scripts/package-release.sh --version "$version_amd64" --input-dir bundle --out-dir release --require-linux
+          {
+            echo "## Oxrift Xboard custom release gate passed"
+            echo ""
+            echo "- Version: \`$version_amd64\`"
+            echo "- Tag: \`v$version_amd64\`"
+            echo "- Platforms: Linux AMD64, Linux ARM64"
+            echo "- Artifacts: \`release/\` uploaded as workflow artifact"
+            echo ""
+            echo "No git push, release publication, or deployment was performed by this workflow."
+            echo "A maintainer must review and publish the artifacts manually."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: oxrift-xboard-custom-release
+          path: release/
+          if-no-files-found: error

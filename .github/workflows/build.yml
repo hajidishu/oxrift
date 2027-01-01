@@ -71,6 +71,11 @@ jobs:
           cp "target/$TARGET/release/$BINARY" "dist/$ASSET"
       - name: Verify systemd installer
         if: runner.os == 'Linux' && github.event_name != 'pull_request'
+        env:
+          # This upstream test installs an official (non -xb.N) release into a
+          # local file:// release directory; the custom installer refuses
+          # non-custom versions unless this explicit override is set.
+          OXRIFT_ALLOW_UPSTREAM: '1'
         run: |
           version=$("target/$TARGET/release/$BINARY" --version)
           tag="v${version#oxrift }"
