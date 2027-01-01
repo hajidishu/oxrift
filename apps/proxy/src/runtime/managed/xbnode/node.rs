@@ -190,3 +190,17 @@ async fn watch_node(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::inspect_task;
+
+    #[tokio::test]
+    async fn inspect_task_handles_normal_and_panicked_tasks() {
+        let ok = tokio::spawn(async {}).await;
+        inspect_task("test", "normal", ok, false);
+        let panicked = tokio::spawn(async { panic!("drill panic") }).await;
+        assert!(panicked.is_err());
+        inspect_task("test", "panicked", panicked, false);
+    }
+}

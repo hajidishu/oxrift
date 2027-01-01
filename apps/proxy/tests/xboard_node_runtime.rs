@@ -379,6 +379,10 @@ async fn runtime_node_mode_polls_falls_back_and_filters_disabled_nodes() {
         assert_eq!(report.body.get("node_id").and_then(Value::as_u64), Some(12));
         assert!(report.body.get("machine_id").is_none());
     }
+    assert_eq!(
+        locked.handshakes, 1,
+        "WS-disabled path must wait for the 300s re-detection interval"
+    );
     assert!(locked
         .records
         .iter()
