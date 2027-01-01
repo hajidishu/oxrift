@@ -35,6 +35,48 @@ backup_root="$config_dir/backups"
 repository=${OXRIFT_REPOSITORY:-https://github.com/hajidishu/oxrift}
 api_key_from_env=${OXRIFT_API_KEY+x}
 
+acquire_lock() {
+    local mode=${1:-}
+    mkdir -p "${lock_file%/*}"
+    exec 9>"$lock_file"
+    if command -v flock >/dev/null 2>&1; then
+        if [[ $mode == nonblocking ]]; then
+            flock -n 9 || fail '安装或更新正在进行中。'
+        else
+            flock 9
+        fi
+    fi
+}
+
+print_traffic_residue() {
+    local base="$config_dir/.oxrift-cache/traffic" file
+    local -a unconfirmed=() ready=()
+    local uc=0 rc=0
+    if [[ -d $base ]]; then
+        while IFS= read -r -d '' file; do
+            unconfirmed+=("$file")
+            uc=$((uc + 1))
+        done < <(find "$base" -type f -name '*.unconfirmed.json' -print0 2>/dev/null)
+        while IFS= read -r -d '' file; do
+            ready+=("$file")
+            rc=$((rc + 1))
+        done < <(find "$base" -type f -name '*.ready.json' -print0 2>/dev/null)
+    fi
+    if ((uc == 0 && rc == 0)); then
+        return 0
+    fi
+    printf '\033[1;33m[流量批次提醒] 发现 %d 份未确认批次（.unconfirmed.json）和 %d 份待发批次（.ready.json）。\033[0m\n' "$uc" "$rc"
+    printf '  流量缓存目录：%s\n' "$base"
+    for file in ${unconfirmed[@]+"${unconfirmed[@]}"}; do
+        printf '  未确认：%s\n' "$file"
+    done
+    for file in ${ready[@]+"${ready[@]}"}; do
+        printf '  待发：%s\n' "$file"
+    done
+    printf '  请人工核对面板流量后再处理；这些批次不会被自动删除或重放，严禁盲目重放 .unconfirmed.json 以免重复计费。\n'
+    return 0
+}
+
 is_custom_version() {
     [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]
 }
@@ -47,13 +89,20 @@ current_version() {
 
 restart_service() {
     if ((local_mode)); then
+        if [[ ${OXRIFT_DRILL_FAIL_RESTART:-0} == 1 ]]; then
+            printf '本地演练模式：模拟重启失败（OXRIFT_DRILL_FAIL_RESTART=1）。\n' >&2
+            return 1
+        fi
         printf '本地演练模式：跳过 systemctl restart oxrift.service。\n'
         return 0
     fi
-    systemctl daemon-reload
-    systemctl enable oxrift.service
-    systemctl restart oxrift.service
-    systemctl is-active --quiet oxrift.service
+    systemctl daemon-reload || return 1
+    systemctl enable oxrift.service || return 1
+    systemctl restart oxrift.service || return 1
+    systemctl is-active --quiet oxrift.service || return 1
+    sleep 2
+    systemctl is-active --quiet oxrift.service || return 1
+    return 0
 }
 
 backup_state() {
@@ -175,32 +224,45 @@ manage() {
     case $action in
         exit) exit 0 ;;
         help|-h|--help)
-            echo 'oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]'
+            echo 'oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|traffic-status|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]'
             exit 0 ;;
         version) exec "$binary" --version ;;
-        start|stop|restart|status|enable|disable)
+        start|stop|restart|enable|disable)
             if ((local_mode)); then
                 echo "本地演练模式：跳过 systemctl $action oxrift.service。"
                 exit 0
             fi
             exec systemctl "$action" oxrift.service ;;
+        status)
+            print_traffic_residue
+            if ((local_mode)); then
+                echo '本地演练模式：跳过 systemctl status oxrift.service。'
+                exit 0
+            fi
+            exec systemctl status oxrift.service ;;
         log|logs)
             if ((local_mode)); then
                 echo '本地演练模式：没有 systemd journal。'
                 exit 0
             fi
             exec journalctl -u oxrift.service -n 100 -f ;;
-        check) exec "$binary" check --config "$config" ;;
+        traffic-status)
+            print_traffic_residue
+            exit 0 ;;
+        check)
+            print_traffic_residue
+            exec "$binary" check --config "$config" ;;
         backup)
             [[ $# -eq 0 ]] || fail '用法：oxriftctl backup'
+            acquire_lock
+            print_traffic_residue
             local path
             path=$(backup_state manual)
             printf '备份已创建：%s\n' "$path"
             exit 0 ;;
         rollback)
             [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl rollback [备份名]'
-            exec 9>"$lock_file"
-            command -v flock >/dev/null && flock 9 || true
+            acquire_lock
             local target
             target=$(resolve_backup "${1:-}")
             restore_backup "$target"
@@ -208,6 +270,10 @@ manage() {
         disable-node|enable-node)
             [[ $# -eq 2 && -n $1 && -n $2 ]] || fail "用法：oxriftctl $action 绑定名 节点ID"
             [[ -f $config ]] || fail "配置文件不存在：$config"
+            acquire_lock
+            if [[ $action == disable-node ]]; then
+                print_traffic_residue
+            fi
             local backup
             backup=$(backup_state "$action") || true
             printf '修改前已备份到：%s\n' "$backup"
@@ -216,16 +282,18 @@ manage() {
             else
                 "$binary" config enable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地启用节点失败。'
             fi
-            restart_service
+            restart_service || fail '重启服务失败。'
             exit 0 ;;
         unbind)
             [[ $# -eq 1 && -n $1 ]] || fail '用法：oxriftctl unbind 绑定名'
             [[ -f $config ]] || fail "配置文件不存在：$config"
+            acquire_lock
+            print_traffic_residue
             local backup
             backup=$(backup_state "unbind") || true
             printf '修改前已备份到：%s\n' "$backup"
             "$binary" config unbind --config "$config" --name "$1" || fail '解绑面板失败。'
-            restart_service
+            restart_service || fail '重启服务失败。'
             exit 0 ;;
         update)
             [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z-xb.N]'
@@ -236,7 +304,7 @@ manage() {
             local editor
             editor=$(command -v vim || command -v vi) || fail '请安装 vim 或 vi。'
             "$editor" "$config"
-            restart_service
+            restart_service || fail '重启服务失败。'
             exit 0 ;;
         uninstall)
             printf '是否卸载 Oxrift？\n'
@@ -248,8 +316,7 @@ manage() {
                 echo '已取消卸载。'
                 exit 0
             fi
-            exec 9>"$lock_file"
-            if command -v flock >/dev/null; then flock -n 9 || fail '安装或更新正在进行中。'; fi
+            acquire_lock nonblocking
             if (( ! local_mode )); then
                 systemctl disable --now oxrift.service
             fi
@@ -409,9 +476,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "${lock_file%/*}"
-exec 9>"$lock_file"
-if command -v flock >/dev/null; then flock 9; fi
+acquire_lock
 
 [[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
 
@@ -548,5 +613,16 @@ else
     fi
 fi
 
-restart_service
+if ! restart_service; then
+    if [[ -n $backup_path && -d $backup_path ]]; then
+        printf '服务重启或启动检查失败，正在自动回滚到升级前备份：%s\n' "$backup_path" >&2
+        if ( unset OXRIFT_DRILL_FAIL_RESTART; restore_backup "$backup_path" ); then
+            printf '服务启动失败，已自动恢复备份：%s\n' "$backup_path" >&2
+        else
+            printf '自动回滚失败，请人工执行：oxriftctl rollback %s\n' "$(basename "$backup_path")" >&2
+        fi
+        exit 1
+    fi
+    fail '服务重启失败，且没有可用备份可自动回滚。'
+fi
 printf 'Oxrift %s 已安装%s。运行 oxriftctl 管理服务。配置文件：%s\n' "$version" "$( ((local_mode)) && echo '（本地演练模式，未启动 systemd）' || echo '并启动' )" "$config"

@@ -103,11 +103,18 @@ clone_custom "$work/success"
     cd "$work/success"
     OXRIFT_BUILD_PROFILE=dev \
         bash scripts/sync-upstream.sh --upstream-repo "$work/upstream-ok" --out-dir dist \
-        >"$work/success.log" 2>&1
+        --version-out version.env >"$work/success.log" 2>&1
 ) || { cat "$work/success.log" >&2; fail 'success sync drill failed'; }
 grep -q 'custom version: 0.0.8-xb.1' "$work/success.log" || fail 'missing custom version log'
 [[ -f "$work/success/dist/release-manifest.json" ]] || fail 'missing release manifest'
 grep -q '"version":"0.0.8-xb.1"' "$work/success/dist/release-manifest.json" || fail 'manifest version mismatch'
+[[ -s "$work/success/version.env" ]] || fail 'missing version.env'
+grep -Eq '^BASE_COMMIT=[0-9a-f]{40}$' "$work/success/version.env" || fail 'version.env missing BASE_COMMIT'
+grep -Eq '^UPSTREAM_COMMIT=[0-9a-f]{40}$' "$work/success/version.env" || fail 'version.env missing UPSTREAM_COMMIT'
+base_commit=$(sed -n 's/^BASE_COMMIT=//p' "$work/success/version.env")
+upstream_commit=$(sed -n 's/^UPSTREAM_COMMIT=//p' "$work/success/version.env")
+[[ "$(git -C "$work/success" rev-parse "v0.0.8^{commit}")" == "$upstream_commit" ]] || fail 'UPSTREAM_COMMIT mismatch'
+[[ "$(git -C "$work/success" rev-parse 'HEAD^1')" == "$base_commit" ]] || fail 'BASE_COMMIT mismatch with merge first parent'
 [[ "$(tr -d '\r\n' < "$work/success/dist/VERSION")" == '0.0.8-xb.1' ]] || fail 'VERSION mismatch'
 grep -q '^version = "0.0.8"' "$work/success/Cargo.toml" || fail 'merged Cargo.toml not at 0.0.8'
 grep -q 'fake upstream v0.0.8 drill change' "$work/success/docs/TODO.md" || fail 'upstream commit was not merged'

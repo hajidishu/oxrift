@@ -101,6 +101,8 @@ if ! git rev-parse -q --verify "refs/tags/$upstream_ref^{commit}" >/dev/null; th
     fi
 fi
 merge_target=$(git rev-parse "refs/tags/$upstream_ref^{commit}")
+base_commit=$(git rev-parse HEAD)
+upstream_commit=$merge_target
 created_merge=0
 
 if git merge-base --is-ancestor "$merge_target" HEAD; then
@@ -163,6 +165,8 @@ if [[ -n $version_out ]]; then
         printf 'CUSTOM_VERSION=%s\n' "$custom_version"
         printf 'CUSTOM_TAG=%s\n' "$custom_tag"
         printf 'UPSTREAM_TAG=%s\n' "$upstream_ref"
+        printf 'BASE_COMMIT=%s\n' "$base_commit"
+        printf 'UPSTREAM_COMMIT=%s\n' "$upstream_commit"
     } > "$version_out"
 fi
 

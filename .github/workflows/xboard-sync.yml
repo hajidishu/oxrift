@@ -35,7 +35,7 @@ env:
 
 jobs:
   linux-amd64:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -75,7 +75,7 @@ jobs:
           if-no-files-found: error
 
   linux-arm64:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-22.04-arm
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -113,7 +113,7 @@ jobs:
 
   release-gate:
     needs: [linux-amd64, linux-arm64]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -142,12 +142,29 @@ jobs:
           version_arm64=$(tr -d '\r\n' < "$arm64/VERSION")
           upstream_amd64=$(sed -n 's/^UPSTREAM_TAG=//p' "$amd64/version.env" | tr -d '\r\n')
           upstream_arm64=$(sed -n 's/^UPSTREAM_TAG=//p' "$arm64/version.env" | tr -d '\r\n')
+          upstream_commit_amd64=$(sed -n 's/^UPSTREAM_COMMIT=//p' "$amd64/version.env" | tr -d '\r\n')
+          upstream_commit_arm64=$(sed -n 's/^UPSTREAM_COMMIT=//p' "$arm64/version.env" | tr -d '\r\n')
+          base_commit_amd64=$(sed -n 's/^BASE_COMMIT=//p' "$amd64/version.env" | tr -d '\r\n')
+          base_commit_arm64=$(sed -n 's/^BASE_COMMIT=//p' "$arm64/version.env" | tr -d '\r\n')
+          custom_version_amd64=$(sed -n 's/^CUSTOM_VERSION=//p' "$amd64/version.env" | tr -d '\r\n')
           if [[ "$version_amd64" != "$version_arm64" ]]; then
             echo "VERSION mismatch between Linux AMD64 ($version_amd64) and ARM64 ($version_arm64)" >&2
             exit 1
           fi
+          if [[ "$version_amd64" != "$custom_version_amd64" ]]; then
+            echo "VERSION ($version_amd64) does not match version.env CUSTOM_VERSION ($custom_version_amd64)" >&2
+            exit 1
+          fi
           if [[ -z "$upstream_amd64" || "$upstream_amd64" != "$upstream_arm64" ]]; then
             echo "UPSTREAM_TAG mismatch between Linux AMD64 ($upstream_amd64) and ARM64 ($upstream_arm64)" >&2
+            exit 1
+          fi
+          if [[ -z "$upstream_commit_amd64" || "$upstream_commit_amd64" != "$upstream_commit_arm64" ]]; then
+            echo "UPSTREAM_COMMIT mismatch between Linux AMD64 ($upstream_commit_amd64) and ARM64 ($upstream_commit_arm64)" >&2
+            exit 1
+          fi
+          if [[ -z "$base_commit_amd64" || "$base_commit_amd64" != "$base_commit_arm64" ]]; then
+            echo "BASE_COMMIT mismatch between Linux AMD64 ($base_commit_amd64) and ARM64 ($base_commit_arm64)" >&2
             exit 1
           fi
           if [[ ! "$version_amd64" =~ ^[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]; then
@@ -158,11 +175,25 @@ jobs:
             echo "Invalid UPSTREAM_TAG: $upstream_amd64" >&2
             exit 1
           fi
+          if [[ ! "$upstream_commit_amd64" =~ ^[0-9a-f]{40}$ || ! "$base_commit_amd64" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid commit SHA in version.env (BASE_COMMIT=$base_commit_amd64 UPSTREAM_COMMIT=$upstream_commit_amd64)" >&2
+            exit 1
+          fi
           git config user.name 'oxrift-xboard sync bot'
           git config user.email 'oxrift-xboard-sync@users.noreply.github.com'
+          actual_base=$(git rev-parse HEAD)
+          if [[ "$actual_base" != "$base_commit_amd64" ]]; then
+            echo "release-gate checkout HEAD $actual_base does not match artifact BASE_COMMIT $base_commit_amd64" >&2
+            exit 1
+          fi
           # Re-create the same upstream merge in the clean release-gate
           # checkout so packaged scripts/docs come from the merged tree.
           bash scripts/sync-upstream.sh --merge-only --upstream-ref "$upstream_amd64"
+          actual_upstream=$(git rev-parse "refs/tags/$upstream_amd64^{commit}")
+          if [[ "$actual_upstream" != "$upstream_commit_amd64" ]]; then
+            echo "Merged upstream commit $actual_upstream does not match artifact UPSTREAM_COMMIT $upstream_commit_amd64" >&2
+            exit 1
+          fi
           mkdir -p bundle release
           for artifact in "$amd64" "$arm64"; do
             cp "$artifact"/oxrift-linux-* bundle/
