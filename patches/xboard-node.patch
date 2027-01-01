@@ -16,10 +16,10 @@ index 2d8b548..2ca063b 100644
            tag="v${version#oxrift }"
 diff --git a/.github/workflows/xboard-sync.yml b/.github/workflows/xboard-sync.yml
 new file mode 100644
-index 0000000..72242fb
+index 0000000..3de4efd
 --- /dev/null
 +++ b/.github/workflows/xboard-sync.yml
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,239 @@
 +name: Xboard custom sync and release gate
 +
 +# Detects the latest official stable Oxrift release, merges it into the
@@ -28,6 +28,16 @@ index 0000000..72242fb
 +# It never pushes commits/tags, creates remotes, publishes releases, or deploys.
 +
 +on:
++  # Note: GitHub Actions only fires `schedule` workflows defined on the
++  # repository's default branch. This fork prioritizes keeping `main` cleanly
++  # aligned with official `hajidishu/oxrift` (do NOT merge custom files into
++  # `main` just to enable `schedule`). While `main` remains the default branch,
++  # trigger syncs via `push` to `custom/xboard-node` or manual `workflow_dispatch`
++  # on `custom/xboard-node`; changing the default branch or granting write
++  # permissions requires explicit maintainer approval. Scheduled checkouts below
++  # also pin `ref: custom/xboard-node` so they never sync the wrong branch.
++  # All triggers remain strictly read-only (`contents: read`): they NEVER push
++  # commits, create tags, publish GitHub Releases, or write upstream.
 +  schedule:
 +    - cron: '0 4 * * 1'
 +  workflow_dispatch:
@@ -61,6 +71,7 @@ index 0000000..72242fb
 +    steps:
 +      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 +        with:
++          ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}
 +          fetch-depth: 0
 +          persist-credentials: false
 +      - name: Install build dependencies
@@ -101,6 +112,7 @@ index 0000000..72242fb
 +    steps:
 +      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 +        with:
++          ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}
 +          fetch-depth: 0
 +          persist-credentials: false
 +      - name: Install build dependencies
@@ -123,6 +135,8 @@ index 0000000..72242fb
 +          cat version.env >> "$GITHUB_ENV"
 +          mkdir -p dist
 +          cp version.env dist/version.env
++      - name: Regression tests
++        run: cargo +"$RUST_VERSION" test --locked --workspace
 +      - name: Build Linux ARM64 custom release
 +        run: |
 +          bash scripts/build-release.sh --version "$CUSTOM_VERSION" --target aarch64-unknown-linux-gnu --out-dir dist
@@ -139,6 +153,7 @@ index 0000000..72242fb
 +    steps:
 +      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 +        with:
++          ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}
 +          fetch-depth: 0
 +          persist-credentials: false
 +      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
@@ -478,7 +493,7 @@ index 210852e..2776163 100644
                  return Ok(self
                      .live()
 diff --git a/apps/proxy/src/runtime/managed.rs b/apps/proxy/src/runtime/managed.rs
-index 18ce4c0..0c561ce 100644
+index 18ce4c0..7d40347 100644
 --- a/apps/proxy/src/runtime/managed.rs
 +++ b/apps/proxy/src/runtime/managed.rs
 @@ -13,7 +13,10 @@ use std::{
@@ -518,7 +533,104 @@ index 18ce4c0..0c561ce 100644
      pub applied: Option<Arc<Mutex<Applied>>>,
  }
  
-@@ -121,13 +126,15 @@ async fn run(
+@@ -85,17 +90,95 @@ fn node_directory(app: &Path, binding: &str, url: &str, category: &str) -> PathB
+         .join(key.finalize().to_hex().as_str())
+ }
+ 
++#[derive(Clone, Default)]
++pub(super) struct ListenerHealth {
++    current: Arc<Mutex<Option<Arc<RunningHealth>>>>,
++}
++
++pub(super) struct RunningHealth {
++    workers: Mutex<Vec<Arc<AtomicBool>>>,
++}
++
++pub(super) struct LiveGuard(Arc<AtomicBool>);
++
++impl Drop for LiveGuard {
++    fn drop(&mut self) {
++        self.0.store(false, Ordering::Release);
++    }
++}
++
++impl RunningHealth {
++    pub(super) fn new() -> Arc<Self> {
++        Arc::new(Self {
++            workers: Mutex::new(Vec::new()),
++        })
++    }
++
++    pub(super) fn register(&self) -> (Arc<AtomicBool>, LiveGuard) {
++        let flag = Arc::new(AtomicBool::new(true));
++        self.workers
++            .lock()
++            .expect("listener health lock poisoned")
++            .push(flag.clone());
++        (flag.clone(), LiveGuard(flag))
++    }
++
++    pub(super) fn unregister(&self, flag: &Arc<AtomicBool>) {
++        self.workers
++            .lock()
++            .expect("listener health lock poisoned")
++            .retain(|entry| !Arc::ptr_eq(entry, flag));
++    }
++
++    pub(super) fn is_alive(&self) -> bool {
++        let workers = self
++            .workers
++            .lock()
++            .expect("listener health lock poisoned");
++        !workers.is_empty() && workers.iter().all(|flag| flag.load(Ordering::Acquire))
++    }
++}
++
++impl ListenerHealth {
++    pub(super) fn set(&self, running: Option<Arc<RunningHealth>>) {
++        *self
++            .current
++            .lock()
++            .expect("listener health lock poisoned") = running;
++    }
++
++    pub(super) fn is_healthy(&self) -> bool {
++        self.current
++            .lock()
++            .expect("listener health lock poisoned")
++            .as_ref()
++            .is_some_and(|health| health.is_alive())
++    }
++}
++
+ struct Running {
+     addr: std::net::SocketAddr,
+     state: watch::Sender<Arc<NodeState>>,
+     endpoint: Option<quinn::Endpoint>,
+     cancellation: CancellationToken,
+     tasks: listener_tasks::Tasks,
+-    udp: Option<(CancellationToken, JoinHandle<()>)>,
++    udp: Option<(CancellationToken, JoinHandle<()>, Arc<AtomicBool>)>,
++    health: Arc<RunningHealth>,
+     config: Node,
+     _certificate: Option<acme::Lease>,
+ }
+ 
++impl Running {
++    fn is_alive(&self) -> bool {
++        self.health.is_alive()
++            && self.tasks.is_alive()
++            && self
++                .udp
++                .as_ref()
++                .is_none_or(|(_, task, _)| !task.is_finished())
++    }
++}
++
+ #[derive(Default)]
+ struct SyncState {
+     limited: bool,
+@@ -121,13 +204,15 @@ async fn run(
  ) {
      let users = Arc::new(
          Users::managed(binding.adapter.report_short_connections())
@@ -531,15 +643,15 @@ index 18ce4c0..0c561ce 100644
          ..Default::default()
      };
      let last_sync = Arc::new(Mutex::new(Instant::now()));
-+    let listener_healthy = Arc::new(AtomicBool::new(false));
++    let listener_health = ListenerHealth::default();
      let mut state = SyncState::default();
      let (schedule, schedule_rx) = watch::channel(None);
      let stop_reporter = CancellationToken::new();
-@@ -136,12 +143,20 @@ async fn run(
+@@ -136,25 +221,28 @@ async fn run(
          users.clone(),
          schedule_rx,
          stop_reporter.clone(),
-+        listener_healthy.clone(),
++        listener_health.clone(),
      ));
      let mut pull_interval = Duration::from_secs(5);
      loop {
@@ -552,56 +664,400 @@ index 18ce4c0..0c561ce 100644
 +                &mut accounts,
 +                &last_sync,
 +                &mut state,
-+                &listener_healthy,
++                &listener_health,
++                &schedule,
++                &mut pull_interval,
 +            ) => result
          };
          state.geodata.release_unused();
          match update {
-@@ -179,6 +194,7 @@ async fn run(
+             Ok(Some((pull, report, threshold))) => {
+                 pull_interval = pull;
+-                schedule.send_if_modified(|current| {
+-                    let next = Some((report, threshold));
+-                    if *current == next {
+-                        return false;
+-                    }
+-                    *current = next;
+-                    true
+-                });
++                update_schedule(&schedule, report, threshold);
+             }
+             Ok(None) => {}
+             Err(error) => log::warn!("{}: {error:#}", binding.name),
+@@ -179,11 +267,12 @@ async fn run(
          }
      }
  
-+    listener_healthy.store(false, Ordering::Release);
++    listener_health.set(None);
      state.geodata.stop().await;
      if let Some(running) = state.running {
          running.cancellation.cancel();
-@@ -197,6 +213,7 @@ async fn sync(
+         running.tasks.join().await;
+-        if let Some((_, task)) = running.udp {
++        if let Some((_, task, _)) = running.udp {
+             let _ = task.await;
+         }
+     }
+@@ -191,12 +280,30 @@ async fn run(
+     let _ = reporter.await;
+ }
+ 
++fn update_schedule(
++    schedule: &watch::Sender<Option<(Duration, u64)>>,
++    report: Duration,
++    threshold: u64,
++) {
++    schedule.send_if_modified(|current| {
++        let next = Some((report, threshold));
++        if *current == next {
++            return false;
++        }
++        *current = next;
++        true
++    });
++}
++
+ async fn sync(
+     binding: &Binding,
+     shared: &Arc<Shared>,
      accounts: &mut Accounts,
      last_sync: &Arc<Mutex<Instant>>,
      state: &mut SyncState,
-+    listener_healthy: &Arc<AtomicBool>,
++    listener_health: &ListenerHealth,
++    schedule: &watch::Sender<Option<(Duration, u64)>>,
++    pull_interval: &mut Duration,
  ) -> Result<Option<(Duration, Duration, u64)>> {
      let SyncState {
          limited,
-@@ -316,6 +333,15 @@ async fn sync(
+@@ -250,42 +357,53 @@ async fn sync(
+         Ok(Update::Changed {
+             value: mut node,
+             etag,
+-        }) if running.is_some() || user_result.is_ok() => {
+-            async {
+-                if let Some(lease) = certificate(binding, shared, &node)? {
+-                    *waiting_certificate = !lease.is_ready();
+-                    *pending_certificate = Some(lease);
+-                    if *waiting_certificate {
+-                        return Ok(None);
++        }) => {
++            // Once a valid node config has been decoded, seed the reporting
++            // schedule if none is active yet so an initial bind/apply failure
++            // still runs the reporter and reports kernel_status=false.
++            if schedule.borrow().is_none() {
++                *pull_interval = node.pull_interval;
++                update_schedule(schedule, node.push_interval, node.report_min_bytes);
++            }
++            if running.is_some() || user_result.is_ok() {
++                async {
++                    if let Some(lease) = certificate(binding, shared, &node)? {
++                        *waiting_certificate = !lease.is_ready();
++                        *pending_certificate = Some(lease);
++                        if *waiting_certificate {
++                            return Ok(None);
++                        }
++                    } else {
++                        *pending_certificate = None;
+                     }
+-                } else {
++                    let minimum = node.online_min_bytes;
++                    let intervals = (
++                        node.pull_interval,
++                        node.push_interval,
++                        node.report_min_bytes,
++                    );
++                    let (router, geo_change) = geodata
++                        .prepare(
++                            node.routing.take(),
++                            &binding.geo_cache,
++                            binding.proxy.clone(),
++                        )
++                        .await?;
++                    apply(binding, shared, accounts, last_sync, running, node, router).await?;
++                    accounts.users.set_online_min_bytes(minimum);
++                    if let Some(change) = geo_change {
++                        geodata.activate(change, &shared.shutdown).await;
++                    }
++                    *node_tag = etag;
+                     *pending_certificate = None;
++                    Ok(Some(intervals))
+                 }
+-                let minimum = node.online_min_bytes;
+-                let intervals = (
+-                    node.pull_interval,
+-                    node.push_interval,
+-                    node.report_min_bytes,
+-                );
+-                let (router, geo_change) = geodata
+-                    .prepare(
+-                        node.routing.take(),
+-                        &binding.geo_cache,
+-                        binding.proxy.clone(),
+-                    )
+-                    .await?;
+-                apply(binding, shared, accounts, last_sync, running, node, router).await?;
+-                accounts.users.set_online_min_bytes(minimum);
+-                if let Some(change) = geo_change {
+-                    geodata.activate(change, &shared.shutdown).await;
+-                }
+-                *node_tag = etag;
+-                *pending_certificate = None;
+-                Ok(Some(intervals))
++                .await
++            } else {
++                Ok(None)
+             }
+-            .await
+         }
+-        Ok(_) => Ok(None),
++        Ok(Update::Unchanged) => Ok(None),
+         Err(error) => Err(error.context("node synchronization")),
+     };
+     if user_result.as_ref().is_ok_and(|changed| *changed)
+@@ -316,6 +434,15 @@ async fn sync(
      if let Err(error) = user_result {
          log::warn!("{}: user synchronization: {error:#}", binding.name);
      }
-+    match &node_result {
-+        Ok(Some(_)) => listener_healthy.store(running.is_some(), Ordering::Release),
-+        Ok(None) => {
-+            if running.is_none() {
-+                listener_healthy.store(false, Ordering::Release);
-+            }
-+        }
-+        Err(_) => listener_healthy.store(false, Ordering::Release),
-+    }
++    // Health is strictly determined by the live listener itself, never by
++    // transient /config fetch/decode errors or failed reloads while an old
++    // listener continues serving.
++    listener_health.set(
++        running
++            .as_ref()
++            .filter(|current| current.is_alive())
++            .map(|current| current.health.clone()),
++    );
      node_result
  }
  
+@@ -676,6 +803,7 @@ async fn apply(
+         staleness: Some((last_sync.clone(), binding.max_staleness)),
+     };
+     if let Some(current) = running.as_mut()
++        && current.is_alive()
+         && current.addr == node.listen
+         && matches!(current.config.protocol, NodeProtocol::Naive { .. })
+         && state.naive.is_some()
+@@ -687,7 +815,8 @@ async fn apply(
+         return Ok(());
+     }
+     if let Some(current) = running.as_mut().filter(|current| {
+-        current.addr == node.listen
++        current.is_alive()
++            && current.addr == node.listen
+             && SocketKind::for_node(&current.state.borrow()) == SocketKind::for_node(&state)
+     }) {
+         let udp = if current.udp.is_none() {
+@@ -725,8 +854,10 @@ async fn apply(
+                 &current.state,
+                 shared,
+                 &current.cancellation,
++                &current.health,
+             ));
+-        } else if !has_shadowsocks && let Some((stop, task)) = current.udp.take() {
++        } else if !has_shadowsocks && let Some((stop, task, flag)) = current.udp.take() {
++            current.health.unregister(&flag);
+             stop.cancel();
+             let _ = task.await;
+         }
+@@ -745,8 +876,10 @@ async fn apply(
+         .update(node.multiplex.clone(), &state.router);
+     let (updates, rx) = watch::channel(Arc::new(state));
+     let cancellation = shared.shutdown.child_token();
+-    let udp = udp.map(|server| spawn_shadowsocks_udp(server, &updates, shared, &cancellation));
+-    let tasks = listener_tasks::Tasks::start(listener, rx, shared, &cancellation);
++    let health = RunningHealth::new();
++    let udp =
++        udp.map(|server| spawn_shadowsocks_udp(server, &updates, shared, &cancellation, &health));
++    let tasks = listener_tasks::Tasks::start(listener, rx, shared, &cancellation, &health);
+     if let Some(previous) = running.replace(Running {
+         addr: node.listen,
+         state: updates,
+@@ -754,6 +887,7 @@ async fn apply(
+         tasks,
+         udp,
+         cancellation,
++        health,
+         config: node,
+         _certificate: certificate,
+     }) {
+@@ -782,13 +916,16 @@ fn spawn_shadowsocks_udp(
+     states: &watch::Sender<Arc<NodeState>>,
+     shared: &Arc<Shared>,
+     cancellation: &CancellationToken,
+-) -> (CancellationToken, JoinHandle<()>) {
++    health: &RunningHealth,
++) -> (CancellationToken, JoinHandle<()>, Arc<AtomicBool>) {
+     let stop = cancellation.child_token();
+-    let task = tokio::spawn(datagrams::serve(
+-        server,
+-        states.subscribe(),
+-        shared.clone(),
+-        stop.clone(),
+-    ));
+-    (stop, task)
++    let (flag, guard) = health.register();
++    let states = states.subscribe();
++    let shared = shared.clone();
++    let task_stop = stop.clone();
++    let task = tokio::spawn(async move {
++        let _guard = guard;
++        datagrams::serve(server, states, shared, task_stop).await;
++    });
++    (stop, task, flag)
+ }
+diff --git a/apps/proxy/src/runtime/managed/listener_tasks.rs b/apps/proxy/src/runtime/managed/listener_tasks.rs
+index eaf63ee..b0a3fbe 100644
+--- a/apps/proxy/src/runtime/managed/listener_tasks.rs
++++ b/apps/proxy/src/runtime/managed/listener_tasks.rs
+@@ -1,10 +1,10 @@
+-use std::sync::Arc;
++use std::sync::{Arc, atomic::AtomicBool};
+ 
+ use anyhow::{Context, Result};
+ use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
+ use tokio_util::sync::CancellationToken;
+ 
+-use super::{NodeState, Running, Shared, listeners::Bound};
++use super::{NodeState, Running, RunningHealth, Shared, listeners::Bound};
+ 
+ pub(super) enum Tasks {
+     Single(JoinHandle<()>),
+@@ -17,6 +17,7 @@ pub(super) enum Tasks {
+ pub(super) struct Worker {
+     stop: CancellationToken,
+     task: JoinHandle<()>,
++    alive_flag: Arc<AtomicBool>,
+ }
+ 
+ impl Worker {
+@@ -25,14 +26,28 @@ impl Worker {
+         state: watch::Receiver<Arc<NodeState>>,
+         shared: &Arc<Shared>,
+         parent: &CancellationToken,
++        health: &RunningHealth,
+     ) -> Self {
+         let stop = parent.child_token();
+-        let task = tokio::spawn(listener.serve(state, shared.clone(), stop.clone()));
+-        Self { stop, task }
++        let (alive_flag, guard) = health.register();
++        let shared = shared.clone();
++        let task_stop = stop.clone();
++        let task = tokio::spawn(async move {
++            let _guard = guard;
++            listener.serve(state, shared, task_stop).await;
++        });
++        Self {
++            stop,
++            task,
++            alive_flag,
++        }
+     }
+ 
+-    async fn stop(worker: Option<Self>) {
++    async fn stop(worker: Option<Self>, health: Option<&RunningHealth>) {
+         if let Some(worker) = worker {
++            if let Some(health) = health {
++                health.unregister(&worker.alive_flag);
++            }
+             worker.stop.cancel();
+             let _ = worker.task.await;
+         }
+@@ -45,11 +60,13 @@ impl Tasks {
+         state: watch::Receiver<Arc<NodeState>>,
+         shared: &Arc<Shared>,
+         stop: &CancellationToken,
++        health: &RunningHealth,
+     ) -> Self {
+         match listener {
+             Bound::HttpProxy { tcp, udp } => Self::Http {
+-                tcp: tcp
+-                    .map(|socket| Worker::start(Bound::Tcp(socket), state.clone(), shared, stop)),
++                tcp: tcp.map(|socket| {
++                    Worker::start(Bound::Tcp(socket), state.clone(), shared, stop, health)
++                }),
+                 udp: udp.map(|endpoint| {
+                     Worker::start(
+                         Bound::HttpProxy {
+@@ -59,14 +76,30 @@ impl Tasks {
+                         state,
+                         shared,
+                         stop,
++                        health,
+                     )
+                 }),
+             },
+-            listener => Self::Single(tokio::spawn(listener.serve(
+-                state,
+-                shared.clone(),
+-                stop.clone(),
+-            ))),
++            listener => {
++                let (_, guard) = health.register();
++                let shared = shared.clone();
++                let stop = stop.clone();
++                Self::Single(tokio::spawn(async move {
++                    let _guard = guard;
++                    listener.serve(state, shared, stop).await;
++                }))
++            }
++        }
++    }
++
++    pub(super) fn is_alive(&self) -> bool {
++        match self {
++            Self::Single(task) => !task.is_finished(),
++            Self::Http { tcp, udp } => {
++                (tcp.is_some() || udp.is_some())
++                    && tcp.as_ref().is_none_or(|worker| !worker.task.is_finished())
++                    && udp.as_ref().is_none_or(|worker| !worker.task.is_finished())
++            }
+         }
+     }
+ 
+@@ -76,8 +109,8 @@ impl Tasks {
+                 let _ = task.await;
+             }
+             Self::Http { tcp, udp } => {
+-                Worker::stop(tcp).await;
+-                Worker::stop(udp).await;
++                Worker::stop(tcp, None).await;
++                Worker::stop(udp, None).await;
+             }
+         }
+     }
+@@ -123,6 +156,7 @@ impl Running {
+                 self.state.subscribe(),
+                 shared,
+                 &self.cancellation,
++                &self.health,
+             ));
+         }
+         if let Some(endpoint) = new_udp {
+@@ -135,14 +169,15 @@ impl Running {
+                 self.state.subscribe(),
+                 shared,
+                 &self.cancellation,
++                &self.health,
+             ));
+         }
+         if !h2 {
+-            Worker::stop(tcp.take()).await;
++            Worker::stop(tcp.take(), Some(&self.health)).await;
+         }
+         if !h3 {
+             self.endpoint = None;
+-            Worker::stop(udp.take()).await;
++            Worker::stop(udp.take(), Some(&self.health)).await;
+         }
+         Ok(())
+     }
 diff --git a/apps/proxy/src/runtime/managed/reporting.rs b/apps/proxy/src/runtime/managed/reporting.rs
-index 3d91870..39f4f64 100644
+index 3d91870..8b6312e 100644
 --- a/apps/proxy/src/runtime/managed/reporting.rs
 +++ b/apps/proxy/src/runtime/managed/reporting.rs
-@@ -3,17 +3,21 @@ use std::{
-     fs::{self, File, OpenOptions},
-     io::Write,
-     path::{Path, PathBuf},
-+    sync::{
-+        Arc,
-+        atomic::{AtomicBool, Ordering},
-+    },
-     time::{Duration, SystemTime, UNIX_EPOCH},
+@@ -7,13 +7,13 @@ use std::{
  };
  
  use anyhow::{Context, Result};
@@ -613,15 +1069,15 @@ index 3d91870..39f4f64 100644
  use uuid::Uuid;
  
 -use super::Binding;
-+use super::{Binding, system_status::Sampler};
++use super::{Binding, ListenerHealth, system_status::Sampler};
  
  const READY_SUFFIX: &str = ".ready.json";
  const UNCONFIRMED_SUFFIX: &str = ".unconfirmed.json";
-@@ -26,8 +30,15 @@ pub(super) async fn run(
+@@ -26,8 +26,15 @@ pub(super) async fn run(
      users: std::sync::Arc<Users>,
      mut schedule: watch::Receiver<Option<(Duration, u64)>>,
      stop: CancellationToken,
-+    listener_healthy: Arc<AtomicBool>,
++    listener_health: ListenerHealth,
  ) {
      let mut journal = None;
 +    let started = std::time::Instant::now();
@@ -633,12 +1089,12 @@ index 3d91870..39f4f64 100644
      loop {
          let settings = *schedule.borrow_and_update();
          let threshold = tokio::select! {
-@@ -41,10 +52,53 @@ pub(super) async fn run(
+@@ -41,10 +48,53 @@ pub(super) async fn run(
          if let Err(error) = report(&binding, &users, &mut journal, threshold).await {
              log::warn!("{}: traffic report: {error:#}", binding.name);
          }
 -        let online = users.online().into_iter().collect::<BTreeMap<_, _>>();
-+        let healthy = listener_healthy.load(Ordering::Acquire);
++        let healthy = listener_health.is_healthy();
 +        let online: BTreeMap<u64, Vec<std::net::IpAddr>> = if healthy {
 +            users.online().into_iter().collect()
 +        } else {
@@ -688,7 +1144,7 @@ index 3d91870..39f4f64 100644
      }
  
      if schedule.borrow().is_some()
-@@ -58,6 +112,24 @@ pub(super) async fn run(
+@@ -58,6 +108,24 @@ pub(super) async fn run(
      }
  }
  
@@ -713,14 +1169,80 @@ index 3d91870..39f4f64 100644
  async fn wait_for_report(settings: Option<(Duration, u64)>) -> u64 {
      if let Some((interval, threshold)) = settings {
          sleep(interval).await;
-@@ -300,3 +372,21 @@ pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
+@@ -300,3 +368,188 @@ pub(super) fn sync_directory(path: &Path) -> std::io::Result<()> {
      let _ = path;
      Ok(())
  }
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::node_metrics;
++    use std::{
++        collections::BTreeMap,
++        net::{IpAddr, Ipv4Addr},
++        sync::{Arc, Mutex},
++        time::Duration,
++    };
++
++    use panel_adapters::{Node, NodeMetrics, NodeStatus, Panel, PanelFuture, TrafficError, Update, UserList};
++    use proxy_core::users::{UserSpec, Users};
++    use tokio::sync::watch;
++    use tokio_util::sync::CancellationToken;
++    use uuid::Uuid;
++
++    use super::{super::{Binding, ListenerHealth, RunningHealth}, node_metrics, run};
++
++    #[derive(Default)]
++    struct RecordingPanel {
++        online: Mutex<Vec<BTreeMap<u64, Vec<IpAddr>>>>,
++        metrics: Mutex<Vec<NodeMetrics>>,
++    }
++
++    impl Panel for RecordingPanel {
++        fn node<'a>(&'a self, _id: u64, _etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
++            Box::pin(async { Ok(Update::Unchanged) })
++        }
++
++        fn users<'a>(&'a self, _id: u64, _etag: Option<&'a str>) -> PanelFuture<'a, Update<UserList>> {
++            Box::pin(async { Ok(Update::Unchanged) })
++        }
++
++        fn traffic<'a>(
++            &'a self,
++            _id: u64,
++            _traffic: &'a BTreeMap<u64, [u64; 2]>,
++        ) -> PanelFuture<'a, (), TrafficError> {
++            Box::pin(async { Ok(()) })
++        }
++
++        fn online<'a>(
++            &'a self,
++            _id: u64,
++            online: &'a BTreeMap<u64, Vec<IpAddr>>,
++        ) -> PanelFuture<'a, ()> {
++            let snapshot = online.clone();
++            Box::pin(async move {
++                self.online.lock().unwrap().push(snapshot);
++                Ok(())
++            })
++        }
++
++        fn wants_node_status(&self) -> bool {
++            true
++        }
++
++        fn node_status<'a>(
++            &'a self,
++            _id: u64,
++            _status: Option<&'a NodeStatus>,
++            metrics: &'a NodeMetrics,
++        ) -> PanelFuture<'a, ()> {
++            let snapshot = metrics.clone();
++            Box::pin(async move {
++                self.metrics.lock().unwrap().push(snapshot);
++                Ok(())
++            })
++        }
++    }
 +
 +    #[test]
 +    fn node_metrics_distinguishes_active_and_total_users() {
@@ -733,6 +1255,107 @@ index 3d91870..39f4f64 100644
 +        assert!(metrics.kernel_status);
 +        let unhealthy = node_metrics(0, 5, 0, 9, false, 43);
 +        assert!(!unhealthy.kernel_status);
++    }
++
++    #[tokio::test]
++    async fn listener_task_exit_or_panic_marks_unhealthy_and_clears_online() {
++        let dir = tempfile::tempdir().unwrap();
++        let panel = Arc::new(RecordingPanel::default());
++        let binding = Binding {
++            name: "test/node/12".into(),
++            config: dir.path().join("oxrift.yaml"),
++            geo_cache: dir.path().join("geo"),
++            proxy: None,
++            traffic_cache: dir.path().join("traffic"),
++            certificate_dir: dir.path().join("certs"),
++            acme_scope: dir.path().join("acme"),
++            adapter: panel.clone(),
++            id: 12,
++            max_staleness: Duration::from_secs(60),
++            admission: None,
++            shared_devices: None,
++            applied: None,
++        };
++        let users = Arc::new(Users::managed(false));
++        let uuid = Uuid::parse_str("11111111-2222-4333-8444-555555555555").unwrap();
++        users
++            .replace(vec![UserSpec {
++                uid: 7,
++                uuid,
++                flow: None,
++                speed_limit: 0,
++                device_limit: 0,
++            }])
++            .unwrap();
++        let session = users
++            .connect(uuid, IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)))
++            .unwrap();
++
++        let listener_health = ListenerHealth::default();
++        let running_health = RunningHealth::new();
++        let (_flag, guard) = running_health.register();
++        let crash = CancellationToken::new();
++        let crash_trigger = crash.clone();
++        let listener_task = tokio::spawn(async move {
++            let _guard = guard;
++            crash_trigger.cancelled().await;
++            panic!("simulated listener crash");
++        });
++        listener_health.set(Some(running_health));
++
++        let (_tx, rx) = watch::channel(Some((Duration::from_millis(40), 0u64)));
++        let stop = CancellationToken::new();
++        let reporter = tokio::spawn(run(
++            binding,
++            users.clone(),
++            rx,
++            stop.clone(),
++            listener_health.clone(),
++        ));
++
++        // While the listener task is alive, reporting emits kernel_status=true and online user 7.
++        tokio::time::timeout(Duration::from_secs(3), async {
++            loop {
++                let metrics = panel.metrics.lock().unwrap();
++                let online = panel.online.lock().unwrap();
++                if metrics.last().is_some_and(|m| m.kernel_status && m.active_users == 1 && m.active_connections == 1)
++                    && online.last().is_some_and(|map| map.contains_key(&7))
++                {
++                    break;
++                }
++                drop(metrics);
++                drop(online);
++                tokio::time::sleep(Duration::from_millis(15)).await;
++            }
++        })
++        .await
++        .expect("healthy report before listener crash");
++
++        // Trigger the listener task panic; health must immediately flip false even without a sync.
++        crash.cancel();
++        assert!(listener_task.await.is_err());
++        assert!(!listener_health.is_healthy());
++
++        tokio::time::timeout(Duration::from_secs(3), async {
++            loop {
++                let metrics = panel.metrics.lock().unwrap();
++                let online = panel.online.lock().unwrap();
++                if metrics.last().is_some_and(|m| !m.kernel_status && m.active_users == 0 && m.active_connections == 0)
++                    && online.last().is_some_and(BTreeMap::is_empty)
++                {
++                    break;
++                }
++                drop(metrics);
++                drop(online);
++                tokio::time::sleep(Duration::from_millis(15)).await;
++            }
++        })
++        .await
++        .expect("unhealthy report and online clear after listener crash");
++
++        stop.cancel();
++        let _ = reporter.await;
++        drop(session);
 +    }
 +}
 diff --git a/apps/proxy/src/runtime/managed/sources.rs b/apps/proxy/src/runtime/managed/sources.rs
@@ -877,145 +1500,32 @@ index 99c3ca2..6af67a3 100644
              tasks.push(tokio::spawn(server.run(shared.clone())));
          }
 diff --git a/apps/proxy/src/runtime/managed/xbnode.rs b/apps/proxy/src/runtime/managed/xbnode.rs
-index 9e414a8..1325fae 100644
+index 9e414a8..6f882dc 100644
 --- a/apps/proxy/src/runtime/managed/xbnode.rs
 +++ b/apps/proxy/src/runtime/managed/xbnode.rs
-@@ -1,8 +1,10 @@
+@@ -1,4 +1,5 @@
  mod status;
 +mod node;
  
  use std::{collections::BTreeMap, sync::Arc, time::Duration};
  
- use panel_adapters::{MachineNodes, Xboard, XboardEvent};
-+use proxy_core::users::SharedDevices;
- use tokio::{
-     sync::{Notify, mpsc, watch},
-     task::JoinHandle,
-@@ -12,6 +14,117 @@ use tokio_util::sync::CancellationToken;
+@@ -12,6 +13,9 @@ use tokio_util::sync::CancellationToken;
  
  use super::{super::connections::Shared, sources::NodeSource};
  
 +pub(crate) use node::NodeWorker;
-+
-+const SHARED_DEVICE_RECENT: Duration = Duration::from_secs(300);
-+
-+#[derive(Default)]
-+struct SharedDeviceState {
-+    active: BTreeMap<u64, BTreeMap<std::net::IpAddr, usize>>,
-+    recent: BTreeMap<u64, BTreeMap<std::net::IpAddr, std::time::Instant>>,
-+}
-+
-+impl SharedDeviceState {
-+    fn prune_recent(&mut self, now: std::time::Instant) {
-+        self.recent.retain(|_, devices| {
-+            devices.retain(|_, at| now.duration_since(*at) < SHARED_DEVICE_RECENT);
-+            !devices.is_empty()
-+        });
-+    }
-+}
-+
-+#[derive(Default)]
-+pub(super) struct SharedDeviceTracker {
-+    state: std::sync::Mutex<SharedDeviceState>,
-+}
-+
-+impl SharedDevices for SharedDeviceTracker {
-+    fn open(
-+        &self,
-+        uid: u64,
-+        ip: std::net::IpAddr,
-+        limit: usize,
-+    ) -> anyhow::Result<proxy_core::users::SharedDeviceOpen> {
-+        let mut state = self
-+            .state
-+            .lock()
-+            .expect("shared device tracker lock poisoned");
-+        let now = std::time::Instant::now();
-+        state.prune_recent(now);
-+        let was_recent = state
-+            .recent
-+            .get(&uid)
-+            .is_some_and(|devices| devices.contains_key(&ip));
-+        let active = state.active.entry(uid).or_default();
-+        if let Some(connections) = active.get_mut(&ip) {
-+            *connections = connections.saturating_add(1);
-+            return Ok(proxy_core::users::SharedDeviceOpen {
-+                existing: true,
-+                recent: true,
-+            });
-+        }
-+        anyhow::ensure!(
-+            active.len() < limit,
-+            "global device limit reached across local nodes"
-+        );
-+        active.insert(ip, 1);
-+        Ok(proxy_core::users::SharedDeviceOpen {
-+            existing: false,
-+            recent: was_recent,
-+        })
-+    }
-+
-+    fn close(&self, uid: u64, ip: std::net::IpAddr) {
-+        let mut state = self
-+            .state
-+            .lock()
-+            .expect("shared device tracker lock poisoned");
-+        let now = std::time::Instant::now();
-+        state.prune_recent(now);
-+        let mut empty = false;
-+        if let Some(active) = state.active.get_mut(&uid) {
-+            if let Some(connections) = active.get_mut(&ip) {
-+                if *connections <= 1 {
-+                    active.remove(&ip);
-+                } else {
-+                    *connections -= 1;
-+                }
-+            }
-+            empty = active.is_empty();
-+        }
-+        if empty {
-+            state.active.remove(&uid);
-+        }
-+        state
-+            .recent
-+            .entry(uid)
-+            .or_default()
-+            .insert(ip, now);
-+    }
-+
-+    fn cancel_open(&self, uid: u64, ip: std::net::IpAddr) {
-+        let mut state = self
-+            .state
-+            .lock()
-+            .expect("shared device tracker lock poisoned");
-+        let mut empty = false;
-+        if let Some(active) = state.active.get_mut(&uid) {
-+            if let Some(connections) = active.get_mut(&ip) {
-+                if *connections <= 1 {
-+                    active.remove(&ip);
-+                } else {
-+                    *connections -= 1;
-+                }
-+            }
-+            empty = active.is_empty();
-+        }
-+        if empty {
-+            state.active.remove(&uid);
-+        }
-+        // Do not add the rejected IP to recent.
-+    }
-+}
++pub(super) use proxy_core::users::SharedDeviceTracker;
 +
  pub(super) struct Machine {
      panel: Arc<Xboard>,
      source: NodeSource,
 diff --git a/apps/proxy/src/runtime/managed/xbnode/node.rs b/apps/proxy/src/runtime/managed/xbnode/node.rs
 new file mode 100644
-index 0000000..fe81f6f
+index 0000000..db2ee53
 --- /dev/null
 +++ b/apps/proxy/src/runtime/managed/xbnode/node.rs
-@@ -0,0 +1,206 @@
-+use std::{sync::Arc, time::Duration};
+@@ -0,0 +1,649 @@
++use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 +
 +use panel_adapters::{Xboard, XboardEvent, XboardNodeOptions};
 +use tokio::{
@@ -1062,14 +1572,14 @@ index 0000000..fe81f6f
 +        let stop = shared.shutdown.child_token();
 +        let refresh = Arc::new(Notify::new());
 +        let node_stop = stop.child_token();
-+        let mut node_task = tokio::spawn(super::super::run(
++        let node_task = tokio::spawn(super::super::run(
 +            self.binding,
 +            shared.clone(),
 +            node_stop.clone(),
 +            Some(refresh.clone()),
 +        ));
 +        let ws_stop = stop.child_token();
-+        let mut ws_task: Option<JoinHandle<()>> = self.options.websocket.then(|| {
++        let ws_task: Option<JoinHandle<()>> = self.options.websocket.then(|| {
 +            tokio::spawn(watch_node(
 +                self.panel.clone(),
 +                self.node_id,
@@ -1078,64 +1588,84 @@ index 0000000..fe81f6f
 +                ws_stop.clone(),
 +            ))
 +        });
-+        let name = self.name.clone();
-+        let mut node_done = false;
-+        loop {
-+            if let Some(mut ws) = ws_task.take() {
-+                tokio::select! {
-+                    _ = stop.cancelled() => {
-+                        ws_task = Some(ws);
-+                        break;
-+                    }
-+                    result = &mut node_task => {
-+                        node_done = true;
-+                        inspect_task(&name, "Xboard node task", result, stop.is_cancelled());
-+                        ws_stop.cancel();
-+                        match ws.await {
-+                            Ok(()) => {}
-+                            Err(error) => log::error!("{name}: Xboard node WebSocket task failed: {error}"),
-+                        }
-+                        break;
-+                    }
-+                    result = &mut ws => {
-+                        inspect_task(
-+                            &name,
-+                            "Xboard node WebSocket task",
-+                            result,
-+                            stop.is_cancelled(),
-+                        );
-+                        if !stop.is_cancelled() {
-+                            refresh.notify_one();
-+                        }
-+                        // Keep the node task running on REST polling until stop
-+                        // is cancelled or the node task itself exits.
-+                    }
++        supervise_node_tasks(
++            &self.name,
++            node_task,
++            node_stop,
++            ws_task,
++            ws_stop,
++            refresh,
++            stop,
++        )
++        .await;
++    }
++}
++
++async fn supervise_node_tasks(
++    name: &str,
++    mut node_task: JoinHandle<()>,
++    node_stop: CancellationToken,
++    mut ws_task: Option<JoinHandle<()>>,
++    ws_stop: CancellationToken,
++    refresh: Arc<Notify>,
++    stop: CancellationToken,
++) {
++    let mut node_done = false;
++    loop {
++        if let Some(mut ws) = ws_task.take() {
++            tokio::select! {
++                _ = stop.cancelled() => {
++                    ws_task = Some(ws);
++                    break;
 +                }
-+            } else {
-+                tokio::select! {
-+                    _ = stop.cancelled() => break,
-+                    result = &mut node_task => {
-+                        node_done = true;
-+                        inspect_task(&name, "Xboard node task", result, stop.is_cancelled());
-+                        break;
++                result = &mut node_task => {
++                    node_done = true;
++                    inspect_task(name, "Xboard node task", result, stop.is_cancelled());
++                    ws_stop.cancel();
++                    match ws.await {
++                        Ok(()) => {}
++                        Err(error) => log::error!("{name}: Xboard node WebSocket task failed: {error}"),
 +                    }
++                    break;
++                }
++                result = &mut ws => {
++                    inspect_task(
++                        name,
++                        "Xboard node WebSocket task",
++                        result,
++                        stop.is_cancelled(),
++                    );
++                    if !stop.is_cancelled() {
++                        refresh.notify_one();
++                    }
++                    // Keep the node task running on REST polling until stop
++                    // is cancelled or the node task itself exits.
++                }
++            }
++        } else {
++            tokio::select! {
++                _ = stop.cancelled() => break,
++                result = &mut node_task => {
++                    node_done = true;
++                    inspect_task(name, "Xboard node task", result, stop.is_cancelled());
++                    break;
 +                }
 +            }
 +        }
-+        node_stop.cancel();
++    }
++    node_stop.cancel();
++    ws_stop.cancel();
++    if let Some(ws) = ws_task {
 +        ws_stop.cancel();
-+        if let Some(ws) = ws_task {
-+            ws_stop.cancel();
-+            match ws.await {
-+                Ok(()) => {}
-+                Err(error) => log::error!("{name}: Xboard node WebSocket task failed: {error}"),
-+            }
++        match ws.await {
++            Ok(()) => {}
++            Err(error) => log::error!("{name}: Xboard node WebSocket task failed: {error}"),
 +        }
-+        if !node_done {
-+            match node_task.await {
-+                Ok(()) => {}
-+                Err(error) => log::error!("{name}: Xboard node task failed: {error}"),
-+            }
++    }
++    if !node_done {
++        match node_task.await {
++            Ok(()) => {}
++            Err(error) => log::error!("{name}: Xboard node task failed: {error}"),
 +        }
 +    }
 +}
@@ -1153,6 +1683,53 @@ index 0000000..fe81f6f
 +    }
 +}
 +
++trait WatchClock: Clone + Send + Sync + 'static {
++    fn now(&self) -> Duration;
++    fn sleep(&self, delay: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
++}
++
++#[derive(Clone)]
++struct RealClock {
++    started: Instant,
++}
++
++impl WatchClock for RealClock {
++    fn now(&self) -> Duration {
++        self.started.elapsed()
++    }
++
++    fn sleep(&self, delay: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
++        Box::pin(sleep(delay))
++    }
++}
++
++trait NodeWatcher {
++    fn watch<'a>(
++        &'a mut self,
++        on_event: &'a mut (dyn FnMut(XboardEvent) + Send),
++    ) -> Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send + 'a>>;
++
++    fn invalidate_devices(&self);
++}
++
++struct XboardWatcher {
++    panel: Arc<Xboard>,
++    node_id: u64,
++}
++
++impl NodeWatcher for XboardWatcher {
++    fn watch<'a>(
++        &'a mut self,
++        on_event: &'a mut (dyn FnMut(XboardEvent) + Send),
++    ) -> Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send + 'a>> {
++        Box::pin(async move { self.panel.watch_node(self.node_id, |event| on_event(event)).await })
++    }
++
++    fn invalidate_devices(&self) {
++        self.panel.invalidate_devices(self.node_id);
++    }
++}
++
 +async fn watch_node(
 +    panel: Arc<Xboard>,
 +    node_id: u64,
@@ -1160,32 +1737,48 @@ index 0000000..fe81f6f
 +    refresh: Arc<Notify>,
 +    stop: CancellationToken,
 +) {
++    let watcher = XboardWatcher { panel, node_id };
++    let clock = RealClock {
++        started: Instant::now(),
++    };
++    watch_node_with(watcher, clock, name, refresh, stop).await;
++}
++
++async fn watch_node_with<W: NodeWatcher, C: WatchClock>(
++    mut watcher: W,
++    clock: C,
++    name: String,
++    refresh: Arc<Notify>,
++    stop: CancellationToken,
++) {
 +    let mut backoff = WS_BACKOFF_INITIAL;
 +    loop {
 +        let mut ready = false;
-+        let mut connected_at: Option<Instant> = None;
-+        let result = tokio::select! {
-+            _ = stop.cancelled() => return,
-+            result = panel.watch_node(node_id, |event| {
-+                match event {
-+                    XboardEvent::Ready => {
-+                        ready = true;
-+                        if connected_at.is_none() {
-+                            connected_at = Some(Instant::now());
-+                        }
-+                        refresh.notify_one();
++        let mut connected_at: Option<Duration> = None;
++        let result = {
++            let clock = clock.clone();
++            let mut on_event = |event: XboardEvent| match event {
++                XboardEvent::Ready => {
++                    ready = true;
++                    if connected_at.is_none() {
++                        connected_at = Some(clock.now());
 +                    }
-+                    XboardEvent::Node(_) | XboardEvent::Nodes => refresh.notify_one(),
++                    refresh.notify_one();
 +                }
-+            }) => result,
++                XboardEvent::Node(_) | XboardEvent::Nodes => refresh.notify_one(),
++            };
++            tokio::select! {
++                _ = stop.cancelled() => return,
++                result = watcher.watch(&mut on_event) => result,
++            }
 +        };
 +        if ready {
 +            // A previously established WebSocket dropped: compensate once via
 +            // REST and refresh device counts. A disabled WebSocket (`Ok(false)`)
 +            // stays silent and waits for the slower re-detection interval.
 +            refresh.notify_one();
-+            panel.invalidate_devices(node_id);
-+            if connected_at.is_some_and(|at| at.elapsed() >= WS_HEALTHY_RESET) {
++            watcher.invalidate_devices();
++            if connected_at.is_some_and(|at| clock.now().saturating_sub(at) >= WS_HEALTHY_RESET) {
 +                backoff = WS_BACKOFF_INITIAL;
 +            }
 +        }
@@ -1203,14 +1796,129 @@ index 0000000..fe81f6f
 +        }
 +        tokio::select! {
 +            _ = stop.cancelled() => return,
-+            _ = sleep(delay) => {}
++            _ = clock.sleep(delay) => {}
 +        }
 +    }
 +}
 +
 +#[cfg(test)]
 +mod tests {
-+    use super::inspect_task;
++    use std::{
++        collections::VecDeque,
++        future::Future,
++        pin::Pin,
++        sync::{
++            Arc, Mutex,
++            atomic::{AtomicUsize, Ordering},
++        },
++        time::Duration,
++    };
++
++    use panel_adapters::XboardEvent;
++    use tokio::sync::{Notify, oneshot};
++    use tokio_util::sync::CancellationToken;
++
++    use super::{NodeWatcher, WatchClock, inspect_task, supervise_node_tasks, watch_node_with};
++
++    #[derive(Default)]
++    struct FakeClockState {
++        now: Duration,
++        waiters: Vec<(Duration, oneshot::Sender<()>)>,
++    }
++
++    #[derive(Clone, Default)]
++    struct FakeClock {
++        state: Arc<Mutex<FakeClockState>>,
++    }
++
++    impl WatchClock for FakeClock {
++        fn now(&self) -> Duration {
++            self.state.lock().unwrap().now
++        }
++
++        fn sleep(&self, delay: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
++            let (tx, rx) = oneshot::channel();
++            {
++                let mut state = self.state.lock().unwrap();
++                if delay.is_zero() {
++                    let _ = tx.send(());
++                } else {
++                    let deadline = state.now + delay;
++                    state.waiters.push((deadline, tx));
++                }
++            }
++            Box::pin(async move {
++                let _ = rx.await;
++            })
++        }
++    }
++
++    impl FakeClock {
++        async fn advance(&self, delta: Duration) {
++            let ready = {
++                let mut state = self.state.lock().unwrap();
++                state.now += delta;
++                let now = state.now;
++                let mut remaining = Vec::new();
++                let mut ready = Vec::new();
++                for (deadline, tx) in state.waiters.drain(..) {
++                    if deadline <= now {
++                        ready.push(tx);
++                    } else {
++                        remaining.push((deadline, tx));
++                    }
++                }
++                state.waiters = remaining;
++                ready
++            };
++            for tx in ready {
++                let _ = tx.send(());
++            }
++            // Yield a few times so woken tasks progress to their next await point.
++            for _ in 0..8 {
++                tokio::task::yield_now().await;
++            }
++        }
++    }
++
++    enum ScriptStep {
++        Disabled,
++        Error,
++        ConnectedThenDrop(Duration),
++    }
++
++    struct ScriptedWatcher {
++        clock: FakeClock,
++        steps: VecDeque<ScriptStep>,
++        calls: Arc<Mutex<Vec<Duration>>>,
++        invalidations: Arc<AtomicUsize>,
++    }
++
++    impl NodeWatcher for ScriptedWatcher {
++        fn watch<'a>(
++            &'a mut self,
++            on_event: &'a mut (dyn FnMut(XboardEvent) + Send),
++        ) -> Pin<Box<dyn Future<Output = anyhow::Result<bool>> + Send + 'a>> {
++            self.calls.lock().unwrap().push(self.clock.now());
++            let step = self.steps.pop_front().unwrap_or(ScriptStep::Disabled);
++            let clock = self.clock.clone();
++            Box::pin(async move {
++                match step {
++                    ScriptStep::Disabled => Ok(false),
++                    ScriptStep::Error => Err(anyhow::anyhow!("ws failed")),
++                    ScriptStep::ConnectedThenDrop(stay) => {
++                        on_event(XboardEvent::Ready);
++                        clock.sleep(stay).await;
++                        Ok(true)
++                    }
++                }
++            })
++        }
++
++        fn invalidate_devices(&self) {
++            self.invalidations.fetch_add(1, Ordering::Relaxed);
++        }
++    }
 +
 +    #[tokio::test]
 +    async fn inspect_task_handles_normal_and_panicked_tasks() {
@@ -1220,13 +1928,258 @@ index 0000000..fe81f6f
 +        assert!(panicked.is_err());
 +        inspect_task("test", "panicked", panicked, false);
 +    }
++
++    #[tokio::test]
++    async fn supervise_ws_panic_triggers_refresh_and_keeps_rest_node_running() {
++        let stop = CancellationToken::new();
++        let node_stop = stop.child_token();
++        let ws_stop = stop.child_token();
++        let refresh = Arc::new(Notify::new());
++        let refreshed = Arc::new(AtomicUsize::new(0));
++        let node_finished = Arc::new(AtomicUsize::new(0));
++
++        let node_refresh = refresh.clone();
++        let node_refreshed = refreshed.clone();
++        let node_done_flag = node_finished.clone();
++        let node_cancel = node_stop.clone();
++        let node_task = tokio::spawn(async move {
++            loop {
++                tokio::select! {
++                    _ = node_cancel.cancelled() => break,
++                    _ = node_refresh.notified() => {
++                        node_refreshed.fetch_add(1, Ordering::SeqCst);
++                    }
++                }
++            }
++            node_done_flag.fetch_add(1, Ordering::SeqCst);
++        });
++
++        let ws_task = Some(tokio::spawn(async move {
++            panic!("simulated websocket worker panic");
++        }));
++
++        let supervisor_stop = stop.clone();
++        let supervisor = tokio::spawn(async move {
++            supervise_node_tasks(
++                "test/node/12",
++                node_task,
++                node_stop,
++                ws_task,
++                ws_stop,
++                refresh,
++                supervisor_stop,
++            )
++            .await;
++        });
++
++        // Wait until the WS panic is caught and triggers a REST refresh.
++        tokio::time::timeout(Duration::from_secs(3), async {
++            while refreshed.load(Ordering::SeqCst) == 0 {
++                tokio::time::sleep(Duration::from_millis(10)).await;
++            }
++        })
++        .await
++        .expect("WS panic must trigger a REST refresh");
++
++        // Supervisor and REST node task must remain alive after WS panic.
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        assert!(
++            !supervisor.is_finished(),
++            "supervisor must stay running after WS panic"
++        );
++        assert_eq!(
++            node_finished.load(Ordering::SeqCst),
++            0,
++            "REST node task must remain running after WS panic"
++        );
++
++        // Shutting down cancels the REST node task and exits supervisor cleanly.
++        stop.cancel();
++        supervisor
++            .await
++            .expect("supervisor must not panic when WS task panics");
++        assert_eq!(node_finished.load(Ordering::SeqCst), 1);
++    }
++
++    #[tokio::test]
++    async fn supervise_node_panic_cancels_ws_and_exits_cleanly() {
++        let stop = CancellationToken::new();
++        let node_stop = stop.child_token();
++        let ws_stop = stop.child_token();
++        let refresh = Arc::new(Notify::new());
++        let ws_cancelled = Arc::new(AtomicUsize::new(0));
++        let ws_cancel_flag = ws_cancelled.clone();
++        let ws_token = ws_stop.clone();
++
++        let node_task = tokio::spawn(async move {
++            panic!("simulated node task panic");
++        });
++        let ws_task = Some(tokio::spawn(async move {
++            ws_token.cancelled().await;
++            ws_cancel_flag.fetch_add(1, Ordering::SeqCst);
++        }));
++
++        supervise_node_tasks(
++            "test/node/12",
++            node_task,
++            node_stop,
++            ws_task,
++            ws_stop,
++            refresh,
++            stop,
++        )
++        .await;
++        assert_eq!(ws_cancelled.load(Ordering::SeqCst), 1);
++    }
++
++    #[tokio::test]
++    async fn watch_node_disabled_redetects_after_300s_without_extra_refresh() {
++        let clock = FakeClock::default();
++        let calls = Arc::new(Mutex::new(Vec::new()));
++        let invalidations = Arc::new(AtomicUsize::new(0));
++        let refresh = Arc::new(Notify::new());
++        let refreshed = Arc::new(AtomicUsize::new(0));
++        let stop = CancellationToken::new();
++
++        let refresh_counter = refreshed.clone();
++        let refresh_waiter = refresh.clone();
++        let refresh_stop = stop.clone();
++        let counter_task = tokio::spawn(async move {
++            loop {
++                tokio::select! {
++                    _ = refresh_stop.cancelled() => break,
++                    _ = refresh_waiter.notified() => {
++                        refresh_counter.fetch_add(1, Ordering::SeqCst);
++                    }
++                }
++            }
++        });
++
++        let watcher = ScriptedWatcher {
++            clock: clock.clone(),
++            steps: VecDeque::from([
++                ScriptStep::Disabled,
++                ScriptStep::Disabled,
++                ScriptStep::Disabled,
++            ]),
++            calls: calls.clone(),
++            invalidations: invalidations.clone(),
++        };
++        let task = tokio::spawn(watch_node_with(
++            watcher,
++            clock.clone(),
++            "test/node/12".into(),
++            refresh.clone(),
++            stop.clone(),
++        ));
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        assert_eq!(calls.lock().unwrap().len(), 1);
++        assert_eq!(refreshed.load(Ordering::SeqCst), 0);
++        assert_eq!(invalidations.load(Ordering::SeqCst), 0);
++
++        // 299s later: still no second handshake and no extra refresh.
++        clock.advance(Duration::from_secs(299)).await;
++        assert_eq!(calls.lock().unwrap().len(), 1);
++        assert_eq!(refreshed.load(Ordering::SeqCst), 0);
++        assert_eq!(invalidations.load(Ordering::SeqCst), 0);
++
++        // At 300s: re-detect runs once, still no refresh or invalidation.
++        clock.advance(Duration::from_secs(1)).await;
++        assert_eq!(calls.lock().unwrap().len(), 2);
++        assert_eq!(calls.lock().unwrap()[1], Duration::from_secs(300));
++        assert_eq!(refreshed.load(Ordering::SeqCst), 0);
++        assert_eq!(invalidations.load(Ordering::SeqCst), 0);
++
++        // Another 300s -> third re-detect at 600s.
++        clock.advance(Duration::from_secs(300)).await;
++        assert_eq!(calls.lock().unwrap().len(), 3);
++        assert_eq!(calls.lock().unwrap()[2], Duration::from_secs(600));
++
++        stop.cancel();
++        task.await.unwrap();
++        counter_task.await.unwrap();
++    }
++
++    #[tokio::test]
++    async fn watch_node_backoff_resets_only_after_120s_healthy_connection() {
++        let clock = FakeClock::default();
++        let calls = Arc::new(Mutex::new(Vec::new()));
++        let invalidations = Arc::new(AtomicUsize::new(0));
++        let refresh = Arc::new(Notify::new());
++        let stop = CancellationToken::new();
++
++        let watcher = ScriptedWatcher {
++            clock: clock.clone(),
++            steps: VecDeque::from([
++                // 1) Ready then immediate drop after 1s (< 120s): delay=2s, next backoff=4s.
++                ScriptStep::ConnectedThenDrop(Duration::from_secs(1)),
++                // 2) Ready then immediate drop after 1s (< 120s): delay=4s (NOT reset to 2s!), next backoff=8s.
++                ScriptStep::ConnectedThenDrop(Duration::from_secs(1)),
++                // 3) Error: delay=8s, next backoff=16s.
++                ScriptStep::Error,
++                // 4) Ready and stays healthy for 120s (>= 120s): resets backoff to 2s!
++                ScriptStep::ConnectedThenDrop(Duration::from_secs(120)),
++                // 5) Should fire 2s after #4 drops.
++                ScriptStep::Disabled,
++            ]),
++            calls: calls.clone(),
++            invalidations: invalidations.clone(),
++        };
++        let task = tokio::spawn(watch_node_with(
++            watcher,
++            clock.clone(),
++            "test/node/12".into(),
++            refresh,
++            stop.clone(),
++        ));
++
++        for _ in 0..8 {
++            tokio::task::yield_now().await;
++        }
++        // Call 1 starts at t=0, drops at t=1s, sleeps 2s -> Call 2 at t=3s.
++        clock.advance(Duration::from_secs(1)).await;
++        assert_eq!(invalidations.load(Ordering::SeqCst), 1);
++        clock.advance(Duration::from_secs(2)).await;
++        assert_eq!(calls.lock().unwrap().len(), 2);
++
++        // Call 2 drops at t=4s. Must wait 4s (t=8s), NOT 2s (t=6s).
++        clock.advance(Duration::from_secs(1)).await;
++        assert_eq!(invalidations.load(Ordering::SeqCst), 2);
++        clock.advance(Duration::from_secs(3)).await;
++        assert_eq!(
++            calls.lock().unwrap().len(),
++            2,
++            "instant disconnect (< 120s) must not reset backoff to 2s"
++        );
++        clock.advance(Duration::from_secs(1)).await;
++        assert_eq!(calls.lock().unwrap().len(), 3);
++
++        // Call 3 fails immediately at t=8s, sleeps 8s -> Call 4 at t=16s.
++        clock.advance(Duration::from_secs(8)).await;
++        assert_eq!(calls.lock().unwrap().len(), 4);
++
++        // Call 4 stays healthy for 120s (until t=136s), then drops -> backoff resets to 2s!
++        clock.advance(Duration::from_secs(120)).await;
++        assert_eq!(invalidations.load(Ordering::SeqCst), 3);
++        clock.advance(Duration::from_secs(2)).await;
++        let recorded = calls.lock().unwrap().clone();
++        assert_eq!(recorded.len(), 5, "healthy >= 120s must reset backoff to 2s");
++        let offsets: Vec<u64> = recorded.iter().map(Duration::as_secs).collect();
++        assert_eq!(offsets, vec![0, 3, 8, 16, 138]);
++
++        stop.cancel();
++        task.await.unwrap();
++    }
 +}
 diff --git a/apps/proxy/tests/xboard_node_runtime.rs b/apps/proxy/tests/xboard_node_runtime.rs
 new file mode 100644
-index 0000000..1ac9d12
+index 0000000..85fdd7a
 --- /dev/null
 +++ b/apps/proxy/tests/xboard_node_runtime.rs
-@@ -0,0 +1,1002 @@
+@@ -0,0 +1,1369 @@
 +use std::{
 +    collections::HashMap,
 +    sync::{Arc, Mutex},
@@ -1257,11 +2210,28 @@ index 0000000..1ac9d12
 +    alivelist_alive: Option<Value>,
 +    config_etag: String,
 +    users_etag: String,
++    config_502_remaining: usize,
++    machine_nodes: Option<Vec<u64>>,
 +    records: Vec<Recorded>,
 +    handshakes: usize,
 +}
 +
 +impl MockState {
++    fn new(ports: HashMap<u64, u16>, config_etag: &str, users_etag: &str) -> Self {
++        Self {
++            ports,
++            configs: HashMap::new(),
++            users: None,
++            alivelist_status: 200,
++            alivelist_alive: None,
++            config_etag: config_etag.into(),
++            users_etag: users_etag.into(),
++            config_502_remaining: 0,
++            machine_nodes: None,
++            records: Vec::new(),
++            handshakes: 0,
++        }
++    }
 +    fn node_id(&self, request: &Recorded) -> u64 {
 +        if let Some(value) = request
 +            .query
@@ -1319,8 +2289,29 @@ index 0000000..1ac9d12
 +            ("POST", "/api/v2/server/handshake") => {
 +                (200, json!({"websocket": {"enabled": false}}), vec![])
 +            }
++            ("POST", "/api/v2/server/machine/nodes") => {
++                let nodes: Vec<Value> = state
++                    .machine_nodes
++                    .clone()
++                    .unwrap_or_default()
++                    .into_iter()
++                    .map(|id| json!({"id": id}))
++                    .collect();
++                (
++                    200,
++                    json!({
++                        "nodes": nodes,
++                        "base_config": {"pull_interval": 1, "push_interval": 1}
++                    }),
++                    vec![],
++                )
++            }
++            ("POST", "/api/v2/server/machine/status") => (200, json!({"data": true}), vec![]),
 +            ("GET", "/api/v2/server/config") => {
-+                if request
++                if state.config_502_remaining > 0 {
++                    state.config_502_remaining -= 1;
++                    (502, json!({"message": "bad gateway"}), vec![])
++                } else if request
 +                    .headers
 +                    .get("if-none-match")
 +                    .is_some_and(|etag| etag.contains(&state.config_etag))
@@ -1345,7 +2336,7 @@ index 0000000..1ac9d12
 +                    )
 +                }
 +            }
-+            ("GET", "/api/v2/server/user") => {
++            ("GET", "/api/v2/server/user" | "/api/v1/server/UniProxy/user") => {
 +                if request
 +                    .headers
 +                    .get("if-none-match")
@@ -1368,7 +2359,12 @@ index 0000000..1ac9d12
 +                    )
 +                }
 +            }
-+            ("POST", "/api/v2/server/report") => (200, json!({"data": true}), vec![]),
++            (
++                "POST",
++                "/api/v2/server/report"
++                    | "/api/v1/server/UniProxy/alive"
++                    | "/api/v1/server/UniProxy/push",
++            ) => (200, json!({"data": true}), vec![]),
 +            ("GET", "/api/v1/server/UniProxy/alivelist") => {
 +                if state.alivelist_status != 200 {
 +                    (state.alivelist_status, json!({"message": "alivelist failed"}), vec![])
@@ -1560,17 +2556,11 @@ index 0000000..1ac9d12
 +async fn runtime_node_mode_polls_falls_back_and_filters_disabled_nodes() {
 +    let port12 = free_port();
 +    let port13 = free_port();
-+    let state = Arc::new(Mutex::new(MockState {
-+        ports: HashMap::from([(12, port12), (13, port13)]),
-+        configs: HashMap::new(),
-+        users: None,
-+        alivelist_status: 200,
-+        alivelist_alive: None,
-+        config_etag: "config-runtime-1".into(),
-+        users_etag: "users-runtime-1".into(),
-+        records: Vec::new(),
-+        handshakes: 0,
-+    }));
++    let state = Arc::new(Mutex::new(MockState::new(
++        HashMap::from([(12, port12), (13, port13)]),
++        "config-runtime-1",
++        "users-runtime-1",
++    )));
 +    let base = start_mock(state.clone()).await;
 +    let yaml = format!(
 +        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13]\n    disabled_node_ids: [13]\n    websocket: true\n    metrics: true\n    device_sync: true\n"
@@ -1610,7 +2600,7 @@ index 0000000..1ac9d12
 +    }
 +    assert_eq!(
 +        locked.handshakes, 1,
-+        "WS-disabled path must wait for the 300s re-detection interval"
++        "WS-disabled path must not repeat handshake within the short runtime test window"
 +    );
 +    assert!(locked
 +        .records
@@ -1622,17 +2612,11 @@ index 0000000..1ac9d12
 +async fn runtime_node_mode_runs_multiple_nodes_independently() {
 +    let port12 = free_port();
 +    let port13 = free_port();
-+    let state = Arc::new(Mutex::new(MockState {
-+        ports: HashMap::from([(12, port12), (13, port13)]),
-+        configs: HashMap::new(),
-+        users: None,
-+        alivelist_status: 200,
-+        alivelist_alive: None,
-+        config_etag: "config-runtime-2".into(),
-+        users_etag: "users-runtime-2".into(),
-+        records: Vec::new(),
-+        handshakes: 0,
-+    }));
++    let state = Arc::new(Mutex::new(MockState::new(
++        HashMap::from([(12, port12), (13, port13)]),
++        "config-runtime-2",
++        "users-runtime-2",
++    )));
 +    let base = start_mock(state.clone()).await;
 +    let yaml = format!(
 +        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13]\n    websocket: true\n    metrics: true\n    device_sync: true\n"
@@ -1742,22 +2726,18 @@ index 0000000..1ac9d12
 +            "base_config": {"pull_interval": 1, "push_interval": 1}
 +        }),
 +    );
-+    let state = Arc::new(Mutex::new(MockState {
-+        ports: HashMap::from([
++    let mut mock = MockState::new(
++        HashMap::from([
 +            (12, vless_port),
 +            (13, ss_port),
 +            (14, hy2_port),
 +            (15, anytls_port),
 +        ]),
-+        configs,
-+        users: None,
-+        alivelist_status: 200,
-+        alivelist_alive: None,
-+        config_etag: "config-runtime-protocols".into(),
-+        users_etag: "users-runtime-protocols".into(),
-+        records: Vec::new(),
-+        handshakes: 0,
-+    }));
++        "config-runtime-protocols",
++        "users-runtime-protocols",
++    );
++    mock.configs = configs;
++    let state = Arc::new(Mutex::new(mock));
 +    let base = start_mock(state.clone()).await;
 +    let yaml = format!(
 +        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13, 14, 15]\n    websocket: false\n    metrics: false\n    device_sync: false\n"
@@ -1818,7 +2798,16 @@ index 0000000..1ac9d12
 +// Establish a real VLESS TCP session through Oxrift's listener without sending
 +// application payload (so traffic counters stay zero while the session exists).
 +async fn establish_vless(proxy_port: u16, uuid: Uuid, target_port: u16) -> TcpStream {
-+    let mut stream = TcpStream::connect(("127.0.0.1", proxy_port)).await.unwrap();
++    establish_vless_on("127.0.0.1", proxy_port, uuid, target_port).await
++}
++
++async fn establish_vless_on(
++    host: &str,
++    proxy_port: u16,
++    uuid: Uuid,
++    target_port: u16,
++) -> TcpStream {
++    let mut stream = TcpStream::connect((host, proxy_port)).await.unwrap();
 +    let mut request = Vec::new();
 +    request.push(0); // VLESS version
 +    request.extend_from_slice(uuid.as_bytes());
@@ -1918,23 +2907,20 @@ index 0000000..1ac9d12
 +    let _ = proxy_core::security::init_crypto();
 +    let echo_port = start_echo().await;
 +    let vless_port = free_port();
-+    let state = Arc::new(Mutex::new(MockState {
-+        ports: HashMap::from([(12, vless_port)]),
-+        configs: HashMap::new(),
-+        users: Some(json!({"users": [
-+            {"id": 7, "uuid": UID7_UUID, "speed_limit": 0, "device_limit": null},
-+            {"id": 8, "uuid": UID8_UUID, "speed_limit": 0},
-+            {"id": 9, "uuid": UID9_UUID, "speed_limit": 0, "device_limit": 1}
-+        ]})),
-+        // Any limited user triggers the alivelist path; 500 must not block
-+        // unlimited users from connecting or being counted.
-+        alivelist_status: 500,
-+        alivelist_alive: None,
-+        config_etag: "config-unlimited-1".into(),
-+        users_etag: "users-unlimited-1".into(),
-+        records: Vec::new(),
-+        handshakes: 0,
-+    }));
++    let mut mock = MockState::new(
++        HashMap::from([(12, vless_port)]),
++        "config-unlimited-1",
++        "users-unlimited-1",
++    );
++    mock.users = Some(json!({"users": [
++        {"id": 7, "uuid": UID7_UUID, "speed_limit": 0, "device_limit": null},
++        {"id": 8, "uuid": UID8_UUID, "speed_limit": 0},
++        {"id": 9, "uuid": UID9_UUID, "speed_limit": 0, "device_limit": 1}
++    ]}));
++    // Any limited user triggers the alivelist path; 500 must not block
++    // unlimited users from connecting or being counted.
++    mock.alivelist_status = 500;
++    let state = Arc::new(Mutex::new(mock));
 +    let base = start_mock(state.clone()).await;
 +    let yaml = format!(
 +        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: true\n    metrics: true\n    device_sync: true\n"
@@ -2049,21 +3035,15 @@ index 0000000..1ac9d12
 +}
 +
 +#[tokio::test]
-+async fn runtime_listener_failure_reports_unhealthy_and_clears_online() {
++async fn runtime_apply_failure_with_live_listener_keeps_online_and_healthy() {
 +    let _ = proxy_core::security::init_crypto();
 +    let echo_port = start_echo().await;
 +    let vless_port = free_port();
-+    let state = Arc::new(Mutex::new(MockState {
-+        ports: HashMap::from([(12, vless_port)]),
-+        configs: HashMap::new(),
-+        users: None,
-+        alivelist_status: 200,
-+        alivelist_alive: None,
-+        config_etag: "config-health-1".into(),
-+        users_etag: "users-health-1".into(),
-+        records: Vec::new(),
-+        handshakes: 0,
-+    }));
++    let state = Arc::new(Mutex::new(MockState::new(
++        HashMap::from([(12, vless_port)]),
++        "config-health-1",
++        "users-health-1",
++    )));
 +    let base = start_mock(state.clone()).await;
 +    let yaml = format!(
 +        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
@@ -2071,17 +3051,21 @@ index 0000000..1ac9d12
 +    let (instance, _dir) = start_runtime(&yaml).await;
 +    wait_tcp(vless_port).await;
 +    wait_metrics(&state, 12, |metrics| metrics.get("kernel_status") == Some(&json!(true))).await;
-+    let connection = establish_vless(vless_port, Uuid::parse_str(UID7_UUID).unwrap(), echo_port).await;
++    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
++    let connection = establish_vless(vless_port, uuid7, echo_port).await;
 +    wait_metrics(&state, 12, |metrics| metrics.get("active_connections") == Some(&json!(1))).await;
 +    wait_online(&state, 12, |report| {
 +        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
++            && report.get("online") == Some(&json!({"7": 1}))
 +    })
 +    .await;
 +
-+    // Force a valid-config apply failure by moving the node to an occupied port.
++    // Force a config apply failure by moving the node to an occupied port.
++    // The previous listener remains alive and serving, so health and online
++    // reporting must stay accurate without sending an empty clear.
 +    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 +    let occupied_port = occupied.local_addr().unwrap().port();
-+    {
++    let configs_before_fail = {
 +        let mut locked = state.lock().unwrap();
 +        locked.configs.insert(
 +            12,
@@ -2097,43 +3081,289 @@ index 0000000..1ac9d12
 +            }),
 +        );
 +        locked.config_etag = "config-health-failed".into();
-+    }
-+    wait_metrics(&state, 12, |metrics| metrics.get("kernel_status") == Some(&json!(false))).await;
-+    wait_online(&state, 12, |report| {
-+        report.get("alive") == Some(&json!({"7": []}))
-+            && report.get("online") == Some(&json!({"7": 0}))
++        locked.count("/api/v2/server/config", Some(12))
++    };
++    let reports_before_fail = reports_for_node(&state.lock().unwrap(), 12).len();
++    wait_until(|| {
++        let locked = state.lock().unwrap();
++        locked.count("/api/v2/server/config", Some(12)) >= configs_before_fail + 2
++            && reports_for_node(&locked, 12).len() >= reports_before_fail + 4
++    })
++    .await;
++
++    // Old listener is still alive and accepts a second VLESS connection.
++    let connection2 = establish_vless(vless_port, uuid7, echo_port).await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("kernel_status") == Some(&json!(true))
++            && metrics.get("active_users") == Some(&json!(1))
++            && metrics.get("active_connections") == Some(&json!(2))
 +    })
 +    .await;
 +    let after_failure = {
 +        let locked = state.lock().unwrap();
-+        let reports = reports_for_node(&locked, 12);
-+        let false_index = reports
-+            .iter()
-+            .rposition(|body| {
-+                body.pointer("/metrics/kernel_status").and_then(Value::as_bool) == Some(false)
-+            })
-+            .expect("unhealthy metrics report");
-+        reports[false_index..].to_vec()
++        reports_for_node(&locked, 12)[reports_before_fail..].to_vec()
 +    };
++    assert!(
++        after_failure.iter().any(|r| r.get("metrics").is_some()),
++        "expected metrics reports after apply failure"
++    );
++    assert!(
++        after_failure.iter().any(|r| r.get("alive").is_some()),
++        "expected online reports after apply failure"
++    );
 +    for report in &after_failure {
 +        if let Some(metrics) = report.get("metrics") {
 +            assert_eq!(
 +                metrics.get("kernel_status"),
-+                Some(&json!(false)),
-+                "listener unhealthy must not report kernel_status true: {metrics:?}"
++                Some(&json!(true)),
++                "live old listener must keep kernel_status=true: {metrics:?}"
++            );
++            assert!(
++                metrics
++                    .get("active_users")
++                    .and_then(Value::as_u64)
++                    .unwrap_or(0)
++                    >= 1,
++                "live old listener must keep active_users >= 1: {metrics:?}"
 +            );
 +        }
-+        if let Some(alive) = report.get("alive").and_then(Value::as_object) {
-+            for ips in alive.values() {
-+                assert!(
-+                    ips.as_array().is_none_or(Vec::is_empty),
-+                    "listener unhealthy must not report online IPs: {report:?}"
-+                );
-+            }
++        if let Some(alive) = report.get("alive") {
++            assert_eq!(
++                alive,
++                &json!({"7": ["127.0.0.1"]}),
++                "live old listener must not clear online user: {report:?}"
++            );
 +        }
 +    }
++    drop(connection2);
 +    drop(connection);
 +    drop(occupied);
++    instance.stop().await.expect("stop runtime");
++}
++
++#[tokio::test]
++async fn runtime_node_mode_config_502_then_304_keeps_online_and_healthy() {
++    let _ = proxy_core::security::init_crypto();
++    let echo_port = start_echo().await;
++    let vless_port = free_port();
++    let state = Arc::new(Mutex::new(MockState::new(
++        HashMap::from([(12, vless_port)]),
++        "config-502-node",
++        "users-502-node",
++    )));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(vless_port).await;
++    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
++    let c1 = establish_vless(vless_port, uuid7, echo_port).await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("kernel_status") == Some(&json!(true))
++            && metrics.get("active_users") == Some(&json!(1))
++            && metrics.get("active_connections") == Some(&json!(1))
++    })
++    .await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
++            && report.get("online") == Some(&json!({"7": 1}))
++    })
++    .await;
++
++    // Inject a single 502 on /config, followed by repeated 304 responses.
++    let (configs_before, reports_before) = {
++        let mut locked = state.lock().unwrap();
++        locked.config_502_remaining = 1;
++        (
++            locked.count("/api/v2/server/config", Some(12)),
++            reports_for_node(&locked, 12).len(),
++        )
++    };
++    wait_until(|| {
++        let locked = state.lock().unwrap();
++        locked.config_502_remaining == 0
++            && locked.count("/api/v2/server/config", Some(12)) >= configs_before + 3
++            && reports_for_node(&locked, 12).len() >= reports_before + 4
++    })
++    .await;
++
++    let c2 = establish_vless(vless_port, uuid7, echo_port).await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("kernel_status") == Some(&json!(true))
++            && metrics.get("active_users") == Some(&json!(1))
++            && metrics.get("active_connections") == Some(&json!(2))
++    })
++    .await;
++
++    let after = {
++        let locked = state.lock().unwrap();
++        reports_for_node(&locked, 12)[reports_before..].to_vec()
++    };
++    assert!(after.iter().any(|r| r.get("metrics").is_some()));
++    assert!(after.iter().any(|r| r.get("alive").is_some()));
++    for report in &after {
++        if let Some(metrics) = report.get("metrics") {
++            assert_eq!(
++                metrics.get("kernel_status"),
++                Some(&json!(true)),
++                "/config 502 -> 304 must never flip kernel_status false: {metrics:?}"
++            );
++            assert_eq!(
++                metrics.get("active_users"),
++                Some(&json!(1)),
++                "/config 502 -> 304 must keep active_users=1: {metrics:?}"
++            );
++            assert!(
++                metrics
++                    .get("active_connections")
++                    .and_then(Value::as_u64)
++                    .unwrap_or(0)
++                    >= 1,
++                "/config 502 -> 304 must keep active_connections >= 1: {metrics:?}"
++            );
++        }
++        if let Some(alive) = report.get("alive") {
++            assert_eq!(
++                alive,
++                &json!({"7": ["127.0.0.1"]}),
++                "/config 502 -> 304 must never emit empty clear: {report:?}"
++            );
++        }
++        if let Some(online) = report.get("online") {
++            assert_eq!(online, &json!({"7": 1}));
++        }
++    }
++    drop(c2);
++    drop(c1);
++    instance.stop().await.expect("stop runtime");
++}
++
++#[tokio::test]
++async fn runtime_machine_mode_config_502_then_304_keeps_online() {
++    let _ = proxy_core::security::init_crypto();
++    let echo_port = start_echo().await;
++    let vless_port = free_port();
++    let mut mock = MockState::new(
++        HashMap::from([(12, vless_port)]),
++        "config-502-machine",
++        "users-502-machine",
++    );
++    mock.machine_nodes = Some(vec![12]);
++    let state = Arc::new(Mutex::new(mock));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: machine\n    url: {base}\n    machine_id: 7\n    token: \"machine-secret-token\"\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(vless_port).await;
++    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
++    let c1 = establish_vless(vless_port, uuid7, echo_port).await;
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": ["127.0.0.1"]}))
++            && report.get("online") == Some(&json!({"7": 1}))
++    })
++    .await;
++
++    let (configs_before, reports_before) = {
++        let mut locked = state.lock().unwrap();
++        locked.config_502_remaining = 1;
++        (
++            locked.count("/api/v2/server/config", Some(12)),
++            reports_for_node(&locked, 12).len(),
++        )
++    };
++    wait_until(|| {
++        let locked = state.lock().unwrap();
++        locked.config_502_remaining == 0
++            && locked.count("/api/v2/server/config", Some(12)) >= configs_before + 3
++            && reports_for_node(&locked, 12).len() >= reports_before + 2
++    })
++    .await;
++    let after = {
++        let locked = state.lock().unwrap();
++        reports_for_node(&locked, 12)[reports_before..].to_vec()
++    };
++    assert!(
++        after.iter().any(|r| r.get("alive").is_some()),
++        "expected machine-mode online reports after 502 -> 304"
++    );
++    for report in &after {
++        if let Some(alive) = report.get("alive") {
++            assert_eq!(
++                alive,
++                &json!({"7": ["127.0.0.1"]}),
++                "machine mode /config 502 -> 304 must not zero alive: {report:?}"
++            );
++        }
++    }
++    drop(c1);
++    instance.stop().await.expect("stop runtime");
++}
++
++#[tokio::test]
++async fn runtime_v2node_config_502_then_304_keeps_online() {
++    let _ = proxy_core::security::init_crypto();
++    let echo_port = start_echo().await;
++    let vless_port = free_port();
++    let state = Arc::new(Mutex::new(MockState::new(
++        HashMap::from([(12, vless_port)]),
++        "config-502-v2node",
++        "users-502-v2node",
++    )));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  v2:\n    interface: v2node\n    url: {base}\n    token: \"v2node-secret-token\"\n    node_ids: [12]\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(vless_port).await;
++    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
++    let c1 = establish_vless(vless_port, uuid7, echo_port).await;
++    let v2_alive_reports = |locked: &MockState| -> Vec<Value> {
++        locked
++            .records
++            .iter()
++            .filter(|r| r.method == "POST" && r.path == "/api/v1/server/UniProxy/alive")
++            .filter(|r| locked.node_id(r) == 12)
++            .map(|r| r.body.clone())
++            .collect()
++    };
++    wait_until(|| {
++        let locked = state.lock().unwrap();
++        v2_alive_reports(&locked)
++            .last()
++            .is_some_and(|body| body == &json!({"7": ["127.0.0.1_12"]}))
++    })
++    .await;
++
++    let (configs_before, alive_before) = {
++        let mut locked = state.lock().unwrap();
++        locked.config_502_remaining = 1;
++        (
++            locked.count("/api/v2/server/config", Some(12)),
++            v2_alive_reports(&locked).len(),
++        )
++    };
++    wait_until(|| {
++        let locked = state.lock().unwrap();
++        locked.config_502_remaining == 0
++            && locked.count("/api/v2/server/config", Some(12)) >= configs_before + 3
++            && v2_alive_reports(&locked).len() >= alive_before + 2
++    })
++    .await;
++    let after = {
++        let locked = state.lock().unwrap();
++        v2_alive_reports(&locked)[alive_before..].to_vec()
++    };
++    assert!(!after.is_empty());
++    for body in &after {
++        assert_eq!(
++            body,
++            &json!({"7": ["127.0.0.1_12"]}),
++            "v2node /config 502 -> 304 must not clear online user: {body:?}"
++        );
++    }
++    drop(c1);
 +    instance.stop().await.expect("stop runtime");
 +}
 +
@@ -2141,40 +3371,51 @@ index 0000000..1ac9d12
 +async fn runtime_initial_listener_failure_never_reports_healthy() {
 +    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
 +    let occupied_port = occupied.local_addr().unwrap().port();
-+    let state = Arc::new(Mutex::new(MockState {
-+        ports: HashMap::from([(12, occupied_port)]),
-+        configs: HashMap::new(),
-+        users: None,
-+        alivelist_status: 200,
-+        alivelist_alive: None,
-+        config_etag: "config-bind-fail".into(),
-+        users_etag: "users-bind-fail".into(),
-+        records: Vec::new(),
-+        handshakes: 0,
-+    }));
++    let state = Arc::new(Mutex::new(MockState::new(
++        HashMap::from([(12, occupied_port)]),
++        "config-bind-fail",
++        "users-bind-fail",
++    )));
 +    let base = start_mock(state.clone()).await;
 +    let yaml = format!(
 +        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: true\n"
 +    );
 +    let (instance, _dir) = start_runtime(&yaml).await;
-+    let state_check = state.clone();
-+    wait_until(|| state_check.lock().unwrap().count("/api/v2/server/config", Some(12)) >= 1).await;
-+    tokio::time::sleep(Duration::from_millis(1500)).await;
++    wait_until(|| {
++        let locked = state.lock().unwrap();
++        let reports = reports_for_node(&locked, 12);
++        reports.iter().any(|r| r.get("metrics").is_some())
++            && reports.iter().any(|r| r.get("alive").is_some())
++    })
++    .await;
 +    instance.stop().await.expect("stop runtime");
 +    let locked = state.lock().unwrap();
-+    for report in reports_for_node(&locked, 12) {
-+        if let Some(metrics) = report.get("metrics") {
-+            assert_ne!(
-+                metrics.get("kernel_status"),
-+                Some(&json!(true)),
-+                "bind failure must not report kernel_status true"
-+            );
-+        }
++    let reports = reports_for_node(&locked, 12);
++    let metrics_reports: Vec<_> = reports.iter().filter_map(|r| r.get("metrics")).collect();
++    let online_reports: Vec<_> = reports.iter().filter(|r| r.get("alive").is_some()).collect();
++    assert!(
++        !metrics_reports.is_empty(),
++        "initial bind failure must actively emit metrics reports with kernel_status=false"
++    );
++    assert!(
++        !online_reports.is_empty(),
++        "initial bind failure must actively emit empty online reports"
++    );
++    for metrics in metrics_reports {
++        assert_eq!(
++            metrics.get("kernel_status"),
++            Some(&json!(false)),
++            "bind failure must report kernel_status false: {metrics:?}"
++        );
++        assert_eq!(metrics.get("active_users"), Some(&json!(0)));
++        assert_eq!(metrics.get("active_connections"), Some(&json!(0)));
++    }
++    for report in online_reports {
 +        if let Some(alive) = report.get("alive").and_then(Value::as_object) {
 +            for ips in alive.values() {
 +                assert!(
 +                    ips.as_array().is_none_or(Vec::is_empty),
-+                    "bind failure must not report online users"
++                    "bind failure must not report online users: {report:?}"
 +                );
 +            }
 +        }
@@ -2183,21 +3424,100 @@ index 0000000..1ac9d12
 +}
 +
 +#[tokio::test]
++async fn runtime_dual_ip_and_network_switch_report_exact_devices() {
++    let _ = proxy_core::security::init_crypto();
++    let echo_port = start_echo().await;
++    let probe = std::net::TcpListener::bind("[::]:0").expect("dual-stack IPv6 loopback");
++    let vless_port = probe.local_addr().unwrap().port();
++    drop(probe);
++    let mut mock = MockState::new(
++        HashMap::from([(12, vless_port)]),
++        "config-dual-ip",
++        "users-dual-ip",
++    );
++    mock.configs.insert(
++        12,
++        json!({
++            "protocol": "vless",
++            "listen_ip": "::",
++            "server_port": vless_port,
++            "network": "tcp",
++            "networkSettings": {},
++            "tls": 0,
++            "flow": "",
++            "base_config": {"pull_interval": 1, "push_interval": 1}
++        }),
++    );
++    mock.users = Some(json!({"users": [
++        {"id": 7, "uuid": UID7_UUID, "speed_limit": 0, "device_limit": 0}
++    ]}));
++    let state = Arc::new(Mutex::new(mock));
++    let base = start_mock(state.clone()).await;
++    let yaml = format!(
++        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12]\n    websocket: false\n    metrics: true\n    device_sync: false\n"
++    );
++    let (instance, _dir) = start_runtime(&yaml).await;
++    wait_tcp(vless_port).await;
++    let uuid7 = Uuid::parse_str(UID7_UUID).unwrap();
++
++    // Connect from 127.0.0.1 and ::1 simultaneously (same UID, 2 distinct IPs, 3 connections).
++    let c_v4 = establish_vless_on("127.0.0.1", vless_port, uuid7, echo_port).await;
++    let c_v6_a = establish_vless_on("::1", vless_port, uuid7, echo_port).await;
++    let c_v6_b = establish_vless_on("::1", vless_port, uuid7, echo_port).await;
++    wait_online(&state, 12, |report| {
++        let Some(ips) = report.pointer("/alive/7").and_then(Value::as_array) else {
++            return false;
++        };
++        let mut list: Vec<&str> = ips.iter().filter_map(Value::as_str).collect();
++        list.sort_unstable();
++        list == vec!["127.0.0.1", "::1"] && report.get("online") == Some(&json!({"7": 2}))
++    })
++    .await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(1))
++            && metrics.get("active_connections") == Some(&json!(3))
++    })
++    .await;
++
++    // Network switch: close 127.0.0.1; only ::1 remains immediately without stale IPv4.
++    drop(c_v4);
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": ["::1"]}))
++            && report.get("online") == Some(&json!({"7": 1}))
++    })
++    .await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(1))
++            && metrics.get("active_connections") == Some(&json!(2))
++    })
++    .await;
++
++    // Close remaining IPv6 connections -> clears to 0.
++    drop(c_v6_a);
++    drop(c_v6_b);
++    wait_online(&state, 12, |report| {
++        report.get("alive") == Some(&json!({"7": []}))
++            && report.get("online") == Some(&json!({"7": 0}))
++    })
++    .await;
++    wait_metrics(&state, 12, |metrics| {
++        metrics.get("active_users") == Some(&json!(0))
++            && metrics.get("active_connections") == Some(&json!(0))
++    })
++    .await;
++    instance.stop().await.expect("stop runtime");
++}
++
++#[tokio::test]
 +async fn runtime_two_nodes_report_raw_ip_without_node_suffix() {
 +    let echo_port = start_echo().await;
 +    let port12 = free_port();
 +    let port13 = free_port();
-+    let state = Arc::new(Mutex::new(MockState {
-+        ports: HashMap::from([(12, port12), (13, port13)]),
-+        configs: HashMap::new(),
-+        users: None,
-+        alivelist_status: 200,
-+        alivelist_alive: None,
-+        config_etag: "config-raw-ip".into(),
-+        users_etag: "users-raw-ip".into(),
-+        records: Vec::new(),
-+        handshakes: 0,
-+    }));
++    let state = Arc::new(Mutex::new(MockState::new(
++        HashMap::from([(12, port12), (13, port13)]),
++        "config-raw-ip",
++        "users-raw-ip",
++    )));
 +    let base = start_mock(state.clone()).await;
 +    let yaml = format!(
 +        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13]\n    websocket: false\n    metrics: false\n    device_sync: true\n"
@@ -2288,7 +3608,7 @@ index 99bee7d..93c7ecb 100644
      congestion_control: Option<String>,
      quic_congestion_control: Option<String>,
 diff --git a/crates/panel-adapters/src/xbnode.rs b/crates/panel-adapters/src/xbnode.rs
-index f5de70b..2ab6a27 100644
+index f5de70b..af5979b 100644
 --- a/crates/panel-adapters/src/xbnode.rs
 +++ b/crates/panel-adapters/src/xbnode.rs
 @@ -4,15 +4,18 @@ mod websocket;
@@ -2313,7 +3633,7 @@ index f5de70b..2ab6a27 100644
  use tokio::sync::Semaphore;
  
  use crate::{
-@@ -27,14 +30,69 @@ const MACHINE_STATUS: &str = "api/v2/server/machine/status";
+@@ -27,14 +30,70 @@ const MACHINE_STATUS: &str = "api/v2/server/machine/status";
  const CONFIG: &str = "api/v2/server/config";
  const USERS: &str = "api/v2/server/user";
  const REPORT: &str = "api/v2/server/report";
@@ -2361,6 +3681,7 @@ index f5de70b..2ab6a27 100644
 +struct HandshakeEntry {
 +    intervals: HandshakeIntervals,
 +    changed: bool,
++    generation: u64,
 +}
 +
 +struct DeviceCache {
@@ -2384,7 +3705,7 @@ index f5de70b..2ab6a27 100644
  }
  
  pub enum MachineNodes {
-@@ -57,6 +115,11 @@ struct MachineNode {
+@@ -57,6 +116,11 @@ struct MachineNode {
      id: u64,
  }
  
@@ -2396,7 +3717,7 @@ index f5de70b..2ab6a27 100644
  #[derive(Clone, Copy, Serialize)]
  pub struct MachineStatus {
      pub cpu: f64,
-@@ -67,15 +130,34 @@ pub struct MachineStatus {
+@@ -67,15 +131,34 @@ pub struct MachineStatus {
      pub disk: Option<Usage>,
  }
  
@@ -2433,7 +3754,7 @@ index f5de70b..2ab6a27 100644
      token: &'a str,
      #[serde(skip_serializing_if = "Option::is_none")]
      node_id: Option<u64>,
-@@ -100,6 +182,13 @@ struct Online<'a> {
+@@ -100,6 +183,13 @@ struct Online<'a> {
      online: BTreeMap<u64, usize>,
  }
  
@@ -2447,7 +3768,7 @@ index f5de70b..2ab6a27 100644
  #[derive(Deserialize)]
  struct Acknowledgement {
      data: bool,
-@@ -112,6 +201,42 @@ impl Xboard {
+@@ -112,6 +202,42 @@ impl Xboard {
          token: String,
          certificates: BTreeMap<String, PanelCertificateFiles>,
          proxy: Option<Proxy>,
@@ -2490,7 +3811,7 @@ index f5de70b..2ab6a27 100644
      ) -> Result<Self> {
          let base =
              Url::parse(&format!("{}/", url.trim_end_matches('/'))).context("invalid Xboard URL")?;
-@@ -126,8 +251,7 @@ impl Xboard {
+@@ -126,8 +252,7 @@ impl Xboard {
                  && base.fragment().is_none(),
              "Xboard URL contains authentication or extra components"
          );
@@ -2500,7 +3821,7 @@ index f5de70b..2ab6a27 100644
          let mut builder = Client::builder()
              .redirect(reqwest::redirect::Policy::none())
              .retry(reqwest::retry::never())
-@@ -137,11 +261,16 @@ impl Xboard {
+@@ -137,11 +262,16 @@ impl Xboard {
          }
          Ok(Self {
              base,
@@ -2518,7 +3839,7 @@ index f5de70b..2ab6a27 100644
          })
      }
  
-@@ -151,13 +280,69 @@ impl Xboard {
+@@ -151,13 +281,86 @@ impl Xboard {
  
      fn auth(&self, node_id: Option<u64>) -> Auth<'_> {
          Auth {
@@ -2541,26 +3862,43 @@ index f5de70b..2ab6a27 100644
 +        if entry.intervals != intervals {
 +            entry.intervals = intervals;
 +            entry.changed = true;
++            entry.generation = entry.generation.wrapping_add(1);
 +            return true;
 +        }
 +        false
 +    }
 +
-+    fn handshake_intervals(&self, node_id: u64) -> HandshakeIntervals {
++    pub(super) fn handshake_intervals(&self, node_id: u64) -> HandshakeIntervals {
++        self.handshake_intervals_with_gen(node_id).0
++    }
++
++    fn handshake_intervals_with_gen(&self, node_id: u64) -> (HandshakeIntervals, u64) {
 +        self.handshake
 +            .lock()
 +            .expect("Xboard handshake settings lock poisoned")
 +            .get(&node_id)
-+            .map(|entry| entry.intervals)
++            .map(|entry| (entry.intervals, entry.generation))
 +            .unwrap_or_default()
 +    }
 +
-+    fn take_handshake_change(&self, node_id: u64) -> bool {
++    fn has_handshake_change(&self, node_id: u64) -> bool {
 +        self.handshake
 +            .lock()
 +            .expect("Xboard handshake settings lock poisoned")
-+            .get_mut(&node_id)
-+            .is_some_and(|entry| std::mem::take(&mut entry.changed))
++            .get(&node_id)
++            .is_some_and(|entry| entry.changed)
++    }
++
++    fn clear_handshake_change(&self, node_id: u64, generation: u64) {
++        let mut map = self
++            .handshake
++            .lock()
++            .expect("Xboard handshake settings lock poisoned");
++        if let Some(entry) = map.get_mut(&node_id)
++            && entry.generation == generation
++        {
++            entry.changed = false;
++        }
 +    }
 +
 +    pub(super) fn is_node(&self) -> bool {
@@ -2589,7 +3927,7 @@ index f5de70b..2ab6a27 100644
          let response = self
              .client
              .post(self.base.join(MACHINE_NODES)?)
-@@ -204,11 +389,85 @@ impl Xboard {
+@@ -204,11 +407,93 @@ impl Xboard {
      }
  
      pub async fn machine_status(&self, status: MachineStatus) -> Result<()> {
@@ -2626,11 +3964,6 @@ index f5de70b..2ab6a27 100644
 +        id: u64,
 +        interval: Duration,
 +    ) -> Result<Arc<DeviceCounts>> {
-+        let dirty = self
-+            .device_dirty
-+            .lock()
-+            .expect("Xboard device dirty lock poisoned")
-+            .remove(&id);
 +        let node_cache = {
 +            let mut map = self.devices.lock().expect("Xboard device cache lock poisoned");
 +            map.entry(id)
@@ -2643,6 +3976,11 @@ index f5de70b..2ab6a27 100644
 +                .clone()
 +        };
 +        let mut entry = node_cache.lock().await;
++        let dirty = self
++            .device_dirty
++            .lock()
++            .expect("Xboard device dirty lock poisoned")
++            .remove(&id);
 +        if !dirty {
 +            if let Some((at, counts)) = &entry.last
 +                && at.elapsed() < interval
@@ -2659,8 +3997,16 @@ index f5de70b..2ab6a27 100644
 +        let result = self.get::<AliveList>(id, ALIVELIST, None).await;
 +        let value = match result {
 +            Ok(Update::Changed { value, .. }) => value,
-+            Ok(Update::Unchanged) => bail!("unexpected unchanged device list"),
++            Ok(Update::Unchanged) => {
++                if dirty {
++                    self.invalidate_devices(id);
++                }
++                bail!("unexpected unchanged device list");
++            }
 +            Err(error) => {
++                if dirty {
++                    self.invalidate_devices(id);
++                }
 +                entry.failed = Some(Instant::now());
 +                return Err(error);
 +            }
@@ -2675,12 +4021,12 @@ index f5de70b..2ab6a27 100644
      async fn get<T: DeserializeOwned + Send + 'static>(
          &self,
          node: u64,
-@@ -311,14 +570,26 @@ impl Xboard {
+@@ -311,14 +596,29 @@ impl Xboard {
  impl Panel for Xboard {
      fn node<'a>(&'a self, id: u64, etag: Option<&'a str>) -> PanelFuture<'a, Update<Node>> {
          Box::pin(async move {
 -            match self.get::<config::NodeResponse>(id, CONFIG, etag).await? {
-+            let force_fresh = self.auth.is_node() && self.take_handshake_change(id);
++            let force_fresh = self.auth.is_node() && self.has_handshake_change(id);
 +            let etag = if force_fresh { None } else { etag };
 +            match self.get::<Value>(id, CONFIG, etag).await? {
                  Update::Unchanged => Ok(Update::Unchanged),
@@ -2696,18 +4042,21 @@ index f5de70b..2ab6a27 100644
 -                        etag,
 -                    })
 +                    let mut node = response.decode(certificate, self.auth.is_node()).await?;
-+                    let intervals = self.handshake_intervals(id);
++                    let (intervals, generation) = self.handshake_intervals_with_gen(id);
 +                    if let Some(seconds) = intervals.pull {
 +                        node.pull_interval = Duration::from_secs(seconds);
 +                    }
 +                    if let Some(seconds) = intervals.push {
 +                        node.push_interval = Duration::from_secs(seconds);
 +                    }
++                    if force_fresh {
++                        self.clear_handshake_change(id, generation);
++                    }
 +                    Ok(Update::Changed { value: node, etag })
                  }
              }
          })
-@@ -346,12 +617,89 @@ impl Panel for Xboard {
+@@ -346,12 +646,89 @@ impl Panel for Xboard {
  
      fn online<'a>(&'a self, id: u64, alive: &'a BTreeMap<u64, Vec<IpAddr>>) -> PanelFuture<'a, ()> {
          Box::pin(async move {
@@ -2801,10 +4150,10 @@ index f5de70b..2ab6a27 100644
  
  fn report_error(error: TrafficError) -> anyhow::Error {
 diff --git a/crates/panel-adapters/src/xbnode/config.rs b/crates/panel-adapters/src/xbnode/config.rs
-index a3b3b26..3a4fb77 100644
+index a3b3b26..e0b5a77 100644
 --- a/crates/panel-adapters/src/xbnode/config.rs
 +++ b/crates/panel-adapters/src/xbnode/config.rs
-@@ -10,6 +10,143 @@ use crate::{
+@@ -10,6 +10,167 @@ use crate::{
      node::{BaseConfig, NodeOptions, NodeSettings},
  };
  
@@ -2935,12 +4284,36 @@ index a3b3b26..3a4fb77 100644
 +        }
 +    }
 +    if let Some(multiplex) = object.get("multiplex").and_then(Value::as_object) {
++        const KNOWN_MULTIPLEX_FIELDS: &[&str] = &[
++            "enabled",
++            "protocol",
++            "padding",
++            "max_streams",
++            "min_streams",
++            "max_connections",
++            "brutal",
++        ];
++        for key in multiplex.keys() {
++            ensure!(
++                KNOWN_MULTIPLEX_FIELDS.contains(&key.as_str()),
++                "unsupported Xboard multiplex field {key:?}"
++            );
++        }
 +        ensure!(
 +            multiplex
 +                .get("max_connections")
 +                .is_none_or(Value::is_null),
 +            "Xboard multiplex.max_connections is not supported"
 +        );
++        if let Some(brutal) = multiplex.get("brutal").and_then(Value::as_object) {
++            const KNOWN_BRUTAL_FIELDS: &[&str] = &["enabled", "up_mbps", "down_mbps"];
++            for key in brutal.keys() {
++                ensure!(
++                    KNOWN_BRUTAL_FIELDS.contains(&key.as_str()),
++                    "unsupported Xboard multiplex.brutal field {key:?}"
++                );
++            }
++        }
 +    }
 +    Ok(())
 +}
@@ -2948,15 +4321,7 @@ index a3b3b26..3a4fb77 100644
  #[derive(Deserialize)]
  pub(super) struct NodeResponse {
      #[serde(flatten)]
-@@ -60,6 +197,7 @@ impl Certificate {
- }
- 
- #[derive(Deserialize)]
-+#[serde(deny_unknown_fields)]
- struct Multiplex {
-     #[serde(default)]
-     enabled: bool,
-@@ -67,17 +205,32 @@ struct Multiplex {
+@@ -67,6 +228,10 @@ struct Multiplex {
      #[serde(default)]
      padding: bool,
      max_streams: Option<usize>,
@@ -2967,8 +4332,7 @@ index a3b3b26..3a4fb77 100644
      brutal: Option<Brutal>,
  }
  
- #[derive(Deserialize)]
-+#[serde(deny_unknown_fields)]
+@@ -74,10 +239,20 @@ struct Multiplex {
  struct Brutal {
      #[serde(default)]
      enabled: bool,
@@ -2990,7 +4354,7 @@ index a3b3b26..3a4fb77 100644
          for (name, rules) in [
              ("routes", &self.routes),
              ("custom_routes", &self.custom_routes),
-@@ -85,7 +238,9 @@ impl NodeResponse {
+@@ -85,7 +260,9 @@ impl NodeResponse {
              ("custom_outbounds", &self.custom_outbounds),
          ] {
              ensure!(
@@ -3001,7 +4365,7 @@ index a3b3b26..3a4fb77 100644
                  "Xboard {name} is not supported; use oxrift_routing"
              );
          }
-@@ -155,6 +310,10 @@ impl NodeResponse {
+@@ -155,6 +332,10 @@ impl NodeResponse {
                  != Some(true),
              "Xboard ECH is not supported"
          );
@@ -3012,9 +4376,12 @@ index a3b3b26..3a4fb77 100644
          ensure!(
              !matches!(self.settings.network.as_deref(), Some("tcp" | "raw"))
                  || self
-@@ -190,8 +349,17 @@ impl NodeResponse {
+@@ -188,10 +369,19 @@ impl NodeResponse {
+         let multiplex = self
+             .multiplex
              .filter(|settings| settings.enabled)
-             .map(Multiplex::decode)
+-            .map(Multiplex::decode)
++            .map(|settings| settings.decode(strict_node))
              .transpose()?;
 +        let mut base = self.base_config;
 +        if strict_node {
@@ -3031,18 +4398,22 @@ index a3b3b26..3a4fb77 100644
              decryption,
              multiplex,
              routing: self.oxrift_routing,
-@@ -315,6 +483,10 @@ impl NodeResponse {
+@@ -314,7 +504,13 @@ impl NodeResponse {
+ }
  
  impl Multiplex {
-     fn decode(self) -> Result<MultiplexInbound> {
-+        ensure!(
-+            self.min_streams.is_none(),
-+            "Xboard multiplex.min_streams is not supported"
-+        );
+-    fn decode(self) -> Result<MultiplexInbound> {
++    fn decode(self, strict_node: bool) -> Result<MultiplexInbound> {
++        if strict_node {
++            ensure!(
++                self.min_streams.is_none(),
++                "Xboard multiplex.min_streams is not supported"
++            );
++        }
          ensure!(
              !self.brutal.is_some_and(|settings| settings.enabled),
              "Xboard multiplex Brutal is not supported"
-@@ -334,3 +506,416 @@ impl Multiplex {
+@@ -334,3 +530,416 @@ impl Multiplex {
          })
      }
  }
@@ -3697,10 +5068,10 @@ index 6068b71..b6ad68b 100644
          let scheme = match url.scheme() {
 diff --git a/crates/panel-adapters/tests/xboard_node.rs b/crates/panel-adapters/tests/xboard_node.rs
 new file mode 100644
-index 0000000..e29c1e6
+index 0000000..1da770d
 --- /dev/null
 +++ b/crates/panel-adapters/tests/xboard_node.rs
-@@ -0,0 +1,1318 @@
+@@ -0,0 +1,1481 @@
 +use std::{
 +    collections::{BTreeMap, HashMap},
 +    net::IpAddr,
@@ -3752,6 +5123,7 @@ index 0000000..e29c1e6
 +    config_etag: String,
 +    users_etag: String,
 +    config_status: u16,
++    alivelist_status: u16,
 +    alivelist_delays: HashMap<u64, Duration>,
 +    fail_next_reports: usize,
 +    ws_auth_node_id: Option<u64>,
@@ -3771,6 +5143,7 @@ index 0000000..e29c1e6
 +            config_etag: "etag-config-1".into(),
 +            users_etag: "etag-users-1".into(),
 +            config_status: 200,
++            alivelist_status: 200,
 +            alivelist_delays: HashMap::new(),
 +            fail_next_reports: 0,
 +            ws_auth_node_id: None,
@@ -3933,6 +5306,9 @@ index 0000000..e29c1e6
 +            }
 +        }
 +        ("GET", "/api/v1/server/UniProxy/alivelist") => {
++            if state.alivelist_status != 200 {
++                return (state.alivelist_status, json!({"message": "alivelist error"}), vec![]);
++            }
 +            let alive: serde_json::Map<String, Value> = state
 +                .alive
 +                .iter()
@@ -5019,6 +6395,164 @@ index 0000000..e29c1e6
 +    assert_eq!(users.specs.len(), 2);
 +    assert!(users.specs.iter().all(|spec| spec.device_limit == 0));
 +}
++
++#[tokio::test]
++async fn handshake_change_flag_survives_failed_config_get() {
++    let (state, base) = start_with_node().await;
++    let ws_url = format!("{}/ws", base.replacen("http://", "ws://", 1));
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    let etag = match Panel::node(&xboard, 12, None).await.unwrap() {
++        Update::Changed { etag, .. } => etag.expect("initial etag"),
++        Update::Unchanged => panic!("expected initial node config"),
++    };
++    // Handshake updates intervals for node 12.
++    {
++        let mut locked = state.lock().unwrap();
++        locked.handshake = json!({
++            "websocket": {"enabled": true, "ws_url": ws_url},
++            "settings": {"pull_interval": 9, "push_interval": 4}
++        });
++        locked.ws_steps = vec![WsStep::Close];
++    }
++    assert!(xboard.watch_node(12, |_| {}).await.unwrap());
++
++    // First config GET fails with 500; change flag must NOT be lost.
++    state.lock().unwrap().config_status = 500;
++    assert!(Panel::node(&xboard, 12, Some(&etag)).await.is_err());
++
++    // Second config GET succeeds and MUST still skip ETag to apply new intervals.
++    state.lock().unwrap().config_status = 200;
++    let node = match Panel::node(&xboard, 12, Some(&etag)).await.unwrap() {
++        Update::Changed { value, .. } => value,
++        Update::Unchanged => panic!("failed GET must preserve handshake change flag and skip ETag"),
++    };
++    assert_eq!(node.pull_interval, Duration::from_secs(9));
++    assert_eq!(node.push_interval, Duration::from_secs(4));
++
++    // After success, the flag is cleared so a subsequent call with the same ETag returns 304.
++    assert!(matches!(
++        Panel::node(&xboard, 12, Some(&etag)).await.unwrap(),
++        Update::Unchanged
++    ));
++}
++
++#[tokio::test]
++async fn machine_mode_accepts_lenient_multiplex_fields_while_node_mode_rejects() {
++    let (state, base) = start_with_node().await;
++    let machine = Xboard::new(
++        &base,
++        7,
++        "machine-token-value".into(),
++        BTreeMap::new(),
++        None,
++    )
++    .unwrap();
++    let node_panel = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++
++    for (label, multiplex) in [
++        (
++            "unknown multiplex field",
++            json!({"enabled": true, "protocol": "yamux", "unknown_nested": 123}),
++        ),
++        (
++            "unknown brutal field",
++            json!({"enabled": true, "protocol": "yamux", "brutal": {"enabled": false, "extra_brutal": true}}),
++        ),
++        (
++            "min_streams",
++            json!({"enabled": true, "protocol": "yamux", "min_streams": 2}),
++        ),
++    ] {
++        let mut cfg = vless_fixture();
++        cfg["multiplex"] = multiplex;
++        state.lock().unwrap().configs.insert(12, cfg);
++
++        let machine_node = match Panel::node(&machine, 12, None).await {
++            Ok(Update::Changed { value, .. }) => value,
++            Ok(Update::Unchanged) => panic!("machine mode unexpectedly returned Unchanged for {label}"),
++            Err(error) => panic!("machine mode must accept {label}, got {error:#}"),
++        };
++        assert!(machine_node.multiplex.is_some());
++
++        let err = match Panel::node(&node_panel, 12, None).await {
++            Ok(_) => panic!("node mode must reject {label}"),
++            Err(error) => format!("{error:#}"),
++        };
++        if label == "min_streams" {
++            assert!(
++                err.contains("Xboard multiplex.min_streams is not supported"),
++                "unexpected error for {label}: {err}"
++            );
++        }
++    }
++}
++
++#[tokio::test]
++async fn alivelist_dirty_flag_survives_failed_refresh_and_bypasses_ttl_on_retry() {
++    let (state, base) = start_with_node().await;
++    let xboard = Xboard::node(
++        &base,
++        "secret-token-value".into(),
++        BTreeMap::new(),
++        None,
++        node_options(),
++    )
++    .unwrap();
++    // Initial fetch populates cache with {7: 2}.
++    let first = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .unwrap()
++        .await
++        .unwrap();
++    assert_eq!(first.count(7), Some(2));
++    assert_eq!(alivelist_count(&state, 12), 1);
++
++    // Invalidate cache, then fail the first refresh with 500.
++    xboard.invalidate_devices(12);
++    state.lock().unwrap().alivelist_status = 500;
++    assert!(
++        Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++            .unwrap()
++            .await
++            .is_err()
++    );
++    assert_eq!(alivelist_count(&state, 12), 2);
++
++    // Update panel state to {7: 0} and restore 200. Second call within TTL MUST
++    // still bypass cache and fetch the new value instead of returning stale {7: 2}.
++    {
++        let mut locked = state.lock().unwrap();
++        locked.alivelist_status = 200;
++        locked.alive.insert(7, 0);
++    }
++    let refreshed = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .unwrap()
++        .await
++        .expect("retry after failed invalidated refresh must succeed");
++    assert_eq!(refreshed.count(7), Some(0));
++    assert_eq!(alivelist_count(&state, 12), 3);
++
++    // Subsequent call within TTL uses the newly cached {7: 0}.
++    let cached = Panel::device_counts(&xboard, 12, Duration::from_secs(60))
++        .unwrap()
++        .await
++        .unwrap();
++    assert_eq!(cached.count(7), Some(0));
++    assert_eq!(alivelist_count(&state, 12), 3);
++}
 diff --git a/crates/proxy-config/src/load.rs b/crates/proxy-config/src/load.rs
 index daec218..fd36703 100644
 --- a/crates/proxy-config/src/load.rs
@@ -5418,9 +6952,17 @@ index 0000000..fc0c53c
 +    assert_eq!(panel.device_sync, Some(false));
 +}
 diff --git a/crates/proxy-core/src/users.rs b/crates/proxy-core/src/users.rs
-index 6c49179..a206108 100644
+index 6c49179..a1b562f 100644
 --- a/crates/proxy-core/src/users.rs
 +++ b/crates/proxy-core/src/users.rs
+@@ -1,6 +1,6 @@
+ mod devices;
+ mod reporting;
+-pub use devices::DeviceCounts;
++pub use devices::{DeviceCounts, SharedDeviceTracker};
+ use devices::Devices;
+ 
+ use std::{
 @@ -36,13 +36,37 @@ pub trait DeviceAdmission: Send + Sync {
      fn admit(&self, uid: u64, ip: IpAddr) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
  }
@@ -5551,10 +7093,132 @@ index 6c49179..a206108 100644
      }
  }
 diff --git a/crates/proxy-core/src/users/devices.rs b/crates/proxy-core/src/users/devices.rs
-index 9d306b1..4e9bd8c 100644
+index 9d306b1..92c967e 100644
 --- a/crates/proxy-core/src/users/devices.rs
 +++ b/crates/proxy-core/src/users/devices.rs
-@@ -25,12 +25,15 @@ impl DeviceCounts {
+@@ -1,15 +1,118 @@
+-use super::UserSpec;
++use super::{SharedDeviceOpen, SharedDevices, UserSpec};
+ use anyhow::{Result, ensure};
+ use std::{
+-    collections::HashMap,
++    collections::{BTreeMap, HashMap},
+     net::IpAddr,
+     sync::{
+-        Arc,
++        Arc, Mutex,
+         atomic::{AtomicU64, Ordering},
+     },
+     time::{Duration, Instant},
+ };
+ 
++const SHARED_DEVICE_RECENT: Duration = Duration::from_secs(300);
++
++#[derive(Default)]
++struct SharedDeviceState {
++    active: BTreeMap<u64, BTreeMap<IpAddr, usize>>,
++    recent: BTreeMap<u64, BTreeMap<IpAddr, Instant>>,
++}
++
++impl SharedDeviceState {
++    fn prune_recent(&mut self, now: Instant) {
++        self.recent.retain(|_, devices| {
++            devices.retain(|_, at| now.duration_since(*at) < SHARED_DEVICE_RECENT);
++            !devices.is_empty()
++        });
++    }
++}
++
++/// Process-local cross-node device tracker shared across managed nodes on the
++/// same panel URL. Separates currently active IPs (enforcing `active.len() < limit`)
++/// from a 300-second recent window used only for idle same-IP reconnects.
++#[derive(Default)]
++pub struct SharedDeviceTracker {
++    state: Mutex<SharedDeviceState>,
++}
++
++impl SharedDevices for SharedDeviceTracker {
++    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<SharedDeviceOpen> {
++        let mut state = self
++            .state
++            .lock()
++            .expect("shared device tracker lock poisoned");
++        let now = Instant::now();
++        state.prune_recent(now);
++        let was_recent = state
++            .recent
++            .get(&uid)
++            .is_some_and(|devices| devices.contains_key(&ip));
++        let active = state.active.entry(uid).or_default();
++        if let Some(connections) = active.get_mut(&ip) {
++            *connections = connections.saturating_add(1);
++            return Ok(SharedDeviceOpen {
++                existing: true,
++                recent: true,
++            });
++        }
++        ensure!(
++            active.len() < limit,
++            "global device limit reached across local nodes"
++        );
++        active.insert(ip, 1);
++        Ok(SharedDeviceOpen {
++            existing: false,
++            recent: was_recent,
++        })
++    }
++
++    fn close(&self, uid: u64, ip: IpAddr) {
++        let mut state = self
++            .state
++            .lock()
++            .expect("shared device tracker lock poisoned");
++        let now = Instant::now();
++        state.prune_recent(now);
++        let mut empty = false;
++        if let Some(active) = state.active.get_mut(&uid) {
++            if let Some(connections) = active.get_mut(&ip) {
++                if *connections <= 1 {
++                    active.remove(&ip);
++                } else {
++                    *connections -= 1;
++                }
++            }
++            empty = active.is_empty();
++        }
++        if empty {
++            state.active.remove(&uid);
++        }
++        state.recent.entry(uid).or_default().insert(ip, now);
++    }
++
++    fn cancel_open(&self, uid: u64, ip: IpAddr) {
++        let mut state = self
++            .state
++            .lock()
++            .expect("shared device tracker lock poisoned");
++        let mut empty = false;
++        if let Some(active) = state.active.get_mut(&uid) {
++            if let Some(connections) = active.get_mut(&ip) {
++                if *connections <= 1 {
++                    active.remove(&ip);
++                } else {
++                    *connections -= 1;
++                }
++            }
++            empty = active.is_empty();
++        }
++        if empty {
++            state.active.remove(&uid);
++        }
++        // Do not add the rejected IP to recent.
++    }
++}
++
+ pub struct DeviceCounts {
+     totals: HashMap<u64, usize>,
+     updated: Instant,
+@@ -25,12 +128,15 @@ impl DeviceCounts {
          }
      }
  
@@ -5575,7 +7239,7 @@ index 9d306b1..4e9bd8c 100644
      }
  }
  
-@@ -52,11 +55,17 @@ impl Devices {
+@@ -52,11 +158,17 @@ impl Devices {
          self.entries.is_empty()
      }
  
@@ -5593,7 +7257,7 @@ index 9d306b1..4e9bd8c 100644
      ) -> Result<()> {
          if spec.device_limit != 0 {
              let existing = self.entries.get(&ip);
-@@ -65,8 +74,16 @@ impl Devices {
+@@ -65,8 +177,16 @@ impl Devices {
                  "device limit reached"
              );
              // The panel total includes this node. Never add the local total to it.
@@ -5644,115 +7308,23 @@ index 2809e5d..98c1a86 100644
          let minimum = self.minimum.load(Ordering::Relaxed);
 diff --git a/crates/proxy-core/tests/users_devices.rs b/crates/proxy-core/tests/users_devices.rs
 new file mode 100644
-index 0000000..53c1e17
+index 0000000..5705a7f
 --- /dev/null
 +++ b/crates/proxy-core/tests/users_devices.rs
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,338 @@
 +use std::{
-+    collections::HashMap,
 +    net::{IpAddr, Ipv4Addr, Ipv6Addr},
-+    sync::{Arc, Mutex},
-+    time::{Duration, Instant},
++    sync::Arc,
++    time::Duration,
 +};
 +
-+use anyhow::{Result, ensure};
-+use proxy_core::users::{DeviceCounts, SharedDeviceOpen, SharedDevices, UserSpec, Users};
++use proxy_core::users::{
++    DeviceCounts, SharedDeviceOpen, SharedDeviceTracker, SharedDevices, UserSpec, Users,
++};
 +use uuid::Uuid;
 +
-+const RECENT_WINDOW: Duration = Duration::from_secs(300);
-+
-+struct TrackerState {
-+    active: HashMap<u64, HashMap<IpAddr, usize>>,
-+    recent: HashMap<u64, HashMap<IpAddr, Instant>>,
-+}
-+
-+impl TrackerState {
-+    fn prune_recent(&mut self, now: Instant) {
-+        self.recent.retain(|_, devices| {
-+            devices.retain(|_, at| now.duration_since(*at) < RECENT_WINDOW);
-+            !devices.is_empty()
-+        });
-+    }
-+}
-+
-+struct Tracker {
-+    state: Mutex<TrackerState>,
-+}
-+
-+impl Tracker {
-+    fn new() -> Arc<Self> {
-+        Arc::new(Self {
-+            state: Mutex::new(TrackerState {
-+                active: HashMap::new(),
-+                recent: HashMap::new(),
-+            }),
-+        })
-+    }
-+}
-+
-+impl SharedDevices for Tracker {
-+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<SharedDeviceOpen> {
-+        let mut state = self.state.lock().unwrap();
-+        let now = Instant::now();
-+        state.prune_recent(now);
-+        let was_recent = state
-+            .recent
-+            .get(&uid)
-+            .is_some_and(|devices| devices.contains_key(&ip));
-+        let active = state.active.entry(uid).or_default();
-+        if let Some(connections) = active.get_mut(&ip) {
-+            *connections += 1;
-+            return Ok(SharedDeviceOpen {
-+                existing: true,
-+                recent: true,
-+            });
-+        }
-+        ensure!(active.len() < limit, "shared device limit reached");
-+        active.insert(ip, 1);
-+        Ok(SharedDeviceOpen {
-+            existing: false,
-+            recent: was_recent,
-+        })
-+    }
-+
-+    fn close(&self, uid: u64, ip: IpAddr) {
-+        let mut state = self.state.lock().unwrap();
-+        let now = Instant::now();
-+        state.prune_recent(now);
-+        let mut empty = false;
-+        if let Some(active) = state.active.get_mut(&uid) {
-+            if let Some(connections) = active.get_mut(&ip) {
-+                if *connections <= 1 {
-+                    active.remove(&ip);
-+                } else {
-+                    *connections -= 1;
-+                }
-+            }
-+            empty = active.is_empty();
-+        }
-+        if empty {
-+            state.active.remove(&uid);
-+        }
-+        state.recent.entry(uid).or_default().insert(ip, now);
-+    }
-+
-+    fn cancel_open(&self, uid: u64, ip: IpAddr) {
-+        let mut state = self.state.lock().unwrap();
-+        let mut empty = false;
-+        if let Some(active) = state.active.get_mut(&uid) {
-+            if let Some(connections) = active.get_mut(&ip) {
-+                if *connections <= 1 {
-+                    active.remove(&ip);
-+                } else {
-+                    *connections -= 1;
-+                }
-+            }
-+            empty = active.is_empty();
-+        }
-+        if empty {
-+            state.active.remove(&uid);
-+        }
-+    }
++fn production_tracker() -> Arc<SharedDeviceTracker> {
++    Arc::new(SharedDeviceTracker::default())
 +}
 +
 +fn spec(uid: u64, uuid: Uuid, speed_limit: u32, device_limit: usize) -> UserSpec {
@@ -5907,7 +7479,7 @@ index 0000000..53c1e17
 +
 +#[test]
 +fn shared_devices_deduplicate_and_enforce_limit_across_nodes() {
-+    let tracker = Tracker::new();
++    let tracker = production_tracker();
 +    let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let uuid = user_uuid();
@@ -5933,7 +7505,7 @@ index 0000000..53c1e17
 +
 +#[test]
 +fn shared_device_open_reports_active_and_recent_state() {
-+    let tracker = Tracker::new();
++    let tracker = production_tracker();
 +    assert_eq!(
 +        tracker.open(7, ip(1), 1).unwrap(),
 +        SharedDeviceOpen {
@@ -5968,7 +7540,7 @@ index 0000000..53c1e17
 +// in the same process) is allowed while panel alivelist still reports 1.
 +#[test]
 +fn h1_same_ip_idle_reconnect_allowed_on_same_and_second_node() {
-+    let tracker = Tracker::new();
++    let tracker = production_tracker();
 +    let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let uuid = user_uuid();
@@ -5995,7 +7567,7 @@ index 0000000..53c1e17
 +// or alivelist == 1 with a different IP not in recent).
 +#[test]
 +fn h1_true_second_device_rejected() {
-+    let tracker = Tracker::new();
++    let tracker = production_tracker();
 +    let node_a = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let node_b = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let uuid = user_uuid();
@@ -6029,7 +7601,7 @@ index 0000000..53c1e17
 +// stale alivelist == 1, then succeeds after offline clear lowers alivelist to 0.
 +#[test]
 +fn h1_offline_switch_ip_rejected_until_panel_clears() {
-+    let tracker = Tracker::new();
++    let tracker = production_tracker();
 +    let node = Users::managed(false).with_shared_devices(Some(tracker.clone()));
 +    let uuid = user_uuid();
 +    node.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
@@ -6052,7 +7624,7 @@ index 0000000..53c1e17
 +// switched/new IP until the panel alivelist drops to 0.
 +#[test]
 +fn h1_cross_process_reconnect_rejected_until_alivelist_clears() {
-+    let tracker_a = Tracker::new();
++    let tracker_a = production_tracker();
 +    let node_a = Users::managed(false).with_shared_devices(Some(tracker_a));
 +    let uuid = user_uuid();
 +    node_a.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
@@ -6060,7 +7632,7 @@ index 0000000..53c1e17
 +    drop(first);
 +
 +    // Fresh process: new Users + new SharedDeviceTracker, panel still says 1.
-+    let tracker_b = Tracker::new();
++    let tracker_b = production_tracker();
 +    let node_b = Users::managed(false).with_shared_devices(Some(tracker_b));
 +    node_b.replace(vec![spec(7, uuid, 0, 1)]).unwrap();
 +    node_b.update_device_counts(counts(&[(7, 1)]));
@@ -6104,10 +7676,10 @@ index 1db7f98..d8cfc35 100644
  
 diff --git a/docs/xboard-node.md b/docs/xboard-node.md
 new file mode 100644
-index 0000000..6d0cc11
+index 0000000..418573c
 --- /dev/null
 +++ b/docs/xboard-node.md
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,354 @@
 +# Oxrift 对接 Xboard 普通节点（Xboard-Node 模式）说明
 +
 +本文档说明本定制分支 `custom/xboard-node` 在 Oxrift `v0.0.7`（上游提交 `48d3cb9`）基础上新增的 **Xboard 普通节点模式**（`interface: xbnode`、`mode: node`），以及增强同步、本地管理、上游同步和发布门禁。
@@ -6117,7 +7689,6 @@ index 0000000..6d0cc11
 +- Oxrift `v0.0.7`：`hajidishu/oxrift` 提交 `48d3cb913d980d700c374b053059be52d61d7efe`
 +- Xboard 参考：`cedar2025/Xboard` 提交 `d826a3b32f73bde24acce2a3ab033c6538ce121d`
 +- Xboard-Node 参考：`cedar2025/Xboard-Node` 提交 `0a29338e1f102a462363ce3527417029f89bab28`（`v1.13`）
-+- 只读分析报告：`/tmp/oxrift-xboard-report.md`（本地分析资料，不随仓库分发）
 +
 +## 1. 功能概览
 +
@@ -6135,7 +7706,7 @@ index 0000000..6d0cc11
 +  - 原始在线 IP 上报（不带 v2node 的 `_nodeId` 后缀）。
 +- 拉取节点配置与用户，支持用户过期/封禁/撤销（面板过滤后下一轮替换用户表，已连接会话被取消）；原始上传/下载流量上报（节点端不乘倍率，倍率由 Xboard 侧计算）；`speed_limit`（Mbps）限速生效；原始在线 IP 与连接数上报。
 +- 单进程支持单机多节点：每个 `node_id` 独立配置、任务、监听、流量缓存和状态目录。
-+- **不限设备与精确统计**：用户 `device_limit` 为 `0`、`null` 或缺省时视为不限设备，任何 IP/计数/`alivelist` 缓存或共享设备表异常都不得拒绝客户，同时完整统计活跃 IP、在线客户数、活跃连接数与累计连接数；`device_limit > 0` 仍按额度限制。`Xboard::report_short_connections()` 保持 `false`，同一 IP 最后一条连接断开时立即从用户设备表移除该 IP，切网不遗留旧 IP 虚高。不同来源 IP 计为不同设备（同 UID + 同 IP 多连接只算 1 台设备、1 位在线客户、N 条活跃连接）。
++- **不限设备与精确统计**：用户 `device_limit` 为 `0`、`null` 或缺省时视为不限设备，任何 IP/计数/`alivelist` 缓存或共享设备表异常都不得拒绝客户，同时完整统计活跃 IP、在线客户数、活跃连接数与累计连接数；`device_limit > 0` 仍按额度限制。**唯一例外为上游用户数据过期保护**：当 `/user` 连续同步失败超过 `max_user_staleness`（默认 30 分钟）后，上游机制（`sources.rs`、`connections.rs`）会拒绝所有用户的新连接（含不限设备用户）。`Xboard::report_short_connections()` 保持 `false`，同一 IP 最后一条连接断开时立即从用户设备表移除该 IP，切网不遗留旧 IP 虚高。不同来源 IP 计为不同设备（同 UID + 同 IP 多连接只算 1 台设备、1 位在线客户、N 条活跃连接）。
 +- 节点指标 `metrics` 额外上报 `active_connections`（当前活跃会话的 `device.connections` 总和，不含已撤销用户）与 `total_connections`（成功打开会话的单调累计值）；`online[uid]` 为该用户在单节点的不同 IP 设备数。
 +- 密钥通过 `--api-key-stdin` 或交互隐藏输入传入配置；日志与错误信息不包含 token（reqwest 错误统一去除 URL，响应 JSON 解码错误仅报告行列，不输出原始值）。
 +- 本地停用/解绑能力：配置字段 `disabled_node_ids` 与 `oxriftctl disable-node` / `enable-node` / `unbind`，不依赖面板停用节点后自动停止的假定。
@@ -6145,9 +7716,9 @@ index 0000000..6d0cc11
 +| 能力 | 默认 | 关闭方式 | 降级/说明 |
 +| --- | --- | --- | --- |
 +| WebSocket 实时同步 | 开启 | `websocket: false` | 面板关闭 WS 或握手失败时自动走 HTTP 轮询；WS 返回 `Ok(false)`（面板禁用）时不触发额外刷新、不触发设备缓存失效，并按 300s 重新探测；仅当本次连接曾建立（`auth.success`，`ready == true`）后断线才触发一次 REST 补偿与设备缓存失效；WS 健康持续满 120s 才把重连退避重置为 2s，避免立即断开导致 2s 重连风暴 |
-+| 握手周期设置 | 自动 | 面板不下发即忽略 | 按 `node_id` 隔离解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；合法范围 1..=86400 秒且做 `Instant::checked_add` 检查；`0`、省略 `settings`（`null`）或空数组清除该节点先前覆盖，异常类型/负数/超界/非空数组仅 `log::warn!` 并忽略，不中止 WS；机器模式完全忽略 `settings`；周期变化通过 `take_handshake_change` 强制跳过 ETag，避免 304 吞掉变更 |
-+| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享设备表，分离 `active`（严格并发上限 `active.len() < limit`）与 `recent`（300s 最近活跃窗口）。`alivelist` 缓存恰好等于/低于上限（`total <= limit`，非严格超限）时，仅对 `recent` 中非活跃的同 IP 给予空闲重连豁免；新 IP 或 `total > limit` 仍拒绝。收到 WS `sync.devices`、`auth.success` 或 WS 断线补偿会使该节点 `alivelist` 缓存失效；`alivelist` 按节点粒度加锁，节点间互不阻塞；面板不支持时记录警告并保留本地限制 |
-+| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；`status` 可省略，`metrics` 始终携带 `uptime`、`active_users`、`total_users`、`active_connections`、`total_connections`、`kernel_status`。即使系统采样失败（如 macOS）也上报 `metrics`（`status` 省略）；`kernel_status = listener_healthy`，仅 `apply()` 成功且存在活跃监听时为 `true`；监听不健康时上报空在线 map 以触发离线清除，不谎报在线 |
++| 握手周期设置 | 自动 | 面板不下发即忽略 | 按 `node_id` 隔离解析 `/api/v2/server/handshake` 的 `settings.pull_interval/push_interval`；合法范围 1..=86400 秒且做 `Instant::checked_add` 检查；`0`、省略 `settings`（`null`）或空数组清除该节点先前覆盖，异常类型/负数/超界/非空数组仅 `log::warn!` 并忽略，不中止 WS；机器模式完全忽略 `settings`；周期变化强制跳过 ETag 避免 304 吞掉变更，且仅在 `/config` GET 成功后才清除变更标记（失败时保留，下次重试仍跳过 ETag） |
++| 跨节点设备限制/IP 去重 | 开启 | `device_sync: false` | 同进程内指向同一面板 URL 的所有 node 模式节点共享生产 `SharedDeviceTracker`（位于 `proxy-core`），分离 `active`（严格并发上限 `active.len() < limit`）与 `recent`（300s 最近活跃窗口）。`alivelist` 缓存恰好等于/低于上限（`total <= limit`，非严格超限）时，仅对 `recent` 中非活跃的同 IP 给予空闲重连豁免；新 IP 或 `total > limit` 仍拒绝。收到 WS `sync.devices`、`auth.success`、离线清除成功或 WS 断线补偿会使该节点 `alivelist` 缓存失效，且失效标记仅在请求成功后清除（失败时恢复，下次重试仍绕过 TTL）；`alivelist` 按节点粒度加锁，节点间互不阻塞；面板不支持时记录警告并保留本地限制 |
++| 节点状态与运行指标上报 | 开启 | `metrics: false` | 使用普通节点可用接口 `POST /api/v2/server/report` 的 `status`/`metrics` 字段（不是机器模式 `machine/status`）；`status` 可省略，`metrics` 始终携带 `uptime`、`active_users`、`total_users`、`active_connections`、`total_connections`、`kernel_status`。即使系统采样失败（如 macOS）也上报 `metrics`（`status` 省略）；`kernel_status` 严格由实际监听任务存活状态决定（运行中的监听任务仍在运行即为 `true`），`/config` 拉取失败（如 502/超时/解码错误）、304 或新配置应用失败但旧监听仍存活继续服务时不改变健康状态、不清空在线；首次绑定失败（拿到有效 `push_interval` 后仍启动上报循环）或监听任务真正退出/panic 时立即识别为不健康并上报 `kernel_status=false` 与空在线 |
 +
 +增强版能力区分：**基础版**（配置/用户/流量/在线 IP/限速/多节点）为必选；WS、全局设备数同步、节点指标为可选，均支持面板或本地关闭后的轮询/本地限制降级。
 +
@@ -6158,7 +7729,7 @@ index 0000000..6d0cc11
 +- 鉴权确认：严格要求 `auth.success` 的 `data.node_id == 当前节点 ID`（缺失或不匹配均拒绝连接并回退轮询）；
 +- 事件：`sync.config`、`sync.users`、`sync.user.delta`、`sync.nodes`、`sync.devices` 作为唤醒信号触发一次带鉴权的 REST 同步（复用 Oxrift 现有机器模式的安全模型：实际状态始终由严格解码的 REST 响应应用）；`ping` 回 `pong`；
 +- 重连：失败指数退避（2s→60s，仅在 `ready == true` 且持续健康 ≥120s 后重置为 2s），面板 WS 关闭（`Ok(false)`）时每 300 秒重新探测；`node_task`/`ws_task` 异常退出会记录 `log::error!`，WS 任务异常退出会触发一次 `refresh` 并继续 REST 轮询。
-+- **WS 设备联动的边界**：本实现**未实现** WS `report.devices` 上报，也**未解析** `sync.devices` 中的 IP 集合；当前 `sync.devices` 仅触发 HTTP `/api/v1/server/UniProxy/alivelist` 立即刷新缓存。在线设备的增删与离线清除由 HTTP `/api/v2/server/report` 的 `alive: {uid: [...]}` / `alive: {uid: []}` 承担；真实 Xboard Redis/WS 设备联动仍未验证，不伪造 WS 设备事件。
++- **WS 设备联动的边界**：本实现**未实现** WS `report.devices` 上报，也**未解析** `sync.devices` 中的 IP 集合；当前 `sync.devices` 仅触发 HTTP `/api/v1/server/UniProxy/alivelist` 立即刷新缓存。在线设备的增删与离线清除由 HTTP `/api/v2/server/report` 的 `alive: {uid: [...]}` / `alive: {uid: []}` 承担；此外，Xboard 面板侧在节点 WS 认证 `authenticateNode` 时会调用 `clearAllNodeDevices` 清空该节点的设备缓存，因此在 WS 重连后到下一次 HTTP `alive` 上报前，面板显示的设备数会短暂偏低。真实 Xboard Redis/WS 设备联动仍未验证，不伪造 WS 设备事件。
 +
 +## 2. 配置说明
 +
@@ -6224,7 +7795,7 @@ index 0000000..6d0cc11
 +```
 +
 +- `xbnode --node-id` 为普通节点模式（支持逗号分隔多 ID）；原有 `xbnode --machine-id 7` 仍为机器模式。
-+- 未传版本时从 `OXRIFT_REPOSITORY` 指向的发布源查询最新版本；默认占位为上游地址，但脚本会**拒绝安装不带 `-xb.N` 后缀的非定制版本**，避免误装原版或覆盖定制版。请将 `OXRIFT_REPOSITORY` 指向你的定制发布仓库，或显式指定本地/远端定制版本，例如 `v0.0.7-xb.1`。
++- 默认定制发布源对齐个人 Fork `https://github.com/peter2186668355/YQnode`（可用 `--repository <URL>` 或环境变量 `OXRIFT_REPOSITORY` 覆盖，支持本地 `file://` 发布目录与本地 tarball 内的 `install.sh`）；未传版本时从该发布源查询最新定制版本。脚本会**拒绝安装不带 `-xb.N` 后缀的非定制版本**，并**拒绝从官方上游 `https://github.com/hajidishu/oxrift` 回落下载原版二进制**，避免误装原版或覆盖定制版。
 +- 如确需临时安装原版，必须显式设置 `OXRIFT_ALLOW_UPSTREAM=1`；不建议在已安装定制版的机器上这样做。
 +- 本地 `file://` 发布源与非 Linux systemd 环境可使用练习模式：设置 `OXRIFT_ROOT=/tmp/oxrift-root`，脚本会把安装路径映射到该根目录下并跳过 root/systemd 要求（用于本地演练，真实部署仍使用默认 `/etc/oxrift`、`/usr/local/bin` 与 systemd）。
 +
@@ -6233,8 +7804,8 @@ index 0000000..6d0cc11
 +- 升级：重复执行安装命令并指定/发现新的 `vX.Y.Z-xb.N` 版本；或 `oxriftctl update [vX.Y.Z-xb.N]`。安装前若已存在配置/程序，会先自动备份到 `/etc/oxrift/backups/<UTC时间>-pre-install-XXXXXX/`。
 +- 手动备份：`oxriftctl backup`，保存 `oxrift.yaml`（含所有面板绑定、节点列表、`disabled_node_ids`、`tls_certificates` 路径）、`oxrift` 二进制、`oxriftctl`、systemd unit 与版本信息；备份不包含私钥文件本体（配置中仅保留路径）。
 +- 回滚：`oxriftctl rollback [备份目录名]`，默认选择最近一份备份，恢复配置、二进制、管理脚本与 unit。回滚会先把备份中的 `oxrift.yaml` 与 `oxrift` 暂存到临时文件，并用暂存的内核执行 `check --config` 预校验；预校验失败时报错并清理临时文件，不覆盖线上配置与二进制。回滚前请确认目标备份。
-+- 重启健康检查与自动回滚：`restart_service()` 在非本地模式执行 `systemctl restart` 后先做一次 `is-active` 检查，等待 2 秒再复检一次，以捕获立即/短延迟启动崩溃。安装或升级后如重启/检查失败且存在 upgrade 前备份，脚本会自动调用 `restore_backup` 恢复旧配置/二进制/管理脚本/unit，并以非零退出码输出已恢复备份路径（恢复也失败时提示人工执行 `oxriftctl rollback <备份名>`）；本地演练模式可用 `OXRIFT_DRILL_FAIL_RESTART=1` 模拟重启失败，恢复期间会清除该环境变量避免递归失败。注意 systemd unit 使用 `Type=exec`，仍无法保证捕获更晚发生的异步运行时故障（如运行数分钟后崩溃，需依赖 systemd `Restart=on-failure` 与监控）。
-+- 并发锁：`backup`、`rollback`、`disable-node`、`enable-node`、`unbind`、`uninstall`（非阻塞 `flock -n 9`）与主安装流程统一使用 `acquire_lock()`（`mkdir -p` 锁目录、`exec 9>`、存在 `flock` 时加锁），避免并发修改配置/备份。
++- 重启健康检查与自动回滚：`restart_service()` 在非本地模式执行 `systemctl restart` 后先做一次 `is-active` 检查，等待 2 秒再复检一次，以捕获立即/短延迟启动崩溃。`restore_backup()` 对所有关键步骤（暂存、`cp`/`install`/`mv` 覆盖、`systemctl daemon-reload` 与末尾 `restart_service`）均显式检查返回码（`|| return 1`），任意失败立即返回非 0 且绝不输出“已回滚到备份”或“已自动恢复备份”。安装或升级后如重启/检查失败且存在升级前备份，脚本会自动调用 `restore_backup` 恢复旧配置/二进制/管理脚本/unit，并以非零退出码输出已恢复备份路径；若自动回滚（含回滚后重启）也失败，则明确输出“自动回滚失败，请人工检查服务状态并执行：oxriftctl rollback <备份名>”并以非 0 退出。本地演练模式可用 `OXRIFT_DRILL_FAIL_RESTART=1` 模拟升级重启失败，叠加 `OXRIFT_DRILL_FAIL_ROLLBACK_RESTART=1` 模拟回滚重启也失败。注意 systemd unit 使用 `Type=exec`，仍无法保证捕获更晚发生的异步运行时故障（如运行数分钟后崩溃，需依赖 systemd `Restart=on-failure` 与监控）。
++- 并发锁：`edit`、`backup`、`rollback`、`disable-node`、`enable-node`、`unbind`、`uninstall`（非阻塞 `flock -n 9`）与主安装流程统一使用 `acquire_lock()`（`mkdir -p` 锁目录、`exec 9>`、存在 `flock` 时加锁），避免并发修改配置/备份。`disable-node`、`enable-node`、`unbind` 在修改配置前执行 `backup_state`，若备份失败立即中止操作（不修改配置、不打印空路径）。
 +- 卸载：`oxriftctl uninstall`（1 取消、2 卸载保留配置/备份和缓存、3 删除整个配置目录）；保留配置时挂载的 `/etc/oxrift` 与备份目录仍在，可用于恢复。
 +
 +### 3.3 本地停用与解绑命令
@@ -6257,12 +7828,12 @@ index 0000000..6d0cc11
 +
 +`disable-node` / `enable-node` / `unbind` 使用 YAML 解析后规范化重写，会保留全部字段但不保证保留注释；执行前请先备份。
 +
-+**流量批次残留提醒（人工对账边界）**：只读命令 `oxriftctl traffic-status`，以及 `status`/`check`/`backup`，都会扫描 `$config_dir/.oxrift-cache/traffic/` 下所有 `.unconfirmed.json`（结果不明批次）与 `.ready.json`（待发批次），输出数量、完整路径与人工对账提示；`disable-node` 与 `unbind` 执行前也会输出同样提醒。脚本**绝不自动删除或重放**这些批次，尤其严禁盲目重放 `.unconfirmed.json`（可能重复计费）。停用/解绑前请人工核对文件内容与面板流量，再决定保留、迁移或人工处理；残留文件会一直在原路径，直到你人工处置。
++**流量批次残留提醒（人工对账边界）**：只读命令 `oxriftctl traffic-status`，以及 `status`/`check`/`backup`，都会扫描 `$config_dir/.oxrift-cache/traffic/` 下所有 `.unconfirmed.json`（结果不明批次）与 `.ready.json`（待发批次），输出数量、完整路径与人工对账提示；`disable-node` 与 `unbind` 在重启服务（使旧进程退出并将内存中的最后一周期流量落盘为 `.ready.json`）**之后**执行 `print_traffic_residue`（重启失败时退出前也会执行），确保停服/重启期间新落盘的批次不会被漏报。脚本**绝不自动删除或重放**这些批次，尤其严禁盲目重放 `.unconfirmed.json`（可能重复计费）。停用/解绑后请人工核对文件内容与面板流量，再决定保留、迁移或人工处理；残留文件会一直在原路径，直到你人工处置。
 +
 +### 3.4 管理脚本帮助
 +
 +```text
-+oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]
++oxriftctl [edit|start|stop|restart|status|log|enable|disable|check|version|update [vX.Y.Z-xb.N]|backup|rollback [备份名]|traffic-status|disable-node 绑定 节点ID|enable-node 绑定 节点ID|unbind 绑定|uninstall]
 +```
 +
 +## 4. 协议配置与不支持项（明确报错）
@@ -6287,7 +7858,7 @@ index 0000000..6d0cc11
 +- 旧字段 `auto_tls`、`domain`、`kernel_type`、`kernel_log_level` 非空 → 报错；
 +- 任意未知顶层字段（如未来新增的 Xboard 策略字段）→ 报错 `unsupported Xboard node config field ...`；
 +- 证书：`cert_config.cert_mode=file/none` 而无本地 `tls_certificates` → 报错；`cert_config.cert_file/key_file` 不会被读取（安全边界，需用本地 `tls_certificates`）→ 报错；每节点 `cert_config.http_port` 非 0 → 报错（ACME HTTP-01 端口使用全局 `acme.http_01` 配置）；
-+- `multiplex` 的 `brutal.enabled=true`、`max_connections` 非空、未知协议、未知嵌套字段（`Multiplex`/`Brutal` 启用 `deny_unknown_fields`）以及 `min_streams` → 报错；其中 `min_streams` 明确返回 `Xboard multiplex.min_streams is not supported`；支持的协议为 `h2mux`、`smux`、`yamux`（缺省沿用全部）；
++- `multiplex` 的 `brutal.enabled=true`、`max_connections` 非空、未知协议、未知嵌套字段（`multiplex`/`brutal`）以及 `min_streams` 在 `mode: node` 下严格报错（其中 `min_streams` 明确返回 `Xboard multiplex.min_streams is not supported`）；`mode: machine` 保持与上游 `v0.0.7` 一致的宽松兼容（忽略未知嵌套字段与 `min_streams`）；支持的协议为 `h2mux`、`smux`、`yamux`（缺省沿用全部）；
 +- 不支持的 Shadowsocks cipher、Hysteria 非 v2、TUIC 非 v5、未知传输/安全组合等由核心解码器报错。
 +
 +## 5. 上游同步、定制隔离与发布自动化
@@ -6321,7 +7892,7 @@ index 0000000..6d0cc11
 +
 +行为与门禁：
 +
-+1. 只在工作区干净时执行；检测官方稳定 tag（`^v[0-9]+\.[0-9]+\.[0-9]+$`，排除 rc/beta/自定义后缀）；默认从 `https://github.com/hajidishu/oxrift` 的 tags 检测，可用 `--upstream-repo` / `--upstream-url` / `--upstream-ref` 覆盖。
++1. 只在工作区干净时执行；检测官方稳定 tag（`^v[0-9]+\.[0-9]+\.[0-9]+$`，排除 rc/beta/自定义后缀）；解析顺序为 `--upstream-repo` → `--upstream-url` → 本地 git remote（默认 `upstream`，可通过 `--upstream-remote` / `OXRIFT_UPSTREAM_REMOTE` 覆盖，**绝不回退到 `origin`**）→ 官方地址 `https://github.com/hajidishu/oxrift`。当本地仓库 `origin` 指向 `peter2186668355/YQnode`、`upstream` 指向 `hajidishu/oxrift` 时，脚本自动从 `upstream` 拉取官方稳定版。
 +2. 执行 `git merge --no-ff --no-commit` 合并上游 tag；发生冲突时立即 `git merge --abort`，列出冲突文件，以退出码 10 中止，**不生成任何定制包**，并提示人工处理。
 +3. 合并后校验定制改动标记；缺失则回退合并、退出码 11。
 +4. 合并前记录 `BASE_COMMIT=$(git rev-parse HEAD)` 与 `UPSTREAM_COMMIT=<合并目标提交>`，读取工作区 `Cargo.toml` 版本，默认取该版本下一个未使用的 `-xb.N`（或 `--revision` 指定）；`--version-out` 输出 `BASE_VERSION`、`CUSTOM_VERSION`、`CUSTOM_TAG`、`UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`。
@@ -6330,16 +7901,22 @@ index 0000000..6d0cc11
 +7. 只有上述全部通过，才调用 `scripts/package-release.sh` 生成带 `-xb.N` 后缀的 tar.gz 包、`VERSION`、分平台 `SHA256SUMS.<platform>`、汇总 `SHA256SUMS`（覆盖所有 `oxrift-<platform>` 二进制、`packages/oxrift-xboard-<version>-<platform>.tar.gz` 与 `install.sh`，可直接 `sha256sum -c SHA256SUMS`）、`release-manifest.json` 并放在 `dist/`（默认 `dist/`，可 `--out-dir` 覆盖）。
 +8. 脚本**不执行 git push、不创建远程、不创建 GitHub Release、不上传制品、不部署**。
 +
-+### 5.3 GitHub Actions 配置
++### 5.3 GitHub Actions 配置与全仓库工作流触发隔离
 +
-+`.github/workflows/xboard-sync.yml`：
++全仓库 `.github/workflows/` 触发矩阵（推送 `custom/xboard-node` 到公开 Fork `peter2186668355/YQnode` 时）：
 +
-+- 触发：每周定时、`workflow_dispatch`（可填 `upstream_ref` / `revision`）、推送 `custom/xboard-node` 分支；
-+- `linux-amd64`（`ubuntu-22.04`）与 `linux-arm64`（`ubuntu-22.04-arm`）两个 job 分别在本地运行 `sync-upstream.sh --merge-only` 检测并合并上游稳定版（与上游 `build.yml` 和 README 的 glibc 2.35 承诺一致），任一 job 冲突/失败都会使 release-gate 不执行；workflow_dispatch 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，不在 `run:` 中内联 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`）复制到 `dist/version.env` 随平台 artifact 上传；
-+- `linux-amd64` job 运行完整 `cargo test --locked --workspace`；
-+- 两个 job 用 `scripts/build-release.sh` 以 `-xb.N` 版本环境变量 `OXRIFT_CUSTOM_VERSION` 构建 release 二进制，校验 `--version` 输出，产物名分别为 `oxrift-linux-amd64`、`oxrift-linux-arm64`；
-+- `release-gate` job `needs: [linux-amd64, linux-arm64]`，仅当两个构建全部成功时执行：`checkout` 使用 `fetch-depth: 0`，校验两端 `VERSION`、`UPSTREAM_TAG`、`UPSTREAM_COMMIT`、`BASE_COMMIT` 四项一致且格式正确（`VERSION == version.env CUSTOM_VERSION`、SHA 为 40 位十六进制），合并前校验 `git rev-parse HEAD == BASE_COMMIT`，再在干净检出中运行 `sync-upstream.sh --merge-only --upstream-ref "$upstream_tag"` 重建同一上游合并提交，并校验 `git rev-parse "refs/tags/$upstream_tag^{commit}" == UPSTREAM_COMMIT`；确保打包的 `install.sh`/`README.md`/`LICENSE`/`docs/xboard-node.md` 来自合并后的树，再运行 `package-release.sh --require-linux` 生成定制发布包，上传前校验 `release/SHA256SUMS` 存在并通过 `sha256sum -c`；
-+- 工作流**不推送代码、不发布 Release、不部署**；需要在人工复核后手动发布。
++| 工作流 | 推送 `custom/xboard-node` 是否触发 | 权限与行为 | 发布 Release / 打 Tag / 写上游风险 |
++| --- | --- | --- | --- |
++| `.github/workflows/build.yml`（上游继承） | **不触发**（仅监听 `branches: [main]` 与数字标签 `v[0-9]+.[0-9]+.[0-9]+`，不匹配 `custom/xboard-node` 或 `-xb.N` 标签） | 仅在 `main`、官方数字标签、PR 或手动触发运行 | 无（`release` job 仅在推送官方数字标签时执行，不写上游） |
++| `.github/workflows/docs.yml`（上游继承） | **不触发**（仅监听 `branches: [main]` 的文档变更） | `deploy` 仅在 `refs/heads/main` 且非 PR 时执行 | 无 |
++| `.github/workflows/xboard-sync.yml`（定制） | **触发**（只读校验） | 顶层 `permissions: contents: read`；执行上游 merge-only 同步、双架构 `cargo test --locked --workspace`、Linux AMD64/ARM64 release 构建并上传 workflow artifact | **无**（不 push、不打 tag、不发布 Release、不写上游；公开仓库 `ubuntu-22.04` / `ubuntu-22.04-arm` 均属 GitHub 免费标准 runner） |
++
++`.github/workflows/xboard-sync.yml` 设计与 `main` 纯净原则：
++
++- **`main` 保持纯净与 `schedule` 取舍**：Fork 优先保持 `main` 与官方 `hajidishu/oxrift` 纯净对齐，**严禁为了激活 `schedule` 定时触发而向 `main` 合入定制工作流**。GitHub Actions 仅在仓库默认分支上触发 `schedule`；在 `main` 仍为默认分支期间，通过 `push` 到 `custom/xboard-node` 或在 `custom/xboard-node` 上手动执行 `workflow_dispatch` 触发校验。如需更改默认分支以启用每周定时任务，或增加写权限，必须先上报并经维护者明确批准。三个 job 的 `actions/checkout` 均显式处理定时触发分支检出（`ref: ${{ github.event_name == 'schedule' && 'custom/xboard-node' || '' }}`）。
++- **`linux-amd64`（`ubuntu-22.04`）与 `linux-arm64`（`ubuntu-22.04-arm`）**：分别运行 `sync-upstream.sh --merge-only`、完整 **`cargo test --locked --workspace`**（双架构均执行全量回归测试）及 `scripts/build-release.sh`（glibc 2.35 承诺与上游 `build.yml` 一致）；`workflow_dispatch` 输入通过 step `env`（`INPUT_UPSTREAM_REF`/`INPUT_REVISION`）传递，所有 `run:` 脚本内均不含 `${{ ... }}`；`version.env`（含 `UPSTREAM_TAG`、`BASE_COMMIT`、`UPSTREAM_COMMIT`）复制到 `dist/version.env` 随平台 artifact 上传。
++- **`release-gate`（`needs: [linux-amd64, linux-arm64]`）**：仅当双架构测试与构建全部成功时执行，校验两端 `VERSION`、`UPSTREAM_TAG`、`UPSTREAM_COMMIT`、`BASE_COMMIT` 四项一致且 `HEAD == BASE_COMMIT`，在干净检出中重建同一上游合并提交并校验 `refs/tags/$upstream_tag^{commit} == UPSTREAM_COMMIT`，再运行 `package-release.sh --require-linux` 生成定制发布包并在上传前执行 `sha256sum -c SHA256SUMS`。
++- **只读门禁**：`push` 与 `workflow_dispatch` 均默认**不发布 Release、不打 Tag、不 push、不部署**；维护者人工复核 workflow artifact 后再决定是否手动发布。
 +
 +## 6. 测试与验证方式
 +
@@ -6395,13 +7972,13 @@ index 0000000..6d0cc11
 +
 +### 6.1 本地真实代理连接与在线客户数/设备实测对照
 +
-+测试使用全回环 `127.0.0.1`：真实 VLESS TCP（`tls: 0`）监听 + 本地 TCP echo 后端 + 本地 mock Xboard 面板；断言来自 mock 记录的实际 `POST /api/v2/server/report` payload。完整矩阵另存于 `/tmp/oxrift-xboard-verification/online-count-matrix.md`（本地验证日志，不入库）。
++测试使用全回环 `127.0.0.1` / `::1`：真实 VLESS TCP（`tls: 0`）监听 + 本地 TCP echo 后端 + 本地 mock Xboard 面板；断言来自 mock 记录的实际 `POST /api/v2/server/report` payload。
 +
 +| 场景 | 预期 | 实测 payload（测试断言） | 面板字段与限制 |
 +| --- | --- | --- | --- |
 +| 已下发未连接（3 用户：`device_limit` 为 `null`、缺省、`1`） | `total_users=3`、`active_users=0`、`active_connections=0`、`total_connections=0`、`kernel_status=true`、无 `alive` 数据 | `metrics={total_users:3, active_users:0, active_connections:0, total_connections:0, kernel_status:true}`；online 上报 `alive={}`、`online={}`；无 `traffic` 上报 | `active_users`/`total_users` 写入 `SERVER_<TYPE>_METRICS`（TTL `max(300, push*3)`）；`SERVER_<TYPE>_ONLINE_USER` 只在收到非空 `traffic` 时更新 |
 +| 同 UID 同 IP 2 条并发连接 | 1 台设备、1 位在线客户、2 条活跃连接 | `alive={"7":["127.0.0.1"]}`、`online={"7":1}`；`metrics={active_users:1, active_connections:2, total_connections:2}` | `alive` 原始 IP 写入 `DeviceStateService` `user_devices:<uid>`（`{nodeId}:{ip}`，TTL 300s）；`online[uid]` 写入 `USER_ONLINE_CONN_<type>_<nodeId>` 缓存 |
-+| 同 UID 同时 2 个 IP（IPv4 + IPv6）共 3 条连接 | 2 台设备、1 位在线客户、3 条活跃连接 | 核心测试 `online()[uid]` 含 2 个 IP；`active_connections=3`；单 IP 最后连接断开后立即仅剩另一 IP | 不同来源 IP 算不同设备；同 IP 多连接不重复计设备 |
++| 同 UID 同时 2 个 IP（IPv4 + IPv6）共 3 条连接 | 2 台设备、1 位在线客户、3 条活跃连接 | 核心测试与端到端双栈回环测试（`listen_ip: "::"`，同时从 `127.0.0.1` 与 `::1` 建立真实 VLESS 会话）：`alive={"7":["127.0.0.1","::1"]}`、`online={"7":2}`、`active_users=1`、`active_connections=3`；关闭 `127.0.0.1` 最后连接后立即仅剩 `["::1"]` | 不同来源 IP 算不同设备；同 IP 多连接不重复计设备 |
 +| 两 UID 共用同 1 个 IP | 2 位在线客户，各自 1 台设备 | `alive={"7":["127.0.0.1"],"8":["127.0.0.1"]}`、`online={"7":1,"8":1}`；`metrics={active_users:2, active_connections:3, total_connections:3}` | 按 `{nodeId}:{ip}` 存储但按 `uid` 独立统计；`DeviceStateService` 按 IP 全局去重 |
 +| 建连但无应用流量（VLESS 握手完成、未发送数据） | 仍计为活跃在线；不伪造 `traffic` | `active_users/active_connections` 正常增长；测试断言报告中不存在 `traffic` 字段 | 面板 `Server->online`（`SERVER_<TYPE>_ONLINE_USER`）需真实 traffic 才更新，属面板侧限制 |
 +| 单 IP 最后一条连接断开 | 立即移除该 IP；下一上报周期在线归零 | `alive={"7":[],"8":[]}`、`online={"7":0,"8":0}`；`metrics={active_users:0, active_connections:0}`（`total_connections` 保留累计值） | `Xboard::report_short_connections()==false` 使本地立即移除；`alive: []` 让面板清除该节点对应用户设备 |
@@ -6424,11 +8001,11 @@ index 0000000..6d0cc11
 +
 +| 口径 | 面板展示字段/缓存 | 计算与 TTL | Xboard 源码（固定提交 `d826a3b`） | 限制 |
 +| --- | --- | --- | --- | --- |
-+| 1 | `metrics.active_users` | 单节点当前去重活跃 UID 数；`SERVER_<TYPE>_METRICS` 缓存 TTL `max(300, push*3)` | `app/Services/ServerService.php:218-249`（`updateMetrics`）；`app/Models/Server.php:524-533`（`metrics` accessor） | 仅单节点口径，不能把各节点 `active_users` 简单相加当全站唯一人数 |
-+| 2 | `metrics.total_users` | 单节点已同步可用用户数；同上缓存 | `app/Services/ServerService.php:224-230` | 面板过期/封禁用户会被 `/user` 过滤，因此是可用用户数 |
-+| 3 | `metrics.active_connections` 与 `online[uid]` | 前者为节点活跃连接总数，经 `Server->online_conn` 读取 `metrics['active_connections']`；后者为单节点每 UID 不同 IP 设备数，缓存 `USER_ONLINE_CONN_<type>_<nodeId>_<uid>`，TTL `max(300, push*3)` | `app/Models/Server.php:538-545`；`app/Services/ServerService.php:158-169` | 连接数≠设备数≠在线客户数 |
-+| 4 | `alive[uid]` → `online_count` / `online_devices` | `DeviceStateService` Redis `user_devices:<uid>`，字段 `{nodeId}:{ip}`，TTL 300s；`getDeviceCount` 按 IP 全局去重；写入 `User.online_count`；`StatController::online_devices` 统计 `User::where('t','>=',time()-600)->sum('online_count')` | `app/Services/DeviceStateService.php:11-12,28-48,113-126,199-204`；`app/Http/Controllers/V2/Admin/StatController.php:31-34,86-87` | 面板展示受 300s TTL、异步 DB 更新和 `t` 10 分钟窗口影响 |
-+| 5 | `Server->online` | 缓存 `SERVER_<TYPE>_ONLINE_USER`，TTL 3600s；Xboard **仅**在 `processTraffic` 收到非空 `traffic` 时写入 `count($data)`，不从 `alive`/`metrics` 更新 | `app/Services/ServerService.php:124-142`；`app/Models/Server.php:471-479` | 无流量期间会保留旧缓存最长 3600s；本实现不伪造流量心跳 |
++| 1 | `metrics.active_users` | 单节点当前去重活跃 UID 数；`SERVER_<TYPE>_METRICS` 缓存 TTL `max(300, push*3)`；读取端使用 `parent_id ?: id` | `app/Services/ServerService.php:218-249`（`updateMetrics`）；`app/Models/Server.php:524-533`（`metrics` accessor） | 仅单节点口径，子节点显示父节点缓存；不能把各节点 `active_users` 简单相加当全站唯一人数 |
++| 2 | `metrics.total_users` | 单节点已同步可用用户数；同上缓存；读取端使用 `parent_id ?: id` | `app/Services/ServerService.php:224-230` | 面板过期/封禁用户会被 `/user` 过滤；子节点显示父节点缓存 |
++| 3 | `metrics.active_connections` 与 `online[uid]` | 前者为节点活跃连接总数，经 `Server->online_conn` 读取 `metrics['active_connections']`（读取端使用 `parent_id ?: id`）；后者为单节点每 UID 不同 IP 设备数，缓存 `USER_ONLINE_CONN_<type>_<nodeId>_<uid>`，TTL `max(300, push*3)` | `app/Models/Server.php:538-545`；`app/Services/ServerService.php:158-169` | 连接数≠设备数≠在线客户数；子节点读取父节点指标缓存 |
++| 4 | `alive[uid]` → `online_count` / `online_devices` | `DeviceStateService` Redis `user_devices:<uid>`，字段 `{nodeId}:{ip}`，TTL 300s；`getDeviceCount` 按 IP 全局去重；写入 `User.online_count`；`StatController::online_devices` 统计 `User::where('t','>=',time()-600)->sum('online_count')` | `app/Services/DeviceStateService.php:11-12,28-48,113-126,199-204`；`app/Http/Controllers/V2/Admin/StatController.php:31-34,86-87` | 面板展示受 300s TTL、异步 DB 更新、`t` 10 分钟窗口以及 WS 认证 `authenticateNode` 调用 `clearAllNodeDevices` 清空设备缓存影响 |
++| 5 | `Server->online` | 缓存 `SERVER_<TYPE>_ONLINE_USER`，TTL 3600s（读取端使用 `parent_id ?: id`）；Xboard **仅**在 `processTraffic` 收到非空 `traffic` 时写入 `count($data)`，不从 `alive`/`metrics` 更新 | `app/Services/ServerService.php:124-142`；`app/Models/Server.php:471-479` | 无流量期间会保留旧缓存最长 3600s；子节点显示父节点缓存；本实现不伪造流量心跳 |
 +| 6 | `StatController::online_users` | `User::where('t','>=',time()-600)->count()`，近 10 分钟内经异步 `TrafficFetchJob` 更新过 `t` 的全站唯一用户数 | `app/Http/Controllers/V2/Admin/StatController.php:33-34,87` | 受异步队列与无流量影响；不把节点 `active_users` 简单相加冒充全站唯一人数 |
 +
 +## 7. 未验证项与已知限制
@@ -6446,8 +8023,8 @@ index 0000000..6d0cc11
 +- **证书与安全边界**：不读取面板下发的本机 `cert_file/key_file` 路径（避免任意文件读取）；`file` 模式必须通过本地 `tls_certificates` 配置；每节点 ACME `http_port` 不支持，使用全局 `acme.http_01`。
 +- **高级策略未实现**：不开发/不支持路由、DNS、Geo/geodata 策略下发；遇到不支持字段明确报错。
 +- **协议差异**：Shadowsocks 2022 chacha20、Mieru traffic_pattern、Shadowsocks 插件、ECH、PROXY protocol、TCP header obfuscation 不支持；TUIC 仅 v5、Hysteria 仅 v2。
-+- **安装脚本演练模式**：`OXRIFT_ROOT` 本地模式用于无 systemd 环境演练，不等于真实 systemd 安装验证；真实 Linux systemd 安装需在 Linux 主机或 CI 执行。默认发布源为上游占位，必须配置 `OXRIFT_REPOSITORY` 指向实际定制发布源才能一键联网安装。
-+- **本定制版未发布**：没有 git push、没有远程仓库、没有 GitHub Release、没有上传任何制品；`to install from release` 需先自行构建/发布定制版本（或使用本地 `file://` 发布目录）。
++- **安装脚本演练模式**：`OXRIFT_ROOT` 本地模式用于无 systemd 环境演练，不等于真实 systemd 安装验证；真实 Linux systemd 安装与 Linux `flock` 并发锁需在 Linux 主机或 CI 执行。默认发布源为 `https://github.com/peter2186668355/YQnode`（支持 `--repository` / `OXRIFT_REPOSITORY` 覆盖与本地 `file://` 发布目录）。
++- **本定制版未发布**：没有 git push、没有发布 GitHub Release、没有上传任何制品；需在维护者复核后由人工推进推送与发布（或使用本地 `file://` 发布目录）。
 +
 +## 8. 回滚与故障处理
 +
@@ -6549,10 +8126,10 @@ index 0000000..2efc018
 +printf 'built %s (%s) for %s\n' "$asset" "$profile" "$version"
 diff --git a/scripts/drills/install_drill.sh b/scripts/drills/install_drill.sh
 new file mode 100755
-index 0000000..fb6ed09
+index 0000000..3ca3054
 --- /dev/null
 +++ b/scripts/drills/install_drill.sh
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,293 @@
 +#!/usr/bin/env bash
 +# Local install/upgrade/backup/rollback drill for Xboard node mode in an
 +# isolated OXRIFT_ROOT temp directory. Uses a local file:// release directory
@@ -6621,15 +8198,22 @@ index 0000000..fb6ed09
 +common=(OXRIFT_ROOT="$root" OXRIFT_REPOSITORY="file://$release")
 +secret='drill-hidden-token-value'
 +
-+# 1. Reject non-custom upstream version to prevent overwriting custom installs.
-+log "checking non-custom version rejection"
++# 1. Verify default custom fork source and reject official upstream/non-custom installs.
++log "checking default custom repository and upstream/non-custom rejection"
++grep -Fq 'https://github.com/peter2186668355/YQnode' "$installer_v1" || fail 'install.sh default repository is not aligned to peter2186668355/YQnode'
++if env OXRIFT_ROOT="$root" OXRIFT_REPOSITORY="https://github.com/hajidishu/oxrift" OXRIFT_ALLOW_UPSTREAM=0 \
++    bash "$installer_v1" "v$v1" --interface xbnode --api-host https://panel.example.com \
++    --node-id 12,13 --name xboard_local --api-key "$secret" >"$work/reject-upstream.log" 2>&1; then
++    fail 'upstream repository was not rejected'
++fi
++grep -q '拒绝从官方上游仓库' "$work/reject-upstream.log" || fail 'missing upstream repository rejection message'
 +if env "${common[@]}" OXRIFT_ALLOW_UPSTREAM=0 \
 +    bash "$installer_v1" v0.0.7 --interface xbnode --api-host https://panel.example.com \
 +    --node-id 12,13 --name xboard_local --api-key "$secret" >"$work/reject.log" 2>&1; then
 +    fail 'non-custom version was not rejected'
 +fi
 +grep -q '拒绝安装非定制版本' "$work/reject.log" || fail 'missing non-custom rejection message'
-+log "non-custom version rejected as expected"
++log "upstream repository and non-custom version rejected as expected"
 +
 +# 2. First install with hidden interactive key input via pty.
 +log "installing v$v1 with hidden key input (pty)"
@@ -6693,10 +8277,36 @@ index 0000000..fb6ed09
 +if grep -Fq 'failtest:' "$config"; then fail 'failed upgrade did not restore config snapshot'; fi
 +log "failed restart auto-rollback verified"
 +
-+# 3. Upgrade to v2 while adding another panel binding.
-+log "upgrading to v$v2 with an added binding"
++# 2d. Failed upgrade restart where rollback restart ALSO fails must report rollback failure (N2).
++log "testing failed restart + failed rollback restart (N2)"
++set +e
++env "${common[@]}" OXRIFT_API_KEY="$secret" OXRIFT_DRILL_FAIL_RESTART=1 OXRIFT_DRILL_FAIL_ROLLBACK_RESTART=1 \
++    bash "$installer_v2" "v$v2" --interface xbnode --api-host https://panel.example.com \
++    --node-id 16 --name failboth >"$work/fail-rollback-restart.log" 2>&1
++both_status=$?
++set -e
++[[ $both_status -ne 0 ]] || { cat "$work/fail-rollback-restart.log" >&2; fail 'failed-rollback-restart upgrade unexpectedly succeeded'; }
++if grep -q '已自动恢复备份' "$work/fail-rollback-restart.log"; then
++    cat "$work/fail-rollback-restart.log" >&2
++    fail 'failed rollback restart falsely claimed auto-rollback succeeded'
++fi
++if grep -q '已回滚到备份' "$work/fail-rollback-restart.log"; then
++    cat "$work/fail-rollback-restart.log" >&2
++    fail 'failed rollback restart falsely printed restore_backup success message'
++fi
++grep -q '自动回滚失败，请人工检查服务状态' "$work/fail-rollback-restart.log" || {
++    cat "$work/fail-rollback-restart.log" >&2
++    fail 'failed rollback restart missing explicit manual-check warning'
++}
++[[ "$("$binary" --version)" == "oxrift $v1" ]] || fail 'failed rollback restart did not restore v1 binary files'
++if grep -Fq 'failboth:' "$config"; then fail 'failed rollback restart left new config'; fi
++log "failed rollback restart reporting verified (N2)"
++
++# 3. Upgrade to v2 while adding another panel binding (exercising --repository CLI override).
++log "upgrading to v$v2 with an added binding via --repository"
 +upgrade_log="$work/upgrade.log"
-+env "${common[@]}" OXRIFT_API_KEY="$secret" bash "$installer_v2" "v$v2" \
++env OXRIFT_ROOT="$root" OXRIFT_API_KEY="$secret" bash "$installer_v2" "v$v2" \
++    --repository "file://$release" \
 +    --interface xbnode --api-host https://panel.example.com --node-id 14 --name extra \
 +    >"$upgrade_log" 2>&1 || { cat "$upgrade_log" >&2; fail 'upgrade failed'; }
 +[[ "$($binary --version)" == "oxrift $v2" ]] || fail 'upgrade binary version mismatch'
@@ -6708,11 +8318,53 @@ index 0000000..fb6ed09
 +[[ "$("$backup_path/oxrift" --version)" == "oxrift $v1" ]] || fail 'backup binary is not the previous version'
 +log "upgrade verified, backup at $backup_path"
 +
-+# 4. Manager commands: hidden local disable/enable, backup, unbind.
++# 4. Manager commands: hidden local disable/enable, backup, unbind (incl. N3 shutdown-flushed .ready.json & N9 backup failure abort).
 +log "testing manager disable-node/enable-node/backup/unbind"
-+env "${common[@]}" "$manager" disable-node xboard_local 13 >"$work/disable.log" 2>&1 \
++# N9: if backup fails, disable-node and unbind must abort without modifying config or printing an empty backup path.
++backups_dir="$root/etc/oxrift/backups"
++backups_saved="$work/backups-saved"
++mv "$backups_dir" "$backups_saved"
++printf 'not-a-directory\n' > "$backups_dir"
++cfg_before_n9=$(sha256sum "$config" | awk '{print $1}')
++if env "${common[@]}" "$manager" disable-node xboard_local 13 >"$work/disable-backup-fail.log" 2>&1; then
++    mv "$backups_saved" "$backups_dir"
++    fail 'disable-node unexpectedly succeeded when backup failed (N9)'
++fi
++if grep -q '修改前已备份到：' "$work/disable-backup-fail.log"; then
++    cat "$work/disable-backup-fail.log" >&2
++    mv "$backups_saved" "$backups_dir"
++    fail 'disable-node printed backup path despite backup failure (N9)'
++fi
++[[ "$(sha256sum "$config" | awk '{print $1}')" == "$cfg_before_n9" ]] || {
++    mv "$backups_saved" "$backups_dir"
++    fail 'disable-node modified config despite backup failure (N9)'
++}
++if env "${common[@]}" "$manager" unbind extra >"$work/unbind-backup-fail.log" 2>&1; then
++    mv "$backups_saved" "$backups_dir"
++    fail 'unbind unexpectedly succeeded when backup failed (N9)'
++fi
++if grep -q '修改前已备份到：' "$work/unbind-backup-fail.log"; then
++    cat "$work/unbind-backup-fail.log" >&2
++    mv "$backups_saved" "$backups_dir"
++    fail 'unbind printed backup path despite backup failure (N9)'
++fi
++[[ "$(sha256sum "$config" | awk '{print $1}')" == "$cfg_before_n9" ]] || {
++    mv "$backups_saved" "$backups_dir"
++    fail 'unbind modified config despite backup failure (N9)'
++}
++rm -f "$backups_dir"
++mv "$backups_saved" "$backups_dir"
++log "backup-failure abort verified for disable-node and unbind (N9)"
++
++# N3: disable-node and unbind must warn about .ready.json newly written during service stop/restart.
++disable_flush="$traffic_dir/2001-disable-flush.ready.json"
++env "${common[@]}" OXRIFT_DRILL_ON_RESTART_WRITE_READY="$disable_flush" \
++    "$manager" disable-node xboard_local 13 >"$work/disable.log" 2>&1 \
 +    || { cat "$work/disable.log" >&2; fail 'disable-node failed'; }
 +grep -Fq 'disabled_node_ids:' "$config" && grep -Fq -- '- 13' "$config" || fail 'disable-node did not update config'
++grep -q '流量批次提醒' "$work/disable.log" || { cat "$work/disable.log" >&2; fail 'disable-node missing traffic residue warning'; }
++grep -q '2001-disable-flush.ready.json' "$work/disable.log" || { cat "$work/disable.log" >&2; fail 'disable-node missed shutdown-flushed .ready.json (N3)'; }
++[[ -f $disable_flush ]] || fail 'disable-node deleted shutdown-flushed .ready.json'
 +env "${common[@]}" "$manager" enable-node xboard_local 13 >"$work/enable.log" 2>&1 \
 +    || { cat "$work/enable.log" >&2; fail 'enable-node failed'; }
 +if grep -Fq 'disabled_node_ids' "$config"; then fail 'enable-node did not clear disabled ids'; fi
@@ -6723,10 +8375,13 @@ index 0000000..fb6ed09
 +manual_backup=$(grep -oE "$root/etc/oxrift/backups/[^ ]+" "$work/manual-backup.log" | tail -n 1)
 +[[ -d $manual_backup ]] || fail 'manual backup directory missing'
 +[[ "$(sha256sum "$config" | awk '{print $1}')" == "$cmp_before" ]] || fail 'backup modified live config'
-+env "${common[@]}" "$manager" unbind extra >"$work/unbind.log" 2>&1 \
++unbind_flush="$traffic_dir/2002-unbind-flush.ready.json"
++env "${common[@]}" OXRIFT_DRILL_ON_RESTART_WRITE_READY="$unbind_flush" \
++    "$manager" unbind extra >"$work/unbind.log" 2>&1 \
 +    || { cat "$work/unbind.log" >&2; fail 'unbind failed'; }
 +grep -q '1001-drill.unconfirmed.json' "$work/unbind.log" || fail 'unbind missing traffic residue warning'
-+[[ -f $ready_file && -f $unconfirmed_file ]] || fail 'unbind deleted traffic residue files'
++grep -q '2002-unbind-flush.ready.json' "$work/unbind.log" || { cat "$work/unbind.log" >&2; fail 'unbind missed shutdown-flushed .ready.json (N3)'; }
++[[ -f $ready_file && -f $unconfirmed_file && -f $disable_flush && -f $unbind_flush ]] || fail 'unbind deleted traffic residue files'
 +if grep -Fq 'extra:' "$config"; then fail 'unbind did not remove extra binding'; fi
 +log "manager commands verified"
 +
@@ -6841,10 +8496,10 @@ index 0000000..89974a2
 +sys.exit(status)
 diff --git a/scripts/drills/upstream_sync_drill.sh b/scripts/drills/upstream_sync_drill.sh
 new file mode 100755
-index 0000000..9517118
+index 0000000..ac12859
 --- /dev/null
 +++ b/scripts/drills/upstream_sync_drill.sh
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,207 @@
 +#!/usr/bin/env bash
 +# Isolated git drill for scripts/sync-upstream.sh:
 +#   - success: non-conflicting fake upstream v0.0.8 + tests + build + package
@@ -7034,14 +8689,31 @@ index 0000000..9517118
 +[[ ! -e "$work/build-fail/dist/packages" ]] || fail 'build failure generated a package'
 +log "build-failure scenario PASSED (exit 21, no package)"
 +
++# 5. Remote selection: when origin=fork (no v0.0.8, has decoy tag) and upstream=official (v0.0.8),
++# sync-upstream.sh with no explicit --upstream-repo/--upstream-url must pull from upstream, never origin.
++log "remote-selection scenario: origin=fork vs upstream=official"
++git clone --quiet --no-hardlinks --branch custom/xboard-node "$repo" "$work/fake-origin"
++git -C "$work/fake-origin" tag "v9.9.9-xb.1"
++clone_custom "$work/remote-select"
++git -C "$work/remote-select" remote set-url origin "$work/fake-origin"
++git -C "$work/remote-select" remote add upstream "$work/upstream-ok"
++(
++    cd "$work/remote-select"
++    bash scripts/sync-upstream.sh --merge-only --version-out version.env >"$work/remote-select.log" 2>&1
++) || { cat "$work/remote-select.log" >&2; fail 'remote-selection sync drill failed'; }
++grep -q 'from remote upstream' "$work/remote-select.log" || { cat "$work/remote-select.log" >&2; fail 'sync did not select git remote upstream'; }
++[[ "$(sed -n 's/^UPSTREAM_TAG=//p' "$work/remote-select/version.env")" == 'v0.0.8' ]] || fail 'remote-selection did not resolve v0.0.8 from upstream'
++[[ "$(sed -n 's/^UPSTREAM_COMMIT=//p' "$work/remote-select/version.env")" == "$(git -C "$work/upstream-ok" rev-parse 'v0.0.8^{commit}')" ]] || fail 'remote-selection UPSTREAM_COMMIT mismatch'
++log "remote-selection scenario PASSED (selected upstream over origin)"
++
 +log "upstream sync success/conflict/error-gate drill PASSED"
 diff --git a/scripts/install.sh b/scripts/install.sh
 old mode 100644
 new mode 100755
-index ae7fb7d..8713586
+index ae7fb7d..e0ff1a4
 --- a/scripts/install.sh
 +++ b/scripts/install.sh
-@@ -13,49 +13,299 @@ api_key=
+@@ -13,49 +13,368 @@ api_key=
  panel_name=
  ids=
  id_option=
@@ -7069,7 +8741,7 @@ index ae7fb7d..8713586
 +    lock_file=${OXRIFT_LOCK:-/run/lock/oxrift-install.lock}
 +fi
 +backup_root="$config_dir/backups"
-+repository=${OXRIFT_REPOSITORY:-https://github.com/hajidishu/oxrift}
++repository=${OXRIFT_REPOSITORY:-https://github.com/peter2186668355/YQnode}
 +api_key_from_env=${OXRIFT_API_KEY+x}
 +
 +acquire_lock() {
@@ -7117,7 +8789,7 @@ index ae7fb7d..8713586
 +is_custom_version() {
 +    [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+-xb\.[0-9]+$ ]]
 +}
-+
+ 
 +current_version() {
 +    if [[ -x $binary ]]; then
 +        "$binary" --version 2>/dev/null || true
@@ -7126,6 +8798,10 @@ index ae7fb7d..8713586
 +
 +restart_service() {
 +    if ((local_mode)); then
++        if [[ -n ${OXRIFT_DRILL_ON_RESTART_WRITE_READY:-} ]]; then
++            mkdir -p "${OXRIFT_DRILL_ON_RESTART_WRITE_READY%/*}" || return 1
++            printf '{"7":[555,666]}\n' > "$OXRIFT_DRILL_ON_RESTART_WRITE_READY" || return 1
++        fi
 +        if [[ ${OXRIFT_DRILL_FAIL_RESTART:-0} == 1 ]]; then
 +            printf '本地演练模式：模拟重启失败（OXRIFT_DRILL_FAIL_RESTART=1）。\n' >&2
 +            return 1
@@ -7144,14 +8820,14 @@ index ae7fb7d..8713586
 +
 +backup_state() {
 +    local label=${1:-manual} stamp dir
-+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
-+    mkdir -p "$backup_root"
-+    dir=$(mktemp -d "$backup_root/${stamp}-${label}-XXXXXX")
-+    if [[ -f $config ]]; then cp -p "$config" "$dir/oxrift.yaml"; fi
-+    if [[ -f $binary ]]; then cp -p "$binary" "$dir/oxrift"; fi
-+    if [[ -f $manager ]]; then cp -p "$manager" "$dir/oxriftctl"; fi
-+    if [[ -f $unit ]]; then cp -p "$unit" "$dir/oxrift.service"; fi
-+    current_version > "$dir/version"
++    stamp=$(date -u +%Y%m%dT%H%M%SZ) || return 1
++    mkdir -p "$backup_root" || return 1
++    dir=$(mktemp -d "$backup_root/${stamp}-${label}-XXXXXX") || return 1
++    if [[ -f $config ]]; then cp -p "$config" "$dir/oxrift.yaml" || return 1; fi
++    if [[ -f $binary ]]; then cp -p "$binary" "$dir/oxrift" || return 1; fi
++    if [[ -f $manager ]]; then cp -p "$manager" "$dir/oxriftctl" || return 1; fi
++    if [[ -f $unit ]]; then cp -p "$unit" "$dir/oxrift.service" || return 1; fi
++    current_version > "$dir/version" || return 1
 +    printf '%s\n' "$dir"
 +}
 +
@@ -7159,26 +8835,59 @@ index ae7fb7d..8713586
 +    local source=$1
 +    local staged_config= staged_binary= staged_manager= staged_unit=
 +    local check_bin= check_cfg=
-+    [[ -d $source ]] || fail "找不到备份目录：$source"
++    if [[ ! -d $source ]]; then
++        printf 'Oxrift 操作失败：找不到备份目录：%s\n' "$source" >&2
++        return 1
++    fi
 +    if [[ -f $source/oxrift.yaml ]]; then
-+        install -d -m 0700 "$config_dir"
-+        staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-+        cp -p "$source/oxrift.yaml" "$staged_config"
++        install -d -m 0700 "$config_dir" || return 1
++        staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX") || return 1
++        cp -p "$source/oxrift.yaml" "$staged_config" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
 +    fi
 +    if [[ -f $source/oxrift ]]; then
-+        install -d "${binary%/*}"
-+        staged_binary=$(mktemp "${binary}.XXXXXXXX")
-+        install -m 0755 "$source/oxrift" "$staged_binary"
++        install -d "${binary%/*}" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        staged_binary=$(mktemp "${binary}.XXXXXXXX") || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        install -m 0755 "$source/oxrift" "$staged_binary" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
 +    fi
 +    if [[ -f $source/oxriftctl ]]; then
-+        install -d "${manager%/*}"
-+        staged_manager=$(mktemp "${manager}.XXXXXXXX")
-+        install -m 0755 "$source/oxriftctl" "$staged_manager"
++        install -d "${manager%/*}" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        staged_manager=$(mktemp "${manager}.XXXXXXXX") || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        install -m 0755 "$source/oxriftctl" "$staged_manager" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
 +    fi
 +    if [[ -f $source/oxrift.service ]]; then
-+        install -d "${unit%/*}"
-+        staged_unit=$(mktemp "${unit}.XXXXXXXX")
-+        install -m 0644 "$source/oxrift.service" "$staged_unit"
++        install -d "${unit%/*}" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        staged_unit=$(mktemp "${unit}.XXXXXXXX") || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        install -m 0644 "$source/oxrift.service" "$staged_unit" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
 +    fi
 +    if [[ -n $staged_binary ]]; then
 +        check_bin=$staged_binary
@@ -7191,31 +8900,52 @@ index ae7fb7d..8713586
 +        check_cfg=$config
 +    fi
 +    if [[ -n $check_cfg ]]; then
-+        [[ -n $check_bin ]] || fail '回滚预校验失败：找不到可用于校验的二进制。'
++        if [[ -z $check_bin ]]; then
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            printf 'Oxrift 操作失败：回滚预校验失败：找不到可用于校验的二进制。\n' >&2
++            return 1
++        fi
 +        if ! "$check_bin" check --config "$check_cfg"; then
 +            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
-+            fail '回滚预校验失败：备份中的配置无法通过内核检查，未覆盖线上文件。'
++            printf 'Oxrift 操作失败：回滚预校验失败：备份中的配置无法通过内核检查，未覆盖线上文件。\n' >&2
++            return 1
 +        fi
 +    fi
 +    if [[ -n $staged_config ]]; then
-+        mv -f "$staged_config" "$config"
++        mv -f "$staged_config" "$config" || {
++            rm -f -- "$staged_config" "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        staged_config=
 +    fi
 +    if [[ -n $staged_binary ]]; then
-+        mv -f "$staged_binary" "$binary"
++        mv -f "$staged_binary" "$binary" || {
++            rm -f -- "$staged_binary" "$staged_manager" "$staged_unit"
++            return 1
++        }
++        staged_binary=
 +    fi
 +    if [[ -n $staged_manager ]]; then
-+        mv -f "$staged_manager" "$manager"
++        mv -f "$staged_manager" "$manager" || {
++            rm -f -- "$staged_manager" "$staged_unit"
++            return 1
++        }
++        staged_manager=
 +    fi
 +    if [[ -n $staged_unit ]]; then
-+        mv -f "$staged_unit" "$unit"
++        mv -f "$staged_unit" "$unit" || {
++            rm -f -- "$staged_unit"
++            return 1
++        }
++        staged_unit=
 +    fi
 +    if [[ -f $unit && ! -L $unit ]] && (( ! local_mode )); then
-+        systemctl daemon-reload
++        systemctl daemon-reload || return 1
 +    fi
-+    restart_service
++    restart_service || return 1
 +    printf '已回滚到备份：%s\n' "$source"
 +}
- 
++
 +latest_backup() {
 +    [[ -d $backup_root ]] || fail "没有可用的备份目录：$backup_root"
 +    local latest
@@ -7311,35 +9041,45 @@ index ae7fb7d..8713586
 +            acquire_lock
 +            local target
 +            target=$(resolve_backup "${1:-}")
-+            restore_backup "$target"
++            restore_backup "$target" || fail '回滚失败，请人工检查服务状态。'
 +            exit 0 ;;
 +        disable-node|enable-node)
 +            [[ $# -eq 2 && -n $1 && -n $2 ]] || fail "用法：oxriftctl $action 绑定名 节点ID"
 +            [[ -f $config ]] || fail "配置文件不存在：$config"
 +            acquire_lock
-+            if [[ $action == disable-node ]]; then
-+                print_traffic_residue
-+            fi
 +            local backup
-+            backup=$(backup_state "$action") || true
++            backup=$(backup_state "$action") || fail '修改前备份失败，已中止操作，未修改配置。'
++            [[ -n $backup && -d $backup ]] || fail '修改前备份失败，已中止操作，未修改配置。'
 +            printf '修改前已备份到：%s\n' "$backup"
 +            if [[ $action == disable-node ]]; then
 +                "$binary" config disable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地停用节点失败。'
 +            else
 +                "$binary" config enable-node --config "$config" --binding "$1" --node-id "$2" || fail '本地启用节点失败。'
 +            fi
-+            restart_service || fail '重启服务失败。'
++            if ! restart_service; then
++                if [[ $action == disable-node ]]; then
++                    print_traffic_residue
++                fi
++                fail '重启服务失败。'
++            fi
++            if [[ $action == disable-node ]]; then
++                print_traffic_residue
++            fi
 +            exit 0 ;;
 +        unbind)
 +            [[ $# -eq 1 && -n $1 ]] || fail '用法：oxriftctl unbind 绑定名'
 +            [[ -f $config ]] || fail "配置文件不存在：$config"
 +            acquire_lock
-+            print_traffic_residue
 +            local backup
-+            backup=$(backup_state "unbind") || true
++            backup=$(backup_state "unbind") || fail '修改前备份失败，已中止操作，未修改配置。'
++            [[ -n $backup && -d $backup ]] || fail '修改前备份失败，已中止操作，未修改配置。'
 +            printf '修改前已备份到：%s\n' "$backup"
 +            "$binary" config unbind --config "$config" --name "$1" || fail '解绑面板失败。'
-+            restart_service || fail '重启服务失败。'
++            if ! restart_service; then
++                print_traffic_residue
++                fail '重启服务失败。'
++            fi
++            print_traffic_residue
 +            exit 0 ;;
 +        update)
 +            [[ $# -le 1 && ${1:-} != -* ]] || fail '用法：oxriftctl update [vX.Y.Z-xb.N]'
@@ -7347,6 +9087,7 @@ index ae7fb7d..8713586
 +            [[ -x $manager ]] || fail "找不到管理脚本：$manager"
 +            exec env OXRIFT_AS_INSTALLER=1 bash "$manager" ${target:+"$target"} ;;
          edit)
++            acquire_lock
              local editor
              editor=$(command -v vim || command -v vi) || fail '请安装 vim 或 vi。'
              "$editor" "$config"
@@ -7356,7 +9097,7 @@ index ae7fb7d..8713586
          uninstall)
              printf '是否卸载 Oxrift？\n'
              printf '\033[1;32m1. 不卸载\033[0m\n'
-@@ -66,13 +316,20 @@ manage() {
+@@ -66,13 +385,20 @@ manage() {
                  echo '已取消卸载。'
                  exit 0
              fi
@@ -7382,7 +9123,7 @@ index ae7fb7d..8713586
                  echo '已卸载 Oxrift 并删除配置和缓存。'
              else
                  echo "已卸载 Oxrift，配置和缓存保留在 $config_dir。"
-@@ -82,10 +339,12 @@ manage() {
+@@ -82,21 +408,24 @@ manage() {
      esac
  }
  
@@ -7398,19 +9139,33 @@ index ae7fb7d..8713586
  fi
  
  while (($#)); do
-@@ -104,8 +363,9 @@ while (($#)); do
+     case $1 in
+-        --interface|--api-host|--api-key|--name|--node-id|--machine-id|--server-id)
++        --interface|--api-host|--api-key|--name|--node-id|--machine-id|--server-id|--repository)
+             [[ -n ${2:-} ]] || fail "$1 需要填写值。"
+             case $1 in
+                 --interface) panel_interface=$2 ;;
+                 --api-host) api_host=$2 ;;
+                 --api-key) api_key=$2 ;;
+                 --name) panel_name=$2 ;;
++                --repository) repository=$2 ;;
+                 *) [[ -z $id_option ]] || fail '请只填写一次 ID 参数。'
+                    id_option=$1
+                    ids=$2 ;;
+@@ -104,8 +433,10 @@ while (($#)); do
              shift 2
              ;;
          -h|--help)
 -            echo 'bash install.sh [vX.Y.Z] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
 -            echo 'v2node --node-id 12,13 | xbnode --machine-id 7 | ppanel --server-id 3,4'
-+            echo 'bash install.sh [vX.Y.Z-xb.N] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
++            echo 'bash install.sh [vX.Y.Z-xb.N] [--repository 发布源URL] [--interface 接口 --api-host 地址 --api-key 密钥 --name 名称 ID参数]'
 +            echo 'v2node --node-id 12,13 | xbnode --node-id 12,13（普通节点） | xbnode --machine-id 7（机器模式） | ppanel --server-id 3,4'
++            echo '默认发布源：https://github.com/peter2186668355/YQnode（可用 --repository 或 OXRIFT_REPOSITORY 覆盖，支持本地 file:// 目录）。'
 +            echo '未传 --api-key 时会在终端隐藏输入；也可用环境变量 OXRIFT_API_KEY。'
              exit 0 ;;
          -*) fail "未知选项：$1" ;;
          *) [[ -z $version ]] || fail '版本参数错误。'
-@@ -117,12 +377,32 @@ done
+@@ -117,12 +448,32 @@ done
  case $panel_interface in
      '') [[ -z $api_host$api_key$ids$panel_name ]] || fail '请填写 --interface。' ;;
      v2node) [[ $id_option == --node-id ]] || fail 'V2Node 需要 --node-id。' ;;
@@ -7445,7 +9200,7 @@ index ae7fb7d..8713586
      [[ $api_host$api_key != *[[:cntrl:]]* ]] || fail '地址和密钥不能包含控制字符。'
      [[ -z $panel_name || $panel_name =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || fail '请使用字母或下划线开头的名称，可含数字和短横线。'
      [[ $ids =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] || fail 'ID 必须是正整数，多个 ID 用英文逗号分隔。'
-@@ -155,19 +435,30 @@ dependencies() {
+@@ -155,19 +506,30 @@ dependencies() {
      fi
  }
  
@@ -7489,7 +9244,7 @@ index ae7fb7d..8713586
  
  work_dir=$(mktemp -d)
  staged_binary=
-@@ -185,42 +476,54 @@ cleanup() {
+@@ -185,42 +547,63 @@ cleanup() {
  }
  trap cleanup EXIT
  
@@ -7500,16 +9255,25 @@ index ae7fb7d..8713586
  [[ ! -L $config || -z $panel_interface ]] || fail '不能自动修改符号链接配置。'
  
 -repository=https://github.com/hajidishu/oxrift
++repository=${repository%/}
++if [[ ${OXRIFT_ALLOW_UPSTREAM:-0} != 1 ]]; then
++    case ${repository%.git} in
++        https://github.com/hajidishu/oxrift|http://github.com/hajidishu/oxrift)
++            fail '拒绝从官方上游仓库 hajidishu/oxrift 下载二进制，避免误装原版或覆盖定制版。请使用定制发布源（默认 https://github.com/peter2186668355/YQnode 或 --repository / OXRIFT_REPOSITORY）；如确需安装原版请显式设置 OXRIFT_ALLOW_UPSTREAM=1。'
++            ;;
++    esac
++fi
++
  if [[ -z $version ]]; then
 -    latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest")
 +    latest=$(curl -fsSL --retry 3 -o /dev/null -w '%{url_effective}' "$repository/releases/latest") ||
-+        fail '无法查询最新版本，请显式指定版本（如 v0.0.7-xb.1）或设置 OXRIFT_REPOSITORY。'
++        fail '无法查询最新版本，请显式指定版本（如 v0.0.7-xb.1）或通过 --repository / OXRIFT_REPOSITORY 指定发布源。'
      version=${latest##*/}
  fi
 -[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail '版本格式应为 v0.0.1。'
 +[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-xb\.[0-9]+)?$ ]] || fail '版本格式应为 v0.0.1 或 v0.0.1-xb.1。'
 +if ! is_custom_version "$version" && [[ ${OXRIFT_ALLOW_UPSTREAM:-0} != 1 ]]; then
-+    fail "拒绝安装非定制版本 $version，避免误装原版或覆盖定制版。请设置 OXRIFT_REPOSITORY 指向带 -xb.N 定制版本的发布源，或显式指定定制版本；如确需安装原版请设置 OXRIFT_ALLOW_UPSTREAM=1。"
++    fail "拒绝安装非定制版本 $version，避免误装原版或覆盖定制版。请使用带 -xb.N 后缀的定制版本（默认发布源 https://github.com/peter2186668355/YQnode，可用 --repository / OXRIFT_REPOSITORY 覆盖）；如确需安装原版请设置 OXRIFT_ALLOW_UPSTREAM=1。"
 +fi
  release_url="$repository/releases/download/$version"
  
@@ -7555,7 +9319,7 @@ index ae7fb7d..8713586
  config_to_check=$config
  if [[ ! -e $config || -n $panel_interface ]]; then
      staged_config=$(mktemp "$config_dir/.oxrift.yaml.XXXXXXXX")
-@@ -233,7 +536,7 @@ if [[ ! -e $config || -n $panel_interface ]]; then
+@@ -233,7 +616,7 @@ if [[ ! -e $config || -n $panel_interface ]]; then
          printf '%s' "$api_key" | "$download" config add --config "$staged_config" \
              --interface "$panel_interface" --api-host "$api_host" "$id_option" "$ids" \
              --name "${panel_name:-panel}" --api-key-stdin \
@@ -7564,7 +9328,7 @@ index ae7fb7d..8713586
      fi
      config_to_check=$staged_config
  fi
-@@ -241,25 +544,26 @@ fi
+@@ -241,25 +624,26 @@ fi
  install -d "${binary%/*}"
  staged_binary=$(mktemp "${binary}.XXXXXXXX")
  install -m 0755 "$download" "$staged_binary"
@@ -7598,7 +9362,7 @@ index ae7fb7d..8713586
  cat > "$work_dir/oxrift.service" <<'UNIT'
  [Unit]
  Description=Oxrift proxy core
-@@ -280,24 +584,45 @@ NoNewPrivileges=yes
+@@ -280,24 +664,52 @@ NoNewPrivileges=yes
  [Install]
  WantedBy=multi-user.target
  UNIT
@@ -7650,10 +9414,17 @@ index ae7fb7d..8713586
 +if ! restart_service; then
 +    if [[ -n $backup_path && -d $backup_path ]]; then
 +        printf '服务重启或启动检查失败，正在自动回滚到升级前备份：%s\n' "$backup_path" >&2
-+        if ( unset OXRIFT_DRILL_FAIL_RESTART; restore_backup "$backup_path" ); then
++        if (
++            if [[ ${OXRIFT_DRILL_FAIL_ROLLBACK_RESTART:-0} == 1 ]]; then
++                OXRIFT_DRILL_FAIL_RESTART=1
++            else
++                unset OXRIFT_DRILL_FAIL_RESTART
++            fi
++            restore_backup "$backup_path"
++        ); then
 +            printf '服务启动失败，已自动恢复备份：%s\n' "$backup_path" >&2
 +        else
-+            printf '自动回滚失败，请人工执行：oxriftctl rollback %s\n' "$(basename "$backup_path")" >&2
++            printf '自动回滚失败，请人工检查服务状态并执行：oxriftctl rollback %s\n' "$(basename "$backup_path")" >&2
 +        fi
 +        exit 1
 +    fi
@@ -7803,10 +9574,10 @@ index 0000000..9015f86
 +printf 'packaged version %s: %s\n' "$version" "${packaged[*]}"
 diff --git a/scripts/sync-upstream.sh b/scripts/sync-upstream.sh
 new file mode 100755
-index 0000000..f288bee
+index 0000000..b177f60
 --- /dev/null
 +++ b/scripts/sync-upstream.sh
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,222 @@
 +#!/usr/bin/env bash
 +# Detect the latest official stable Oxrift tag, merge it into the current
 +# custom branch while preserving custom commits, run regression tests and a
@@ -7821,7 +9592,13 @@ index 0000000..f288bee
 +cd "$repo_root"
 +
 +upstream_repo=${OXRIFT_UPSTREAM_REPO:-}
-+upstream_url=${OXRIFT_UPSTREAM_URL:-https://github.com/hajidishu/oxrift}
++upstream_remote=${OXRIFT_UPSTREAM_REMOTE:-}
++upstream_remote_explicit=0
++if [[ -n $upstream_remote ]]; then
++    upstream_remote_explicit=1
++fi
++upstream_url=${OXRIFT_UPSTREAM_URL:-}
++default_upstream_url='https://github.com/hajidishu/oxrift'
 +upstream_ref=${OXRIFT_UPSTREAM_REF:-}
 +revision=
 +merge_only=0
@@ -7833,6 +9610,7 @@ index 0000000..f288bee
 +while (($#)); do
 +    case $1 in
 +        --upstream-repo) upstream_repo=${2:-}; shift 2 ;;
++        --upstream-remote) upstream_remote=${2:-}; upstream_remote_explicit=1; shift 2 ;;
 +        --upstream-url) upstream_url=${2:-}; shift 2 ;;
 +        --upstream-ref) upstream_ref=${2:-}; shift 2 ;;
 +        --revision) revision=${2:-}; shift 2 ;;
@@ -7841,8 +9619,9 @@ index 0000000..f288bee
 +        --out-dir) out_dir=${2:-}; shift 2 ;;
 +        --profile) build_profile=${2:-}; shift 2 ;;
 +        -h|--help)
-+            echo 'sync-upstream.sh [--upstream-repo PATH|URL] [--upstream-url URL] [--upstream-ref vX.Y.Z] [--revision N] [--merge-only] [--version-out FILE] [--out-dir dist] [--profile release|dev]'
-+            echo 'env: OXRIFT_SYNC_TEST_CMD (default: cargo test --locked --workspace)'
++            echo 'sync-upstream.sh [--upstream-repo PATH|URL] [--upstream-remote NAME] [--upstream-url URL] [--upstream-ref vX.Y.Z] [--revision N] [--merge-only] [--version-out FILE] [--out-dir dist] [--profile release|dev]'
++            echo 'Default upstream source: git remote "upstream" when configured (never "origin"), else https://github.com/hajidishu/oxrift.'
++            echo 'env: OXRIFT_UPSTREAM_REMOTE, OXRIFT_UPSTREAM_URL, OXRIFT_UPSTREAM_REPO, OXRIFT_SYNC_TEST_CMD'
 +            exit 0 ;;
 +        *) fail "unknown option $1" ;;
 +    esac
@@ -7880,16 +9659,37 @@ index 0000000..f288bee
 +    printf '%s' "$best"
 +}
 +
++# Resolve the official upstream source:
++# 1. Explicit --upstream-repo / OXRIFT_UPSTREAM_REPO (local path or URL)
++# 2. Explicit --upstream-url / OXRIFT_UPSTREAM_URL
++# 3. Configured git remote (default "upstream", NEVER "origin")
++# 4. Canonical official upstream URL https://github.com/hajidishu/oxrift
++fetch_target=
++source_desc=
++if [[ -n $upstream_repo ]]; then
++    fetch_target=$upstream_repo
++    source_desc=$upstream_repo
++elif [[ -n $upstream_url ]]; then
++    fetch_target=$upstream_url
++    source_desc=$upstream_url
++else
++    remote_name=${upstream_remote:-upstream}
++    if remote_url=$(git remote get-url "$remote_name" 2>/dev/null); then
++        fetch_target=$remote_name
++        source_desc="remote $remote_name ($remote_url)"
++    elif (( upstream_remote_explicit )); then
++        fail "configured --upstream-remote '$remote_name' does not exist in git remotes"
++    else
++        fetch_target=$default_upstream_url
++        source_desc=$default_upstream_url
++    fi
++fi
++
 +if [[ -z $upstream_ref ]]; then
 +    if [[ -n $upstream_repo && -d $upstream_repo ]]; then
 +        upstream_ref=$(latest_stable_local "$upstream_repo")
-+        source_desc=$upstream_repo
-+    elif [[ -n $upstream_repo ]]; then
-+        upstream_ref=$(latest_stable_remote "$upstream_repo")
-+        source_desc=$upstream_repo
 +    else
-+        upstream_ref=$(latest_stable_remote "$upstream_url")
-+        source_desc=$upstream_url
++        upstream_ref=$(latest_stable_remote "$fetch_target")
 +    fi
 +fi
 +[[ $upstream_ref =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "no official stable vX.Y.Z tag found (got '$upstream_ref')"
@@ -7901,13 +9701,8 @@ index 0000000..f288bee
 +
 +# Ensure the official tag commit is available locally without creating remotes.
 +if ! git rev-parse -q --verify "refs/tags/$upstream_ref^{commit}" >/dev/null; then
-+    if [[ -n $upstream_repo ]]; then
-+        git fetch --no-tags "$upstream_repo" "refs/tags/$upstream_ref:refs/tags/$upstream_ref" \
-+            || fail "cannot fetch upstream tag $upstream_ref from $upstream_repo"
-+    else
-+        git fetch --no-tags "$upstream_url" "refs/tags/$upstream_ref:refs/tags/$upstream_ref" \
-+            || fail "cannot fetch upstream tag $upstream_ref from $upstream_url"
-+    fi
++    git fetch --no-tags "$fetch_target" "refs/tags/$upstream_ref:refs/tags/$upstream_ref" \
++        || fail "cannot fetch upstream tag $upstream_ref from $source_desc"
 +fi
 +merge_target=$(git rev-parse "refs/tags/$upstream_ref^{commit}")
 +base_commit=$(git rev-parse HEAD)
