@@ -30,6 +30,7 @@ concurrency:
 
 env:
   RUST_VERSION: '1.92.0'
+  RUSTUP_TOOLCHAIN: '1.92.0'
   AWS_LC_SYS_PREBUILT_NASM: '1'
 
 jobs:

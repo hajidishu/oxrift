@@ -21,6 +21,7 @@ struct Recorded {
 
 struct MockState {
     ports: HashMap<u64, u16>,
+    configs: HashMap<u64, Value>,
     config_etag: String,
     users_etag: String,
     records: Vec<Recorded>,
@@ -94,7 +95,7 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> anyhow::
                     (304, Value::Null, vec![])
                 } else {
                     let port = *state.ports.get(&node_id).unwrap_or(&0);
-                    let config = json!({
+                    let config = state.configs.get(&node_id).cloned().unwrap_or_else(|| json!({
                         "protocol": "vless",
                         "listen_ip": "127.0.0.1",
                         "server_port": port,
@@ -103,7 +104,7 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> anyhow::
                         "tls": 0,
                         "flow": "",
                         "base_config": {"pull_interval": 1, "push_interval": 1}
-                    });
+                    }));
                     (
                         200,
                         config,
@@ -318,6 +319,7 @@ async fn runtime_node_mode_polls_falls_back_and_filters_disabled_nodes() {
     let port13 = free_port();
     let state = Arc::new(Mutex::new(MockState {
         ports: HashMap::from([(12, port12), (13, port13)]),
+        configs: HashMap::new(),
         config_etag: "config-runtime-1".into(),
         users_etag: "users-runtime-1".into(),
         records: Vec::new(),
@@ -372,6 +374,7 @@ async fn runtime_node_mode_runs_multiple_nodes_independently() {
     let port13 = free_port();
     let state = Arc::new(Mutex::new(MockState {
         ports: HashMap::from([(12, port12), (13, port13)]),
+        configs: HashMap::new(),
         config_etag: "config-runtime-2".into(),
         users_etag: "users-runtime-2".into(),
         records: Vec::new(),
@@ -420,4 +423,108 @@ async fn runtime_node_mode_runs_multiple_nodes_independently() {
         }
     }
     assert!(locked.handshakes >= 2);
+}
+
+#[tokio::test]
+async fn runtime_node_mode_applies_vless_shadowsocks_hysteria2_and_anytls_configs() {
+    let vless_port = free_port();
+    let ss_port = free_port();
+    let hy2_port = free_port();
+    let anytls_port = free_port();
+    let mut configs = HashMap::new();
+    configs.insert(
+        12,
+        json!({
+            "protocol": "vless",
+            "listen_ip": "127.0.0.1",
+            "server_port": vless_port,
+            "network": "tcp",
+            "networkSettings": {},
+            "tls": 0,
+            "flow": "",
+            "base_config": {"pull_interval": 1, "push_interval": 1}
+        }),
+    );
+    configs.insert(
+        13,
+        json!({
+            "protocol": "shadowsocks",
+            "listen_ip": "127.0.0.1",
+            "server_port": ss_port,
+            "cipher": "aes-128-gcm",
+            "plugin": "",
+            "plugin_opts": "",
+            "server_key": null,
+            "base_config": {"pull_interval": 1, "push_interval": 1}
+        }),
+    );
+    configs.insert(
+        14,
+        json!({
+            "protocol": "hysteria",
+            "listen_ip": "127.0.0.1",
+            "server_port": hy2_port,
+            "version": 2,
+            "host": "example.com",
+            "server_name": "example.com",
+            "tls_settings": {"server_name": "example.com"},
+            "cert_config": {"cert_mode": "self", "domain": "example.com"},
+            "up_mbps": 50,
+            "down_mbps": 50,
+            "obfs": "salamander",
+            "obfs-password": "salamander-drill-password",
+            "base_config": {"pull_interval": 1, "push_interval": 1}
+        }),
+    );
+    configs.insert(
+        15,
+        json!({
+            "protocol": "anytls",
+            "listen_ip": "127.0.0.1",
+            "server_port": anytls_port,
+            "server_name": "example.com",
+            "tls_settings": {"server_name": "example.com"},
+            "cert_config": {"cert_mode": "self", "domain": "example.com"},
+            "padding_scheme": "stop=8",
+            "base_config": {"pull_interval": 1, "push_interval": 1}
+        }),
+    );
+    let state = Arc::new(Mutex::new(MockState {
+        ports: HashMap::from([
+            (12, vless_port),
+            (13, ss_port),
+            (14, hy2_port),
+            (15, anytls_port),
+        ]),
+        configs,
+        config_etag: "config-runtime-protocols".into(),
+        users_etag: "users-runtime-protocols".into(),
+        records: Vec::new(),
+        handshakes: 0,
+    }));
+    let base = start_mock(state.clone()).await;
+    let yaml = format!(
+        "schema_version: 2\nremote_configs:\n  xb:\n    interface: xbnode\n    mode: node\n    url: {base}\n    token: \"runtime-secret-token\"\n    node_ids: [12, 13, 14, 15]\n    websocket: false\n    metrics: false\n    device_sync: false\n"
+    );
+    let (instance, _dir) = start_runtime(&yaml).await;
+    wait_tcp(vless_port).await;
+    wait_tcp(ss_port).await;
+    wait_tcp(anytls_port).await;
+    // Hysteria2 is a native UDP listener; binding the same UDP port must fail.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        if std::net::UdpSocket::bind(("127.0.0.1", hy2_port)).is_err() {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("hysteria2 UDP listener was not bound on {hy2_port}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    instance.stop().await.expect("stop runtime");
+    let locked = state.lock().unwrap();
+    for id in [12u64, 13, 14, 15] {
+        assert!(locked.count("/api/v2/server/config", Some(id)) >= 1);
+        assert!(locked.count("/api/v2/server/user", Some(id)) >= 1);
+    }
 }
