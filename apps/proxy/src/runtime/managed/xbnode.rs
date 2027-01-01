@@ -27,7 +27,7 @@ impl SharedDevices for SharedDeviceTracker {
         uid: u64,
         ip: std::net::IpAddr,
         limit: usize,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<bool> {
         let mut users = self
             .users
             .lock()
@@ -35,14 +35,14 @@ impl SharedDevices for SharedDeviceTracker {
         let devices = users.entry(uid).or_default();
         if let Some(connections) = devices.get_mut(&ip) {
             *connections = connections.saturating_add(1);
-            return Ok(());
+            return Ok(true);
         }
         anyhow::ensure!(
             devices.len() < limit,
             "global device limit reached across local nodes"
         );
         devices.insert(ip, 1);
-        Ok(())
+        Ok(false)
     }
 
     fn close(&self, uid: u64, ip: std::net::IpAddr) {

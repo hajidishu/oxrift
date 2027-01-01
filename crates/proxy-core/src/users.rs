@@ -40,7 +40,9 @@ pub trait DeviceAdmission: Send + Sync {
 /// process. It enforces one device limit across those bindings even before the
 /// panel's own device state propagates between nodes.
 pub trait SharedDevices: Send + Sync {
-    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<()>;
+    /// Returns whether the IP was already active in the shared registry before
+    /// this connection opened.
+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<bool>;
     fn close(&self, uid: u64, ip: IpAddr);
 }
 
@@ -237,14 +239,15 @@ impl Users {
         let shared = (cap != 0)
             .then(|| self.shared_devices.clone())
             .flatten();
+        let mut shared_existing = false;
         if let Some(shared) = &shared {
-            shared.open(user.spec.uid, ip, cap)?;
+            shared_existing = shared.open(user.spec.uid, ip, cap)?;
         }
         if cap != 0 || self.reports.is_some() {
             let mut devices = user.devices.lock().expect("device lock poisoned");
             let first = devices.is_empty();
             let counts = (cap != 0).then(|| self.counts.load_full()).flatten();
-            if let Err(error) = devices.open(ip, user.spec, counts.as_deref()) {
+            if let Err(error) = devices.open(ip, user.spec, counts.as_deref(), shared_existing) {
                 if let Some(shared) = &shared {
                     shared.close(user.spec.uid, ip);
                 }

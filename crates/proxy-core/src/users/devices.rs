@@ -57,6 +57,7 @@ impl Devices {
         ip: IpAddr,
         spec: UserSpec,
         counts: Option<&DeviceCounts>,
+        shared_existing: bool,
     ) -> Result<()> {
         if spec.device_limit != 0 {
             let existing = self.entries.get(&ip);
@@ -66,7 +67,9 @@ impl Devices {
             );
             // The panel total includes this node. Never add the local total to it.
             ensure!(
-                existing.is_some() || !counts.is_some_and(|c| c.full(spec)),
+                existing.is_some()
+                    || shared_existing
+                    || !counts.is_some_and(|c| c.full(spec)),
                 "global device limit reached"
             );
         }
