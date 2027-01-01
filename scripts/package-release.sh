@@ -89,7 +89,9 @@ for platform in "${platforms[@]}"; do
     mkdir -p "$stage/docs"
     cp "$root/docs/xboard-node.md" "$stage/docs/xboard-node.md"
     printf 'version=%s\nplatform=%s\nasset=%s\n' "$version" "$platform" "$asset" > "$stage/RELEASE"
-    cp "$input_dir/$asset" "$out_dir/$asset"
+    if [[ ! "$out_dir/$asset" -ef "$input_dir/$asset" ]]; then
+        cp "$input_dir/$asset" "$out_dir/$asset"
+    fi
     archive="$out_dir/packages/oxrift-xboard-${version}-${platform}.tar.gz"
     tar -czf "$archive" -C "$stage" .
     rm -rf -- "$stage"
