@@ -26,7 +26,7 @@ async fn main() -> Result<()> {
         return config_command::run(args);
     }
     if command == "--version" || command == "-V" {
-        println!("oxrift {}", env!("CARGO_PKG_VERSION"));
+        println!("oxrift {}", env!("OXRIFT_VERSION"));
         return Ok(());
     }
     ensure!(

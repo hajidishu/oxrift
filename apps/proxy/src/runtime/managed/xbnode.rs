@@ -1,8 +1,10 @@
 mod status;
+mod node;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use panel_adapters::{MachineNodes, Xboard, XboardEvent};
+use proxy_core::users::SharedDevices;
 use tokio::{
     sync::{Notify, mpsc, watch},
     task::JoinHandle,
@@ -11,6 +13,58 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{super::connections::Shared, sources::NodeSource};
+
+pub(crate) use node::NodeWorker;
+
+#[derive(Default)]
+pub(super) struct SharedDeviceTracker {
+    users: std::sync::Mutex<BTreeMap<u64, BTreeMap<std::net::IpAddr, usize>>>,
+}
+
+impl SharedDevices for SharedDeviceTracker {
+    fn open(
+        &self,
+        uid: u64,
+        ip: std::net::IpAddr,
+        limit: usize,
+    ) -> anyhow::Result<()> {
+        let mut users = self
+            .users
+            .lock()
+            .expect("shared device tracker lock poisoned");
+        let devices = users.entry(uid).or_default();
+        if let Some(connections) = devices.get_mut(&ip) {
+            *connections = connections.saturating_add(1);
+            return Ok(());
+        }
+        anyhow::ensure!(
+            devices.len() < limit,
+            "global device limit reached across local nodes"
+        );
+        devices.insert(ip, 1);
+        Ok(())
+    }
+
+    fn close(&self, uid: u64, ip: std::net::IpAddr) {
+        let mut users = self
+            .users
+            .lock()
+            .expect("shared device tracker lock poisoned");
+        let Some(devices) = users.get_mut(&uid) else {
+            return;
+        };
+        if let Some(connections) = devices.get_mut(&ip) {
+            if *connections <= 1 {
+                devices.remove(&ip);
+            } else {
+                *connections -= 1;
+            }
+        }
+        if devices.is_empty() {
+            users.remove(&uid);
+        }
+    }
+}
 
 pub(super) struct Machine {
     panel: Arc<Xboard>,

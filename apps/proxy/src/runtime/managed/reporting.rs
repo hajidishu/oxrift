@@ -7,13 +7,13 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use panel_adapters::TrafficError;
+use panel_adapters::{NodeMetrics, NodeStatus, TrafficError};
 use proxy_core::users::Users;
 use tokio::{sync::watch, task::spawn_blocking, time::sleep};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::Binding;
+use super::{Binding, system_status::Sampler};
 
 const READY_SUFFIX: &str = ".ready.json";
 const UNCONFIRMED_SUFFIX: &str = ".unconfirmed.json";
@@ -28,6 +28,12 @@ pub(super) async fn run(
     stop: CancellationToken,
 ) {
     let mut journal = None;
+    let started = std::time::Instant::now();
+    let mut status_sampler = binding
+        .adapter
+        .wants_node_status()
+        .then(|| Sampler::new(&binding.config));
+    let mut status_warned = false;
     loop {
         let settings = *schedule.borrow_and_update();
         let threshold = tokio::select! {
@@ -44,6 +50,33 @@ pub(super) async fn run(
         let online = users.online().into_iter().collect::<BTreeMap<_, _>>();
         if let Err(error) = binding.adapter.online(binding.id, &online).await {
             log::warn!("{}: online report: {error:#}", binding.name);
+        }
+        if let Some(sampler) = &mut status_sampler {
+            match sampler.sample().await {
+                Ok(sample) => {
+                    let status = NodeStatus {
+                        cpu: sample.cpu,
+                        mem: sample.mem,
+                        swap: sample.swap.unwrap_or_default(),
+                        disk: sample.disk.unwrap_or_default(),
+                    };
+                    let users = users.active_specs().len() as u64;
+                    let metrics = NodeMetrics {
+                        uptime: started.elapsed().as_secs(),
+                        active_users: users,
+                        total_users: users,
+                        kernel_status: true,
+                    };
+                    if let Err(error) = binding.adapter.node_status(binding.id, &status, &metrics).await {
+                        log::warn!("{}: node status report: {error:#}", binding.name);
+                    }
+                }
+                Err(error) if !status_warned => {
+                    status_warned = true;
+                    log::warn!("{}: node status sample: {error:#}", binding.name);
+                }
+                Err(error) => log::debug!("{}: node status sample: {error:#}", binding.name),
+            }
         }
     }
 

@@ -6,8 +6,9 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use panel_adapters::{Panel, V2Node, Xboard, ppanel::Ppanel};
+use panel_adapters::{Panel, V2Node, Xboard, XboardNodeOptions, ppanel::Ppanel};
 use proxy_config::{RemoteConfig, XboardMode};
+use proxy_core::users::SharedDevices;
 use tokio::task::JoinHandle;
 
 use super::{
@@ -15,13 +16,14 @@ use super::{
     Binding, certificate_directory,
     ppanel::Server,
     traffic_cache,
-    xbnode::Machine,
+    xbnode::{Machine, NodeWorker},
 };
 
 #[derive(Default)]
 pub(crate) struct Sources {
     nodes: Vec<Binding>,
     machines: Vec<Machine>,
+    xboard_nodes: Vec<NodeWorker>,
     ppanel_servers: Vec<Server>,
 }
 
@@ -60,6 +62,7 @@ impl NodeSource {
     pub(super) fn scoped_binding(&self, scope: &str, id: u64, adapter: Arc<dyn Panel>) -> Binding {
         let name = format!("{}/{scope}", self.name);
         Binding {
+            config: self.config.clone(),
             traffic_cache: traffic_cache(&self.config, &name, &self.url),
             certificate_dir: certificate_directory(&self.config, &name, &self.url),
             acme_scope: self.state_directory("acme"),
@@ -70,6 +73,7 @@ impl NodeSource {
             id,
             max_staleness: self.max_staleness,
             admission: None,
+            shared_devices: None,
             applied: None,
         }
     }
@@ -99,6 +103,9 @@ impl Sources {
     ) -> Result<Self> {
         let mut sources = Self::default();
         let mut machines = HashSet::new();
+        let mut xboard_nodes = HashSet::new();
+        let mut node_trackers: std::collections::HashMap<String, Arc<dyn SharedDevices>> =
+            std::collections::HashMap::new();
         let mut ppanel_servers = HashSet::new();
         let directory = path.parent().unwrap_or_else(|| Path::new("."));
         for (name, binding) in bindings {
@@ -206,13 +213,72 @@ impl Sources {
                     .with_context(|| format!("{field}.max_user_staleness"))?;
                     sources.machines.push(Machine::new(panel, source));
                 }
+                RemoteConfig::Xbnode(XboardMode::Node(mut binding)) => {
+                    let token = binding
+                        .token
+                        .read(directory)
+                        .with_context(|| format!("{field}.token"))?;
+                    for certificate in binding.tls_certificates.values_mut() {
+                        certificate.certificate_file =
+                            directory.join(&certificate.certificate_file);
+                        certificate.private_key_file =
+                            directory.join(&certificate.private_key_file);
+                    }
+                    let options = XboardNodeOptions {
+                        websocket: binding.websocket.unwrap_or(true),
+                        metrics: binding.metrics.unwrap_or(true),
+                        device_sync: binding.device_sync.unwrap_or(true),
+                    };
+                    let panel = Arc::new(
+                        Xboard::node(
+                            &binding.url,
+                            token,
+                            binding.tls_certificates,
+                            proxy.clone(),
+                            options,
+                        )
+                        .with_context(|| format!("{field}.url"))?,
+                    );
+                    let source = NodeSource::new(
+                        path,
+                        format!("xbnode/{name}"),
+                        panel.url().to_owned(),
+                        proxy.clone(),
+                        binding.max_user_staleness.as_deref(),
+                    )
+                    .with_context(|| format!("{field}.max_user_staleness"))?;
+                    let tracker = node_trackers
+                        .entry(panel.url().to_owned())
+                        .or_insert_with(|| Arc::new(super::xbnode::SharedDeviceTracker::default()))
+                        .clone();
+                    let disabled: HashSet<u64> = binding.disabled_node_ids.into_iter().collect();
+                    for id in binding.node_ids {
+                        if disabled.contains(&id) {
+                            continue;
+                        }
+                        ensure!(
+                            xboard_nodes.insert((panel.url().to_owned(), id)),
+                            "{field} duplicates an Xboard node binding for node {id}"
+                        );
+                        let mut node_binding = source.binding(id, panel.clone());
+                        node_binding.shared_devices = Some(tracker.clone());
+                        sources.xboard_nodes.push(NodeWorker::new(
+                            panel.clone(),
+                            node_binding,
+                            options,
+                        ));
+                    }
+                }
             }
         }
         Ok(sources)
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.nodes.is_empty() && self.machines.is_empty() && self.ppanel_servers.is_empty()
+        self.nodes.is_empty()
+            && self.machines.is_empty()
+            && self.xboard_nodes.is_empty()
+            && self.ppanel_servers.is_empty()
     }
 
     pub(crate) fn start(self, shared: &Arc<Shared>) -> Vec<JoinHandle<()>> {
@@ -228,6 +294,9 @@ impl Sources {
         }
         for machine in self.machines {
             tasks.push(tokio::spawn(machine.run(shared.clone())));
+        }
+        for node in self.xboard_nodes {
+            tasks.push(tokio::spawn(node.run(shared.clone())));
         }
         for server in self.ppanel_servers {
             tasks.push(tokio::spawn(server.run(shared.clone())));

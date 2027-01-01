@@ -291,7 +291,7 @@ impl Controller {
                     .context("unknown config")?;
                 return Ok(json!({"closed":source.monitor.close(id,outbound.as_deref())}));
             }
-            Command::Version => return Ok(json!({"version":env!("CARGO_PKG_VERSION"),"api":1})),
+            Command::Version => return Ok(json!({"version":env!("OXRIFT_VERSION"),"api":1})),
             Command::Status => {
                 return Ok(self
                     .live()

@@ -25,7 +25,7 @@ use proxy_core::{
     protocol::shadowsocks::UdpServer,
     routing::Router,
     transport::Ingress,
-    users::{DeviceAdmission, Users},
+    users::{DeviceAdmission, SharedDevices, Users},
 };
 use tokio::{sync::watch, task::JoinHandle, time::sleep};
 use tokio_util::sync::CancellationToken;
@@ -42,6 +42,7 @@ use super::{
 #[derive(Clone)]
 pub struct Binding {
     pub name: String,
+    pub config: PathBuf,
     pub geo_cache: PathBuf,
     pub proxy: Option<reqwest::Proxy>,
     pub traffic_cache: PathBuf,
@@ -51,6 +52,7 @@ pub struct Binding {
     pub id: u64,
     pub max_staleness: Duration,
     pub admission: Option<Arc<dyn DeviceAdmission>>,
+    pub shared_devices: Option<Arc<dyn SharedDevices>>,
     pub applied: Option<Arc<Mutex<Applied>>>,
 }
 
@@ -121,7 +123,8 @@ async fn run(
 ) {
     let users = Arc::new(
         Users::managed(binding.adapter.report_short_connections())
-            .with_device_admission(binding.admission.clone()),
+            .with_device_admission(binding.admission.clone())
+            .with_shared_devices(binding.shared_devices.clone()),
     );
     let mut accounts = Accounts {
         users: users.clone(),

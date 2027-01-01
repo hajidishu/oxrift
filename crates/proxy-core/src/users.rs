@@ -36,12 +36,21 @@ pub trait DeviceAdmission: Send + Sync {
     fn admit(&self, uid: u64, ip: IpAddr) -> Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>;
 }
 
+/// Cross-node device registry shared by several managed bindings in one
+/// process. It enforces one device limit across those bindings even before the
+/// panel's own device state propagates between nodes.
+pub trait SharedDevices: Send + Sync {
+    fn open(&self, uid: u64, ip: IpAddr, limit: usize) -> Result<()>;
+    fn close(&self, uid: u64, ip: IpAddr);
+}
+
 #[derive(Default)]
 pub struct Users {
     active: ArcSwap<HashMap<Uuid, Arc<Account>>>,
     refresh: Mutex<()>,
     reports: Option<Arc<Reports>>,
     admission: Option<Arc<dyn DeviceAdmission>>,
+    shared_devices: Option<Arc<dyn SharedDevices>>,
     counts: ArcSwapOption<DeviceCounts>,
 }
 
@@ -115,6 +124,7 @@ pub struct Session {
     ip: IpAddr,
     device_bytes: OnceLock<Arc<AtomicU64>>,
     reports: Option<Arc<Reports>>,
+    shared_devices: Option<Arc<dyn SharedDevices>>,
 }
 
 impl Users {
@@ -137,6 +147,11 @@ impl Users {
 
     pub fn with_device_admission(mut self, admission: Option<Arc<dyn DeviceAdmission>>) -> Self {
         self.admission = admission;
+        self
+    }
+
+    pub fn with_shared_devices(mut self, devices: Option<Arc<dyn SharedDevices>>) -> Self {
+        self.shared_devices = devices;
         self
     }
 
@@ -219,11 +234,22 @@ impl Users {
         ensure!(!user.removed.is_cancelled(), "user removed");
         let cap = user.spec.device_limit;
         let ip = ip.to_canonical();
+        let shared = (cap != 0)
+            .then(|| self.shared_devices.clone())
+            .flatten();
+        if let Some(shared) = &shared {
+            shared.open(user.spec.uid, ip, cap)?;
+        }
         if cap != 0 || self.reports.is_some() {
             let mut devices = user.devices.lock().expect("device lock poisoned");
             let first = devices.is_empty();
             let counts = (cap != 0).then(|| self.counts.load_full()).flatten();
-            devices.open(ip, user.spec, counts.as_deref())?;
+            if let Err(error) = devices.open(ip, user.spec, counts.as_deref()) {
+                if let Some(shared) = &shared {
+                    shared.close(user.spec.uid, ip);
+                }
+                return Err(error);
+            }
             if first && let Some(reports) = &self.reports {
                 reports.connected(&user);
             }
@@ -233,6 +259,7 @@ impl Users {
             ip,
             device_bytes: Default::default(),
             reports: self.reports.clone(),
+            shared_devices: shared,
         })
     }
 
@@ -377,6 +404,9 @@ impl Drop for Session {
             && let Some(reports) = &self.reports
         {
             reports.disconnected(&self.user);
+        }
+        if let Some(shared) = &self.shared_devices {
+            shared.close(self.user.spec.uid, self.ip);
         }
     }
 }
