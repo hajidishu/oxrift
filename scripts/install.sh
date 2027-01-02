@@ -158,11 +158,21 @@ dependencies() {
 [[ $EUID -eq 0 ]] || fail '请用 root 用户运行。'
 [[ $(uname -s) == Linux && -d /run/systemd/system ]] || fail '需要运行 systemd 的 Linux 系统。'
 
-case $(uname -m) in
+# A 64-bit kernel can host a 32-bit userland.
+machine=$(uname -m)
+if [[ $(getconf LONG_BIT 2>/dev/null || true) == 32 ]]; then
+    case $machine in
+        x86_64) machine=i686 ;;
+        aarch64) machine=armv7l ;;
+    esac
+fi
+case $machine in
     x86_64) asset=oxrift-linux-amd64 ;;
+    i686) asset=oxrift-linux-386 ;;
     aarch64) asset=oxrift-linux-arm64 ;;
+    armv7l|armv8l) asset=oxrift-linux-armv7 ;;
     riscv64) asset=oxrift-linux-riscv64 ;;
-    *) fail '支持 x86_64、aarch64 和 riscv64。' ;;
+    *) fail '支持 x86_64、i686（SSE2）、aarch64、ARMv7 硬浮点和 riscv64。' ;;
 esac
 
 dependencies
@@ -202,7 +212,8 @@ release_url="$repository/releases/download/$version"
 curl -fsSL --retry 3 "$release_url/SHA256SUMS" -o "$work_dir/SHA256SUMS"
 # Older releases only contain GNU binaries. Prefer static builds on older or non-glibc hosts.
 glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
-if ! [[ $glibc =~ ^glibc[[:space:]]+([0-9]+)\.([0-9]+) ]] ||
+if [[ $machine == armv[78]l && ! -e /lib/ld-linux-armhf.so.3 ]] ||
+    ! [[ $glibc =~ ^glibc[[:space:]]+([0-9]+)\.([0-9]+) ]] ||
     (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 35) )); then
     if awk -v file="$asset-musl" '$2 == file { found=1 } END { exit !found }' "$work_dir/SHA256SUMS"; then
         asset+=-musl
