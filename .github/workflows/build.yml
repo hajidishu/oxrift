@@ -93,7 +93,16 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/src" -w /src -e TARGET "rust:${RUST_VERSION}-alpine" sh -ec '
             apk add --no-cache build-base clang clang-dev cmake linux-headers perl
-            cargo build --locked --release -p oxrift --target "$TARGET"
+            # Build scripts must dlopen libclang. Only target crates use static musl.
+            cat >/tmp/host-rustc << "EOF"
+          #!/bin/sh
+          for arg do
+            if [ "$arg" = --target ]; then exec "$@"; fi
+          done
+          exec "$@" -C target-feature=-crt-static
+          EOF
+            chmod +x /tmp/host-rustc
+            RUSTC_WRAPPER=/tmp/host-rustc cargo build --locked --release -p oxrift --target "$TARGET"
           '
           binary="target/$TARGET/release/$BINARY"
           readelf -l "$binary" > program-headers

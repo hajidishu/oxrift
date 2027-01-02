@@ -21,6 +21,22 @@ UPSTREAM_NOTICES = {
         "kobzol/rust-delegate/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820",
         ("LICENSE-APACHE", "LICENSE-MIT"),
     ),
+    ("jni", "0.22.4"): (
+        "jni-rs/jni-rs/5ae9458a4ec44c5318f37ddc7569c1d4ae8a69e7",
+        ("LICENSE-APACHE", "LICENSE-MIT"),
+    ),
+    ("jni-macros", "0.22.4"): (
+        "jni-rs/jni-rs/33045a124105c939d1e2cbdcb5a39e5d868ffa03",
+        ("LICENSE-APACHE", "LICENSE-MIT"),
+    ),
+    ("jni-sys-macros", "0.4.1"): (
+        "jni-rs/jni-sys/64d77b7a5f119d7b55b4e2c169a4668067ff59e6",
+        ("LICENSE-APACHE", "LICENSE-MIT"),
+    ),
+    ("rustls-platform-verifier-android", "0.2.0"): (
+        "rustls/rustls-platform-verifier/252e25161a91af476cbea620e29d277592d27ec7",
+        ("LICENSE-APACHE", "LICENSE-MIT"),
+    ),
     ("pageant", "0.2.5"): (
         "warp-tech/russh/183a22e8f8f490fa09b6eb7bd044ef99d8c4414f",
         ("LICENSE.txt",),
