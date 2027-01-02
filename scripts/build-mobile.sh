@@ -36,6 +36,7 @@ fi
 case "$1" in
     arm64-v8a) target=aarch64-linux-android; triple=$target ;;
     armeabi-v7a) target=armv7-linux-androideabi; triple=armv7a-linux-androideabi ;;
+    x86) target=i686-linux-android; triple=$target ;;
     x86_64) target=x86_64-linux-android; triple=$target ;;
     *) exit 2 ;;
 esac
