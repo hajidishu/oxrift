@@ -6,13 +6,13 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 | --- | --- |
 | 代理协议 | Mixed、HTTP、SOCKS5、VLESS、VMess、Trojan、Shadowsocks、AnyTLS、Mieru、Hysteria2、TUIC、Snell、MASQUE、NaïveProxy。WireGuard 和 ShadowsocksR 支持双向代理，SSH 支持出站。见[入站](docs/inbounds/README.md)和[出站](docs/outbounds/README.md)。 |
 | 传输与安全 | RAW (TCP)、WebSocket、HTTPUpgrade、HTTP/2、gRPC、QUIC、XHTTP、mKCP，以及 TLS 和 REALITY。各协议支持的组合见[传输](docs/transports/README.md)和[安全设置](docs/security/README.md)。 |
-| 本机接入 | [HTTP 和 Windows 系统代理](docs/system-proxy.md)、[Windows/Linux TUN](docs/inbounds/tun.md) 和 [Fake-IP](docs/dns.md#tun-dns-和-fake-ip)。 |
+| 本机接入 | [HTTP 和 Windows 系统代理](docs/system-proxy.md)、[Windows/Linux/macOS TUN](docs/inbounds/tun.md) 和 [Fake-IP](docs/dns.md#tun-dns-和-fake-ip)。 |
 | 路由与 DNS | 按域名、IP、来源和端口分流，支持规则组合、GeoSite、GeoIP 和自定义 DNS 上游。见[路由](docs/routing.md)、[Geo 数据](docs/geodata.md)和 [DNS](docs/dns.md)。 |
 | 面板托管 | 通过 [V2Node](docs/panels/v2node.md) 、[Xboard 机器模式](docs/panels/xbnode.md) 或 [PPanel](docs/panels/ppanel.md) 同步节点和用户，并上报流量。 |
 
 ## Linux 一键安装
 
-适用于使用 systemd 的 x86_64 或 ARM64 Linux，要求 glibc 2.35 或更新版本。用 root 执行下面任意一条命令。下载脚本需要 curl 或 wget，脚本通过 apt-get、dnf 或 yum 自动补装缺失的依赖。面板配置由 Oxrift 内核直接处理。
+适用于使用 systemd 的 x86_64、ARM64 或 RISC-V 64 Linux。x86_64 和 ARM64 在 glibc 低于 2.35 或使用其他 C 库时优先选择对应的 musl 静态版。可用架构取决于所选版本，见[安装指南](docs/install/index.md)。用 root 执行下面任意一条命令。下载脚本需要 curl 或 wget，脚本通过 apt-get、dnf 或 yum 自动补装缺失的依赖。面板配置由 Oxrift 内核直接处理。
 
 **安装或更新**
 

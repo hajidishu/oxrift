@@ -8,4 +8,4 @@
 
 ## Oxrift GUI
 
-暂无公开下载地址。想先试用内核，可以按[二进制安装教程](./index.md)在 Windows 或 Linux 上运行 Oxrift。
+暂无公开下载地址。想先试用内核，可以按[二进制安装教程](./index.md)在 Windows、macOS 或 Linux 上运行 Oxrift。

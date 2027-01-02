@@ -11,8 +11,15 @@
 | Windows x64 | [oxrift-windows-amd64.exe](https://github.com/hajidishu/oxrift/releases/latest/download/oxrift-windows-amd64.exe) |
 | Linux x86_64 | [oxrift-linux-amd64](https://github.com/hajidishu/oxrift/releases/latest/download/oxrift-linux-amd64) |
 | Linux aarch64 | [oxrift-linux-arm64](https://github.com/hajidishu/oxrift/releases/latest/download/oxrift-linux-arm64) |
+| Linux x86_64 静态版 | `oxrift-linux-amd64-musl` |
+| Linux aarch64 静态版 | `oxrift-linux-arm64-musl` |
+| Linux RISC-V 64（RV64GC） | `oxrift-linux-riscv64` |
+| macOS Apple Silicon | `oxrift-darwin-arm64` |
+| macOS Intel | `oxrift-darwin-amd64` |
 
-Linux 可运行 `uname -m` 查看架构，运行 `ldd --version` 确认 glibc 版本为 2.35 或更高。
+Linux 和 macOS 可运行 `uname -m` 查看架构。Linux x86_64 和 aarch64 用户可用 `getconf GNU_LIBC_VERSION` 查看版本。glibc 低于 2.35 或使用 Alpine Linux 时选对应的 musl 静态版。RISC-V 64 仅提供 GNU 版。
+
+v0.0.7 仅包含表中前三个文件。其他构建请在包含它们的版本中下载。`oxrift-ffi-*` 和 `Oxrift.xcframework.zip` 供[客户端开发者](../gui.md#嵌入式调用)使用，不能直接启动。
 
 ## 创建配置文件
 
@@ -50,13 +57,25 @@ inbounds:
 
 ### Linux
 
-以下以 x86_64 为例。ARM64 用户将三行中的 `amd64` 换为 `arm64`。
+以下以 x86_64 为例。其他版本请将三行中的 `oxrift-linux-amd64` 换成实际下载的文件名。
 
 ```bash
 chmod +x oxrift-linux-amd64
 ./oxrift-linux-amd64 check --config oxrift.yaml
 ./oxrift-linux-amd64 run --config oxrift.yaml
 ```
+
+### macOS
+
+在终端进入下载目录。Apple Silicon 运行以下命令，Intel 用户将 `arm64` 换为 `amd64`。
+
+```bash
+chmod +x oxrift-darwin-arm64
+./oxrift-darwin-arm64 check --config oxrift.yaml
+./oxrift-darwin-arm64 run --config oxrift.yaml
+```
+
+上面的本地代理不需要管理员权限。启用[原生 TUN](../inbounds/tun.md)时，确认配置可信后在启动命令前加 `sudo`。
 
 ## 验证代理
 
