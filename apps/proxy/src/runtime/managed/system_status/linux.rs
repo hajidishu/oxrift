@@ -54,14 +54,15 @@ pub(super) fn collect(path: &Path) -> Result<Sample> {
 
 fn disk(path: &Path) -> Option<Usage> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stats = MaybeUninit::<libc::statvfs>::uninit();
-    // statvfs initializes the structure on success.
-    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+    let mut stats = MaybeUninit::<libc::statvfs64>::uninit();
+    // statvfs64 keeps block counts wide even on 32-bit GNU Linux and initializes the structure on success.
+    if unsafe { libc::statvfs64(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
         return None;
     }
     let stats = unsafe { stats.assume_init() };
+    let block_size = stats.f_frsize as _;
     Some(usage(
-        stats.f_blocks.saturating_mul(stats.f_frsize),
-        stats.f_bfree.saturating_mul(stats.f_frsize),
+        stats.f_blocks.saturating_mul(block_size),
+        stats.f_bfree.saturating_mul(block_size),
     ))
 }

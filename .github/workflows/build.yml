@@ -117,6 +117,15 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+      - name: Install NASM for Win32 assembly
+        if: matrix.platform == 'windows-386'
+        shell: pwsh
+        run: |
+          choco install nasm --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dir = Join-Path $env:ProgramFiles 'NASM'
+          & "$dir/nasm.exe" -v
+          $dir >> $env:GITHUB_PATH
       - name: Configure Linux cross compiler
         if: matrix.cross
         run: bash scripts/linux-cross.sh
