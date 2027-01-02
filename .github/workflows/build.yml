@@ -146,6 +146,26 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/$TARGET/release/$BINARY" "dist/$ASSET"
+      - name: Build and load desktop GUI library
+        if: "!endsWith(matrix.target, '-musl') && matrix.platform != 'linux-riscv64'"
+        run: |
+          cargo +"$RUST_VERSION" build --locked --release -p proxy-ffi --target "$TARGET"
+          case "$RUNNER_OS" in
+            Windows) lib=oxrift_ffi.dll ;;
+            macOS) lib=liboxrift_ffi.dylib ;;
+            Linux) lib=liboxrift_ffi.so ;;
+          esac
+          file="dist/oxrift-ffi-${{ matrix.platform }}.${lib##*.}"
+          cp "target/$TARGET/release/$lib" "$file"
+          python3 - "$file" <<'PY'
+          import ctypes, pathlib, re, sys
+          lib = ctypes.CDLL(str(pathlib.Path(sys.argv[1]).resolve()))
+          header = pathlib.Path("crates/proxy-ffi/oxrift.h").read_text()
+          for symbol in re.findall(r"\b(oxrift_\w+)\(", header):
+              getattr(lib, symbol)
+          assert lib.oxrift_init() == 1
+          assert lib.oxrift_destroy() == 1
+          PY
       - name: Verify systemd installer
         if: (matrix.platform == 'linux-amd64' || matrix.platform == 'linux-arm64') && github.event_name != 'pull_request'
         run: |
@@ -209,6 +229,29 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  mobile:
+    name: FFI ${{ matrix.abi }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: arm64-v8a, runner: ubuntu-24.04 }
+          - { abi: armeabi-v7a, runner: ubuntu-24.04 }
+          - { abi: x86_64, runner: ubuntu-24.04 }
+          - { abi: ios, runner: macos-15 }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build mobile GUI library
+        run: bash scripts/build-mobile.sh "${{ matrix.abi }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ffi-${{ matrix.abi }}
+          path: dist/*
+          if-no-files-found: error
+
   licenses:
     runs-on: ubuntu-24.04
     steps:
@@ -223,16 +266,19 @@ jobs:
           RUSTUP_TOOLCHAIN="$RUST_VERSION" python scripts/collect_licenses.py "$RUST_VERSION" dist/licenses \
             x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc \
             x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
-            x86_64-apple-darwin aarch64-apple-darwin riscv64gc-unknown-linux-gnu
+            x86_64-apple-darwin aarch64-apple-darwin riscv64gc-unknown-linux-gnu \
+            aarch64-linux-android armv7-linux-androideabi x86_64-linux-android \
+            aarch64-apple-ios aarch64-apple-ios-sim
+          cp crates/proxy-ffi/oxrift.h dist/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: licenses
-          path: dist/licenses
+          path: dist/*
           if-no-files-found: error
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, licenses]
+    needs: [build, mobile, licenses]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -250,7 +296,7 @@ jobs:
       - name: Publish release
         run: |
           cp scripts/install.sh dist/
-          (cd dist && sha256sum oxrift-* licenses install.sh > SHA256SUMS)
+          (cd dist && sha256sum oxrift-* Oxrift.xcframework.zip oxrift.h licenses install.sh > SHA256SUMS)
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft); then
             if [[ "$draft" == false ]]; then
               echo "Release $TAG is already published."
