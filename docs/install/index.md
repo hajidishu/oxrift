@@ -11,13 +11,20 @@
 | Windows x64 | [oxrift-windows-amd64.exe](https://github.com/hajidishu/oxrift/releases/latest/download/oxrift-windows-amd64.exe) |
 | Linux x86_64 | [oxrift-linux-amd64](https://github.com/hajidishu/oxrift/releases/latest/download/oxrift-linux-amd64) |
 | Linux aarch64 | [oxrift-linux-arm64](https://github.com/hajidishu/oxrift/releases/latest/download/oxrift-linux-arm64) |
+| Windows ARM64 | `oxrift-windows-arm64.exe` |
+| Windows 32 位 x86 | `oxrift-windows-386.exe` |
 | Linux x86_64 静态版 | `oxrift-linux-amd64-musl` |
 | Linux aarch64 静态版 | `oxrift-linux-arm64-musl` |
 | Linux RISC-V 64（RV64GC） | `oxrift-linux-riscv64` |
+| Linux RISC-V 64 静态版 | `oxrift-linux-riscv64-musl` |
+| Linux ARMv7 硬浮点 | `oxrift-linux-armv7` 或 `oxrift-linux-armv7-musl` |
+| Linux 32 位 x86 | `oxrift-linux-386` 或 `oxrift-linux-386-musl` |
 | macOS Apple Silicon | `oxrift-darwin-arm64` |
 | macOS Intel | `oxrift-darwin-amd64` |
 
-Linux 和 macOS 可运行 `uname -m` 查看架构。Linux x86_64 和 aarch64 用户可用 `getconf GNU_LIBC_VERSION` 查看版本。glibc 低于 2.35 或使用 Alpine Linux 时选对应的 musl 静态版。RISC-V 64 仅提供 GNU 版。
+Linux 和 macOS 可运行 `uname -m` 查看架构。Linux 用户可用 `getconf GNU_LIBC_VERSION` 查看版本。glibc 低于 2.35 或使用 Alpine Linux 时选对应的 musl 静态版。使用一键安装脚本时会自动选择。
+
+`386` 表示支持 SSE2 的 32 位 x86，`armv7` 使用硬浮点 ABI。64 位内核搭配 32 位 Linux 用户空间时，可用 `getconf LONG_BIT` 确认位数，输出 `32` 时选择对应的 32 位版本。
 
 v0.0.7 仅包含表中前三个文件。其他构建请在包含它们的版本中下载。`oxrift-ffi-*` 和 `Oxrift.xcframework.zip` 供[客户端开发者](../gui.md#嵌入式调用)使用，不能直接启动。
 
@@ -48,7 +55,7 @@ inbounds:
 
 ### Windows
 
-在文件夹地址栏输入 `powershell` 并回车，依次运行以下命令。
+在「设置 → 系统 → 系统信息」查看系统类型。下面以 x64 为例，ARM64 和 32 位用户请分别把文件名中的 `amd64` 换成 `arm64` 和 `386`。在文件夹地址栏输入 `powershell` 并回车，依次运行以下命令。
 
 ```powershell
 .\oxrift-windows-amd64.exe check --config oxrift.yaml

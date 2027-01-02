@@ -12,7 +12,7 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 
 ## Linux 一键安装
 
-适用于使用 systemd 的 x86_64、ARM64 或 RISC-V 64 Linux。x86_64 和 ARM64 在 glibc 低于 2.35 或使用其他 C 库时优先选择对应的 musl 静态版。可用架构取决于所选版本，见[安装指南](docs/install/index.md)。用 root 执行下面任意一条命令。下载脚本需要 curl 或 wget，脚本通过 apt-get、dnf 或 yum 自动补装缺失的依赖。面板配置由 Oxrift 内核直接处理。
+适用于使用 systemd 的 x86_64、i686（SSE2）、ARM64、ARMv7 硬浮点或 RISC-V 64 Linux。在 glibc 低于 2.35 或使用其他 C 库时优先选择对应的 musl 静态版。可用架构取决于所选版本，见[安装指南](docs/install/index.md)。用 root 执行下面任意一条命令。下载脚本需要 curl 或 wget，脚本通过 apt-get、dnf 或 yum 自动补装缺失的依赖。面板配置由 Oxrift 内核直接处理。
 
 **安装或更新**
 
@@ -67,7 +67,7 @@ Oxrift 是一个用 Rust 编写特化多用户性能和单节点多实例功能�
 
 ## 手动运行
 
-从 v0.0.2 起，可以在 [GitHub Releases](https://github.com/hajidishu/oxrift/releases) 直接下载对应系统的可执行文件。Linux 下载后要赋予执行权限，例如 `chmod +x oxrift-linux-amd64`。Windows 使用 `oxrift-windows-amd64.exe`。项目和第三方许可证可在发布页单独下载。
+从 v0.0.2 起，可以在 [GitHub Releases](https://github.com/hajidishu/oxrift/releases) 直接下载对应系统的可执行文件。Linux 下载后要赋予执行权限，例如 `chmod +x oxrift-linux-amd64`。Windows 根据系统架构选择 `oxrift-windows-amd64.exe`、`oxrift-windows-arm64.exe` 或 `oxrift-windows-386.exe`。项目和第三方许可证可在发布页单独下载。
 
 也可以在仓库根目录用 Rust 1.92 或更新版本编译。构建 AWS-LC 的 TLS 组件需要 C/C++ 工具链、CMake 和 libclang。Windows 如果找不到 libclang，请将 `LIBCLANG_PATH` 指向包含 `libclang.dll` 的目录。
 

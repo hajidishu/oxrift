@@ -175,11 +175,13 @@ HTTP、SOCKS5 和 Mixed 可单独修改 `listen`，但被系统代理选中的�
 
 | 平台 | 下载文件 | 集成方式 |
 | --- | --- | --- |
-| Windows x64 | `oxrift-ffi-windows-amd64.dll` | 重命名为 `oxrift_ffi.dll` |
-| Linux GNU | `oxrift-ffi-linux-amd64.so`、`oxrift-ffi-linux-arm64.so` | 选择对应架构，重命名为 `liboxrift_ffi.so` |
+| Windows | `oxrift-ffi-windows-amd64.dll`、`oxrift-ffi-windows-arm64.dll`、`oxrift-ffi-windows-386.dll` | 重命名为 `oxrift_ffi.dll` |
+| Linux GNU | `oxrift-ffi-linux-amd64.so`、`oxrift-ffi-linux-arm64.so`、`oxrift-ffi-linux-386.so`、`oxrift-ffi-linux-armv7.so`、`oxrift-ffi-linux-riscv64.so` | 选择对应架构，重命名为 `liboxrift_ffi.so` |
 | macOS | `oxrift-ffi-darwin-amd64.dylib`、`oxrift-ffi-darwin-arm64.dylib` | 选择对应架构，重命名为 `liboxrift_ffi.dylib` |
-| Android | `oxrift-ffi-android-arm64-v8a.so`、`oxrift-ffi-android-armeabi-v7a.so`、`oxrift-ffi-android-x86_64.so` | 按 ABI 放到 `app/src/main/jniLibs/<ABI>/liboxrift_ffi.so` |
+| Android | `oxrift-ffi-android-arm64-v8a.so`、`oxrift-ffi-android-armeabi-v7a.so`、`oxrift-ffi-android-x86_64.so`、`oxrift-ffi-android-x86.so` | 按 ABI 放到 `app/src/main/jniLibs/<ABI>/liboxrift_ffi.so` |
 | iOS | `Oxrift.xcframework.zip` | 解压后在 Xcode 中链接静态库，包含 ARM64 真机和 ARM64 模拟器切片 |
+
+动态库要与宿主进程的架构一致。例如，在 64 位 Windows 上运行 32 位 x86 客户端时，选择 `386` 版 DLL。Linux 动态库使用 glibc，musl 静态版仅提供命令行程序。
 
 Android 构建以 API 24 为最低目标，iOS 以 13.0 为最低目标。移动端应用负责 VPN 授权、路由和 DNS，参见[外部 TUN](#外部-tun)。
 
