@@ -1,5 +1,5 @@
 //! macOS utun. Keep the default routes intact for interface-bound upstream sockets.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use ipnet::IpNet;
 use proxy_config::Tun;
 use proxy_core::network::outbound::Bypass;
@@ -129,12 +129,7 @@ impl Routes {
     pub(super) fn install(settings: &Tun, device: &AsyncDevice) -> Result<Self> {
         let name = device.name()?;
         let mut plan = Vec::new();
-        let mut exclusions = settings.route_exclude.clone();
-        // Splitting a default can otherwise shadow more specific connected routes.
-        if !exclusions.is_empty() {
-            exclusions.extend(local_networks()?);
-            exclusions = IpNet::aggregate(&exclusions);
-        }
+        let exclusions = IpNet::aggregate(&settings.route_exclude);
         for address in &settings.addresses {
             let root = if address.addr().is_ipv4() {
                 "0.0.0.0/0"
@@ -143,6 +138,10 @@ impl Routes {
             };
             include(root.parse()?, &exclusions, &mut plan)?;
         }
+        // More specific connected routes already win. Never install an equal or
+        // narrower route inside a connected LAN after splitting exclusions.
+        let connected = local_networks()?;
+        plan.retain(|net| !connected.iter().any(|local| local.contains(net)));
         let mut routes = Self {
             name,
             installed: Vec::new(),

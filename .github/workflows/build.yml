@@ -134,16 +134,26 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           printf 'schema_version: 2\nconfig_files: {local: local.yaml}\ntun: {enabled: true, config: local, inbound: vpn}\n' > smoke.yaml
-          printf 'inbounds: {vpn: {protocol: tun, tun: {device: utun, addresses: ["172.30.255.1/30"]}}}\n' > local.yaml
+          # Exercise route installation without diverting the runner's Internet traffic.
+          python3 - <<'PY'
+          import ipaddress, json
+          with open("local.yaml", "w") as output:
+              exclude = ipaddress.ip_network("0.0.0.0/0").address_exclude(ipaddress.ip_network("192.0.2.0/24"))
+              tun = dict(device="utun", addresses=["172.30.255.1/30"], auto_route=True,
+                         route_exclude=[str(net) for net in exclude])
+              json.dump({"inbounds": {"vpn": {"protocol": "tun", "tun": tun}}}, output)
+          PY
           sudo bash -eu -c '
             "$1" run --config smoke.yaml >utun.log 2>&1 &
             pid=$!
             trap "kill -INT $pid 2>/dev/null || true" EXIT
             for attempt in {1..20}; do
-              if /sbin/ifconfig | grep -q "inet 172.30.255.1 "; then
+              if /sbin/ifconfig | grep -q "inet 172.30.255.1 " &&
+                 /sbin/route -n get 192.0.2.1 | grep -q "interface: utun"; then
                 kill -INT "$pid"
                 wait "$pid"
                 trap - EXIT
+                if /sbin/ifconfig | grep -q "inet 172.30.255.1 "; then exit 1; fi
                 exit 0
               fi
               sleep 1
