@@ -18,8 +18,13 @@ if [[ $1 == ios ]]; then
         export SDKROOT
         cargo rustc --locked --release -p proxy-ffi --lib --crate-type staticlib --target "$target"
         archive="$PWD/target/$target/release/liboxrift_ffi.a"
-        xcrun nm -gU "$archive" > symbols
-        grep -q ' _oxrift_init$' symbols
+        # Link a real C caller. Xcode nm cannot read all rustc LLVM metadata.
+        arch=arm64-apple-ios13.0
+        if [[ $sdk == iphonesimulator ]]; then arch+=-simulator; fi
+        printf '#include "oxrift.h"\nint main(void) { return !(oxrift_init() && oxrift_destroy()); }\n' > caller.c
+        xcrun --sdk "$sdk" clang -target "$arch" -isysroot "$SDKROOT" -Iinclude caller.c "$archive" \
+            -framework Security -framework CoreFoundation -framework SystemConfiguration \
+            -framework Foundation -lc++ -lz -liconv -lresolv -o caller
         args+=(-library "$archive" -headers "$PWD/include")
     done
     unset SDKROOT
