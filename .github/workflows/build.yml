@@ -41,6 +41,11 @@ jobs:
             target: aarch64-unknown-linux-musl
             binary: oxrift
             asset: oxrift-linux-arm64-musl
+          - platform: linux-riscv64
+            runner: ubuntu-22.04
+            target: riscv64gc-unknown-linux-gnu
+            binary: oxrift
+            asset: oxrift-linux-riscv64
           - platform: darwin-amd64
             runner: macos-15-intel
             target: x86_64-apple-darwin
@@ -71,6 +76,18 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+      - name: Set up RISC-V Linux cross toolchain
+        if: matrix.platform == 'linux-riscv64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-riscv64-linux-gnu g++-riscv64-linux-gnu qemu-user libclang-dev
+          cat >> "$GITHUB_ENV" <<'ENV'
+          CC_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-gcc
+          CXX_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-g++
+          AR_riscv64gc_unknown_linux_gnu=riscv64-linux-gnu-ar
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc
+          BINDGEN_EXTRA_CLANG_ARGS_riscv64gc_unknown_linux_gnu=--target=riscv64-linux-gnu -isystem /usr/riscv64-linux-gnu/include
+          ENV
       - name: Compile static Linux binary
         if: endsWith(matrix.target, '-musl')
         run: |
@@ -91,14 +108,18 @@ jobs:
       - name: Verify binary
         run: |
           binary="target/$TARGET/release/$BINARY"
-          version=$("$binary" --version)
+          runner=()
+          if [[ "$TARGET" == riscv64gc-* ]]; then
+            runner=(qemu-riscv64 -L /usr/riscv64-linux-gnu)
+          fi
+          version=$("${runner[@]}" "$binary" --version)
           echo "$version"
           if [[ "$GITHUB_REF_TYPE" == tag && "$version" != "oxrift ${GITHUB_REF_NAME#v}" ]]; then
             echo "Release tag $GITHUB_REF_NAME does not match binary version $version" >&2
             exit 1
           fi
           printf 'schema_version: 2\n' > smoke.yaml
-          "$binary" check --config smoke.yaml
+          "${runner[@]}" "$binary" check --config smoke.yaml
           bash -n scripts/install.sh
       - name: Verify macOS utun lifecycle
         if: runner.os == 'macOS'
@@ -126,7 +147,7 @@ jobs:
           mkdir -p dist
           cp "target/$TARGET/release/$BINARY" "dist/$ASSET"
       - name: Verify systemd installer
-        if: endsWith(matrix.target, '-linux-gnu') && github.event_name != 'pull_request'
+        if: (matrix.platform == 'linux-amd64' || matrix.platform == 'linux-arm64') && github.event_name != 'pull_request'
         run: |
           version=$("target/$TARGET/release/$BINARY" --version)
           tag="v${version#oxrift }"
@@ -202,7 +223,7 @@ jobs:
           RUSTUP_TOOLCHAIN="$RUST_VERSION" python scripts/collect_licenses.py "$RUST_VERSION" dist/licenses \
             x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-pc-windows-msvc \
             x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
-            x86_64-apple-darwin aarch64-apple-darwin
+            x86_64-apple-darwin aarch64-apple-darwin riscv64gc-unknown-linux-gnu
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: licenses

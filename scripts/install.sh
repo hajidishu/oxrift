@@ -161,7 +161,8 @@ dependencies() {
 case $(uname -m) in
     x86_64) asset=oxrift-linux-amd64 ;;
     aarch64) asset=oxrift-linux-arm64 ;;
-    *) fail '支持 x86_64 和 aarch64。' ;;
+    riscv64) asset=oxrift-linux-riscv64 ;;
+    *) fail '支持 x86_64、aarch64 和 riscv64。' ;;
 esac
 
 dependencies
