@@ -22,6 +22,10 @@ if [[ $TARGET == *-gnu* ]]; then
     sysroot=/usr/$triple
     clang="--target=$triple -isystem $sysroot/include"
 else
+    # RISC-V musl defaults to dynamic linking. Use the SDK's matching CRT and libc.
+    if [[ $TARGET == riscv64gc-* ]]; then
+        echo 'CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS=-C target-feature=+crt-static -C link-self-contained=no' >> "$GITHUB_ENV"
+    fi
     archive="$bootlin--musl--stable-2026.08-1.tar.xz"
     root="$RUNNER_TEMP/musl"
     mkdir -p "$root"
